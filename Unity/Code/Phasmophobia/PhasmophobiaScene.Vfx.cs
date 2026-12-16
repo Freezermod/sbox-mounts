@@ -226,7 +226,9 @@ internal sealed partial class PhasmophobiaScene
 			if ( horizon is { } distant )
 			{
 				var fog = AddFog( distant.DistantColor );
-				fog.StartDistance = Math.Max( 0, distant.DistantStart ) * UnityCoordinates.UnitsPerMeter;
+				// Start blending before the far edge of the finite local fog volume,
+				// especially across open shoreline and parking lots.
+				fog.StartDistance = Math.Max( 0, distant.DistantStart ) * UnityCoordinates.UnitsPerMeter * 0.65f;
 				// Convert the separate exponential horizon pass to native distance fog.
 				fog.AttenuationDistance = 60 * UnityCoordinates.UnitsPerMeter / Math.Clamp( distant.DistantDensity, 0.05f, 2 );
 				return;

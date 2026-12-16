@@ -30,17 +30,24 @@ internal sealed partial class PhasmophobiaScene
 				LocalPosition = UnityCoordinates.Position( world.Translation ),
 				LocalRotation = UnityCoordinates.Orientation( rotation )
 			};
+			var strength = Math.Min( 0.09f + profile.Density * 0.9f, 0.55f );
+			// The native tint multiplies already dim in-scattered light. Preserve
+			// the profile's hue while using strength for the density conversion.
+			var tint = ColorFrom( profile.Color );
+			var peak = Math.Max( tint.r, Math.Max( tint.g, tint.b ) );
+			if ( peak > 0 ) tint = (tint * (1 / peak)).WithAlpha( 1 );
 			foreach ( var box in boxes )
 			{
 				var cell = new GameObject( group, true, "Fog volume" );
 				var fog = cell.AddComponent<VolumetricFogVolume>();
 				fog.Bounds = box;
-				// Unity's density and the native froxel strength use different scales.
-				fog.Strength = Math.Clamp( profile.Density * 0.45f, 0, 1 );
-				fog.Color = ColorFrom( profile.Color );
+				fog.Strength = strength;
+				fog.Color = tint;
 				fog.FalloffExponent = 0;
 			}
 			group.Enabled = true;
+			if ( usesMoonlight && !root.Components.TryGet<MountedFogAmbient>( out _ ) )
+				root.AddComponent<MountedFogAmbient>();
 		}
 
 		List<BBox> LocalFogBoxes( BBox bounds, NMatrix inverse )

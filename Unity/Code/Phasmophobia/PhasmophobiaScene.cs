@@ -53,6 +53,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 		readonly HashSet<long> switchLightIds = [];
 		readonly HashSet<Asset> invalid = [];
 		uint collisionMask;
+		bool usesMoonlight;
 
 		Workspace Content => host.Host.Content;
 		UnitySurfaces Surfaces => host.surfaces;
@@ -330,6 +331,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 			var night = Math.Max( Math.Max( tint.X, tint.Y ), tint.Z ) < 0.06f;
 			var useMoon = moon.z > 0.1f && (night || sun.File != 0 || !scene.Lights.TryGetValue( sun.Id, out var sunLight ) ||
 				NVector3.TransformNormal( NVector3.UnitZ, scene.World( sunLight.Object ).Matrix ).Y >= -0.1f);
+			usesMoonlight = useMoon;
 			BuildEnvironment( moon, useMoon, tint );
 
 			var fogLights = ReadFogLights();
@@ -449,7 +451,8 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 				var light = lamp.AddComponent<DirectionalLight>();
 				light.LightColor = new Color( 0.61f, 0.73f, 0.96f );
 				light.Intensity = 0.32f;
-				light.FogStrength = 0.08f;
+				// Lift moonlit haze without changing the light on surfaces.
+				light.FogStrength = 0.48f;
 				light.Shadows = true;
 				light.ShadowCascadeCount = 3;
 				light.ContactShadows = true;
