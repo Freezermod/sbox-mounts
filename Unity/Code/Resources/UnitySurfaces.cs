@@ -1,0 +1,386 @@
+using Sandbox;
+using System;
+using System.Buffers.Binary;
+using System.Collections.Generic;
+using System.IO;
+using UnityMount.Formats;
+
+namespace UnityMount.Resources;
+
+internal sealed class UnitySurfaces( Workspace content, string prefix, Action<string> warn )
+{
+	const string Shader = "shaders/unity_mount_surface.shader";
+	const string GroundShader = "shaders/unity_mount_ground.shader";
+	readonly Dictionary<(Asset?, Asset?), Material> materials = [];
+	readonly Dictionary<(Asset Asset, int Slice), (Texture Texture, int Usage, string Name)> textures = [];
+	readonly Dictionary<Asset, UnityMesh> meshes = [];
+	readonly HashSet<Material> mappedEmission = [];
+
+	public UnityMesh Mesh( Asset asset )
+	{
+		if ( meshes.TryGetValue( asset, out var mesh ) ) return mesh;
+		return meshes[asset] = UnityMesh.Read( asset );
+	}
+
+	public void ClearMeshes() => meshes.Clear();
+
+	public bool HasEmissionMap( Material material ) => mappedEmission.Contains( material );
+
+	public Material Material( Asset? source, Asset? baked = null )
+	{
+		if ( materials.TryGetValue( (source, baked), out var existing ) ) return existing;
+		var id = source is { } asset ? $"{asset.File.Name}/{asset.Id}" : "default";
+		var name = $"{prefix}/materials/{id}/{baked?.Id ?? 0}";
+		Material material = null;
+		if ( source is { } file )
+		{
+			try
+			{
+				var input = SurfaceAsset.Read( file );
+				var layers = input.Textures.GetValueOrDefault( "_Base_Color_Texture_Array" );
+				var painted = input.Floats.ContainsKey( "_Texture_Array_Index_TS1" )
+					? content.Resolve( file.File, layers.Texture, UnityClass.Texture2DArray )
+					: null;
+				material = Sandbox.Material.Create( name, painted is not null ? GroundShader : Shader );
+				if ( painted is { } array ) BindPaintedGround( material, file, input, layers, array );
+				else BindSurface( material, file, input );
+			}
+			catch ( Exception error ) when ( error is IOException or InvalidDataException )
+			{
+				warn( $"Could not load Unity material {file.File.Name}:{file.Id}. {error.Message}" );
+			}
+		}
+		material ??= Sandbox.Material.Create( name, Shader );
+		if ( baked is { } map && Texture( map ).Texture is { IsError: false } lightmap )
+		{
+			material.SetFeature( "F_UNITY_LIGHTMAP", 1 );
+			material.Set( "g_tUnityLightmap", lightmap );
+		}
+		return materials[(source, baked)] = material;
+	}
+
+	public Material Ground( UnityTerrain terrain, Asset source )
+	{
+		var name = $"{prefix}/terrain/{source.File.Name}/{source.Id}";
+		var material = Sandbox.Material.Create( name, GroundShader );
+		material.SetFeature( "F_TERRAIN_CONTROL", 1 );
+		var controls = new Vector4();
+		for ( var i = 0; i < Math.Min( terrain.Weights.Length, 4 ); i++ )
+		{
+			if ( terrain.Weights[i] is not { } weight || Upload( weight with { Srgb = false }, $"{name}/control_{i}" ) is not { } texture ) continue;
+			material.Set( $"g_tGroundControl{i}", texture );
+			controls[i] = 1;
+		}
+		material.Set( "g_vGroundHasControls", controls );
+
+		if ( terrain.Layers.Length > 16 )
+			warn( $"Terrain {source.File.Name}:{source.Id} uses more than 16 surface layers." );
+		for ( var i = 0; i < Math.Min( terrain.Layers.Length, 16 ); i++ )
+			if ( terrain.Layers[i] is { } layer ) BindTerrainLayer( material, i, layer );
+		return material;
+	}
+
+	void BindTerrainLayer( Material material, int index, Asset layer )
+	{
+		using var reader = layer.Open();
+		reader.SkipBlob();
+		var diffuse = reader.Reference();
+		var normal = reader.Reference();
+		reader.Reference(); // Metallic, AO, height, and smoothness mask
+		var tileSize = reader.Vector2();
+		var tileOffset = reader.Vector2();
+		reader.Skip( 16 ); // Specular color
+		var metalness = Math.Clamp( reader.ReadSingle(), 0, 1 );
+		var roughness = 1 - Math.Clamp( reader.ReadSingle(), 0, 1 );
+		var strength = reader.ReadSingle();
+		var repeatX = 1 / MathF.Max( 0.01f, tileSize.X );
+		var repeatY = 1 / MathF.Max( 0.01f, tileSize.Y );
+		if ( content.Resolve( layer.File, diffuse, UnityClass.Texture2D ) is not { } color ) return;
+		var bump = content.Resolve( layer.File, normal, UnityClass.Texture2D );
+		BindGroundLayer( material, index, Texture( color ).Texture, bump,
+			new( repeatX, repeatY, tileOffset.X * repeatX, tileOffset.Y * repeatY ), strength, roughness, metalness );
+	}
+
+	void BindPaintedGround( Material material, Asset asset, SurfaceAsset input, TextureBinding layers, Asset baseArray )
+	{
+		var packedArray = content.Resolve( asset.File, input.Textures.GetValueOrDefault( "_Metallic_Texture_Array" ).Texture, UnityClass.Texture2DArray );
+		var world = input.Floats.GetValueOrDefault( "_Use_World_UVs" ) > 0.5f;
+		if ( world )
+			material.Set( "g_flGroundWorldUv", Math.Max( 0.01f, input.Floats.GetValueOrDefault( "_World_UV_Scale", 1 ) ) / UnityCoordinates.UnitsPerMeter );
+		var packedModes = new Vector4();
+		for ( var i = 0; i < 4; i++ )
+		{
+			var suffix = $"_TS{i + 1}";
+			var slice = Math.Max( 0, (int)MathF.Round( input.Floats.GetValueOrDefault( $"_Texture_Array_Index{suffix}", i ) ) );
+			var color = Texture( baseArray, slice ).Texture;
+			var normal = content.Resolve( asset.File, input.Textures.GetValueOrDefault( $"_Normal{suffix}" ).Texture, UnityClass.Texture2D );
+			var tiling = Math.Max( 0.01f, input.Floats.GetValueOrDefault( $"_Tiling_Amount{suffix}", 1 ) );
+			var repeat = world ? 1 / tiling : tiling;
+			var uv = new Vector4( layers.Scale.X * repeat, layers.Scale.Y * repeat, layers.Offset.X, layers.Offset.Y );
+			var strength = input.Floats.GetValueOrDefault( $"_Normal_Strength{suffix}", 1 );
+			var roughness = 1 - Math.Clamp( input.Floats.GetValueOrDefault( $"_Smoothness{suffix}", 0.2f ), 0, 1 );
+			BindGroundLayer( material, i, color, normal, uv, strength, roughness, 0 );
+			if ( packedArray is { } packed && Texture( packed, slice ) is { Texture: { IsError: false } texture, Name: var name } )
+			{
+				material.Set( $"g_tGroundPbr{i}", texture );
+				packedModes[i] = IsRoughness( name ) ? 2 : 1;
+			}
+		}
+		material.Set( "g_vGroundPacked", packedModes );
+	}
+
+	void BindGroundLayer( Material material, int index, Texture color, Asset? normal,
+		Vector4 uv, float strength, float roughness, float metalness )
+	{
+		if ( color is not { IsError: false } ) return;
+		var normalMode = 0;
+		material.Set( $"g_tGroundColor{index}", color );
+		if ( normal is { } bump && Texture( bump ) is { Texture: { IsError: false } texture, Usage: var usage } )
+		{
+			material.Set( $"g_tGroundNormal{index}", texture );
+			normalMode = usage == 3 ? 2 : 1;
+		}
+		material.Set( $"g_vGroundUv{index}", uv );
+		material.Set( $"g_vGroundSurface{index}", new Vector4( normalMode, strength, roughness, metalness ) );
+	}
+
+	void BindSurface( Material material, Asset asset, SurfaceAsset input )
+	{
+		TextureBinding FindTexture( params string[] properties )
+		{
+			foreach ( var property in properties )
+				if ( input.Textures.TryGetValue( property, out var value ) && value.Texture.Id != 0 ) return value;
+			return default;
+		}
+
+		var foliage = input.Textures.ContainsKey( "_Base_Color" ) &&
+			input.Floats.TryGetValue( "_Alpha_Cutoff", out var foliageCutoff ) && foliageCutoff > 0;
+		var albedo = FindTexture( "_BaseMap", "_Base_Map", "_Base_Color", "_Albedo", "_MainTex", "_Paper" );
+		var color = content.Resolve( asset.File, albedo.Texture, UnityClass.Texture2D );
+		var array = color is null;
+		if ( array )
+		{
+			albedo = FindTexture( "_Base_Color_Texture_Array" );
+			color = content.Resolve( asset.File, albedo.Texture, UnityClass.Texture2DArray );
+		}
+		if ( color is { } albedoAsset && Texture( albedoAsset ).Texture is { } colorTexture )
+		{
+			material.Set( "g_tColor", colorTexture );
+			material.Set( "g_vUnityUv", new Vector4( albedo.Scale.X, albedo.Scale.Y, albedo.Offset.X, albedo.Offset.Y ) );
+			if ( array && input.Floats.GetValueOrDefault( "_Use_World_UVs" ) > 0.5f )
+				material.Set( "g_flUnityWorldTile", Math.Max( 1, input.Floats.GetValueOrDefault( "_Tiling_Amount_TS1", 1 ) ) * UnityCoordinates.UnitsPerMeter );
+		}
+
+		var normal = FindTexture( "_BumpMap", "_Normal_Map", "_Normal", "_Normal_TS1" );
+		if ( content.Resolve( asset.File, normal.Texture, UnityClass.Texture2D ) is { } normalAsset &&
+			Texture( normalAsset ) is { Texture: { } normalTexture, Usage: var normalUsage } )
+		{
+			material.Set( "g_tNormal", normalTexture );
+			material.Set( "g_flNormalMode", normalUsage == 3 ? 2f : 1f );
+			material.Set( "g_flNormalStrength", input.Floats.GetValueOrDefault( "_BumpScale", 1 ) );
+		}
+
+		if ( input.Colors.TryGetValue( "_BaseColor", out var tint ) || input.Colors.TryGetValue( "_Color", out tint ) )
+			material.Set( "g_vUnityTint", new Vector4( tint.X, tint.Y, tint.Z, tint.W ) );
+		var pbr = FindTexture( "_MetallicGlossMap", "_Metallic_Map", "_MetallicGloss", "_Metallic_Texture_Array", "_Metallic" );
+		var pbrAsset = content.Resolve( asset.File, pbr.Texture, UnityClass.Texture2D ) ??
+			content.Resolve( asset.File, pbr.Texture, UnityClass.Texture2DArray );
+		var smoothness = Math.Clamp( input.Floats.GetValueOrDefault( array ? "_Smoothness_TS1" : "_Smoothness", 0.2f ), 0, 1 );
+		var metalness = Math.Clamp( input.Floats.GetValueOrDefault( "_Metallic" ), 0, 1 );
+		if ( pbrAsset is { } packed && Texture( packed ) is { Texture: { } pbrTexture, Name: var pbrName } )
+		{
+			var isRoughness = IsRoughness( pbrName );
+			material.Set( "g_tUnityPbr", pbrTexture );
+			material.Set( "g_flUnityPbrMode", isRoughness ? 2f : 1f );
+			material.Set( "g_flUnityMetalness", 0f );
+		}
+		else
+		{
+			// A material authored for a packed map has no useful scalar fallback for metalness.
+			material.Set( "g_flUnityMetalness", pbr.Texture.Id == 0 ? metalness : 0f );
+		}
+		material.Set( "g_flUnityRoughness", 1 - smoothness );
+
+		BindEmission( material, asset, input );
+		if ( input.Floats.GetValueOrDefault( "_TransStrength" ) is > 0 and var transmission )
+			material.Set( "g_flUnityShadeTransmission", Math.Clamp( transmission * input.Floats.GetValueOrDefault( "_TransDirect", 1 ), 0, 1 ) );
+		var renderType = input.Tags.GetValueOrDefault( "RenderType" );
+		var cutout = foliage || input.Keywords.Contains( "_ALPHATEST_ON" ) || input.Floats.GetValueOrDefault( "_AlphaClip" ) > 0.5f ||
+			renderType == "TransparentCutout";
+		var translucent = !cutout && (input.Floats.GetValueOrDefault( "_Surface" ) > 0.5f ||
+			input.Keywords.Contains( "_SURFACE_TYPE_TRANSPARENT" ) || renderType == "Transparent");
+		if ( cutout )
+		{
+			material.SetFeature( "F_ALPHA_TEST", 1 );
+			material.Set( "g_flAlphaCutoff", Math.Clamp( input.Floats.GetValueOrDefault( foliage ? "_Alpha_Cutoff" : "_Cutoff", 0.5f ), 0, 1 ) );
+		}
+		if ( translucent ) material.SetFeature( "F_TRANSLUCENT", 1 );
+		if ( foliage || (input.Floats.TryGetValue( "_Cull", out var cull ) && cull == 0) ) material.SetFeature( "F_DOUBLE_SIDED", 1 );
+	}
+
+	void BindEmission( Material material, Asset asset, SurfaceAsset input )
+	{
+		if ( !input.Colors.TryGetValue( "_EmissionColor", out var tint ) ||
+			!float.IsFinite( tint.X + tint.Y + tint.Z ) || Math.Max( Math.Max( tint.X, tint.Y ), tint.Z ) <= 0 ) return;
+
+		var map = input.Textures.GetValueOrDefault( "_EmissionMap" );
+		if ( map.Texture.Id != 0 )
+		{
+			if ( content.Resolve( asset.File, map.Texture, UnityClass.Texture2D ) is not { } image ||
+				Texture( image ).Texture is not { IsError: false } texture ) return;
+
+			mappedEmission.Add( material );
+			material.Set( "g_tUnityEmission", texture );
+			material.Set( "g_vUnityEmissionUv", new Vector4( map.Scale.X, map.Scale.Y, map.Offset.X, map.Offset.Y ) );
+		}
+		else
+		{
+			// Zero-signal TV screens generate their static procedurally.
+			if ( !input.Textures.ContainsKey( "_EmissionMap" ) && input.Floats.ContainsKey( "_TVonoff" ) )
+			{
+				if ( !input.Colors.TryGetValue( "_NoiseTiling", out var tiles ) ||
+					!input.Colors.TryGetValue( "_NoiseSpeed", out var speed ) ) return;
+				material.Set( "g_vUnityScreenNoise", new Vector4( tiles.X, tiles.Y, speed.X, speed.Y ) );
+			}
+			material.Set( "g_tUnityEmission", Sandbox.Texture.White );
+		}
+
+		var enabled = input.Keywords.Contains( "_EMISSION" ) || input.Floats.GetValueOrDefault( "_EMISSION" ) > 0.5f;
+		material.Set( "g_vUnityEmissionTint", new Vector4( tint.X, tint.Y, tint.Z, enabled ? 1f : 0f ) );
+	}
+
+	static bool IsRoughness( string name ) => name.Contains( "roughness", StringComparison.OrdinalIgnoreCase ) &&
+		!name.Contains( "metallic", StringComparison.OrdinalIgnoreCase );
+
+	(Texture Texture, int Usage, string Name) Texture( Asset asset, int slice = 0 )
+	{
+		var key = (asset, slice);
+		if ( textures.TryGetValue( key, out var existing ) ) return existing;
+		try
+		{
+			var input = TextureAsset.Read( asset, slice );
+			if ( input is not null )
+			{
+				var name = $"{prefix}/textures/{asset.File.Name}/{asset.Id}";
+				if ( slice != 0 ) name += $"/slice_{slice}";
+				return textures[key] = (Upload( input, name ), input.Usage, input.Name);
+			}
+		}
+		catch ( Exception error ) when ( error is IOException or InvalidDataException )
+		{
+			warn( $"Could not load Unity texture {asset.File.Name}:{asset.Id}. {error.Message}" );
+		}
+		return textures[key] = default;
+	}
+
+	internal static Texture Upload( TextureAsset texture, string name )
+	{
+		var format = texture.Format switch
+		{
+			1 => ImageFormat.RGBA8888,
+			3 => ImageFormat.RGBA8888,
+			4 or 5 => texture.Srgb ? ImageFormat.RGBA8888 : ImageFormat.RGBA8888_LINEAR,
+			10 => ImageFormat.DXT1,
+			12 => ImageFormat.DXT5,
+			17 => ImageFormat.RGBA16161616F,
+			25 => ImageFormat.BC7,
+			26 => ImageFormat.ATI1N,
+			27 => ImageFormat.ATI2N,
+			_ => ImageFormat.None
+		};
+		if ( format == ImageFormat.None ) return null;
+		var bake = texture.Format == 4 && texture.Usage is 1 or 2;
+		if ( bake ) format = ImageFormat.RGBA16161616F;
+
+		var mips = new List<(int Offset, int Bytes, int Width, int Height)>();
+		var offset = 0;
+		var width = texture.Width;
+		var height = texture.Height;
+		for ( var i = 0; i < Math.Max( texture.MipCount, 1 ); i++ )
+		{
+			var size = texture.Format switch
+			{
+				10 or 26 => checked(((width + 3) / 4) * ((height + 3) / 4) * 8),
+				12 or 25 or 27 => checked(((width + 3) / 4) * ((height + 3) / 4) * 16),
+				1 => checked(width * height),
+				3 => checked(width * height * 3),
+				17 => checked(width * height * 8),
+				_ => checked(width * height * 4)
+			};
+			if ( size > texture.Data.Length - offset ) break;
+			mips.Add( (offset, size, width, height) );
+			offset += size;
+			if ( width == 1 && height == 1 ) break;
+			width = Math.Max( width >> 1, 1 );
+			height = Math.Max( height >> 1, 1 );
+		}
+		if ( mips.Count == 0 ) return null;
+		// Keep authored mip levels and upload from a smaller top level on large textures.
+		// Small props share atlases, so the highest levels otherwise dominate the map's video memory.
+		const int MaxDimension = 1024;
+		var first = 0;
+		while ( first + 1 < mips.Count && Math.Max( mips[first].Width, mips[first].Height ) > MaxDimension ) first++;
+		var top = mips[first];
+		var usedBytes = offset - top.Offset;
+
+		var convert = texture.Format is 1 or 3 or 5;
+		var outputLength = bake ? checked(usedBytes * 2) : texture.Format switch
+		{
+			1 => checked(usedBytes * 4),
+			3 => usedBytes / 3 * 4,
+			_ => usedBytes
+		};
+		var output = new byte[outputLength];
+		var cursor = 0;
+		for ( var i = mips.Count - 1; i >= first; i-- )
+		{
+			var (start, length, _, _) = mips[i];
+			var source = texture.Data.AsSpan( start, length );
+			if ( bake )
+			{
+				for ( var j = 0; j < source.Length; j += 4 )
+				{
+					var multiplier = texture.Usage == 2 ? 34.493242f * MathF.Pow( source[j + 3] / 255f, 2.2f ) : 4.59f;
+					for ( var channel = 0; channel < 3; channel++ )
+						BinaryPrimitives.WriteHalfLittleEndian( output.AsSpan( cursor + channel * 2 ), (Half)(ToLinear( source[j + channel] ) * multiplier) );
+					BinaryPrimitives.WriteHalfLittleEndian( output.AsSpan( cursor + 6 ), (Half)1 );
+					cursor += 8;
+				}
+			}
+			else if ( texture.Format == 5 ) // ARGB32
+			{
+				for ( var j = 0; j < source.Length; j += 4 )
+				{
+					output[cursor++] = source[j + 1];
+					output[cursor++] = source[j + 2];
+					output[cursor++] = source[j + 3];
+					output[cursor++] = source[j];
+				}
+			}
+			else if ( convert )
+			{
+				var stride = texture.Format == 1 ? 1 : 3;
+				for ( var j = 0; j < source.Length; j += stride )
+				{
+					output[cursor++] = stride == 1 ? (byte)255 : source[j];
+					output[cursor++] = stride == 1 ? (byte)255 : source[j + 1];
+					output[cursor++] = stride == 1 ? (byte)255 : source[j + 2];
+					output[cursor++] = stride == 1 ? source[j] : (byte)255;
+				}
+			}
+			else
+			{
+				source.CopyTo( output.AsSpan( cursor ) );
+				cursor += length;
+			}
+		}
+		return Sandbox.Texture.Create( top.Width, top.Height, format ).WithName( name ).WithMips( mips.Count - first )
+			.WithStaticUsage().WithData( output ).Finish();
+	}
+
+	static float ToLinear( byte value )
+	{
+		var srgb = value / 255f;
+		return srgb <= 0.04045f ? srgb / 12.92f : MathF.Pow( (srgb + 0.055f) / 1.055f, 2.4f );
+	}
+}

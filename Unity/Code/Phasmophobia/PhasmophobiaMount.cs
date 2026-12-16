@@ -1,0 +1,164 @@
+using Sandbox;
+using Sandbox.Mounting;
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using UnityMount.Formats;
+using UnityMount.Resources;
+
+namespace UnityMount.Phasmophobia;
+
+public sealed partial class PhasmophobiaMount : BaseGameMount
+{
+	const int AppId = 739630;
+	const string DataFolder = "Phasmophobia_Data";
+	BaseFileSystem files;
+	readonly ConcurrentDictionary<int, Lazy<Dictionary<Asset, Asset?[]>>> propMaterials = new();
+	readonly Dictionary<int, PhasmophobiaProps> movableProps = [];
+
+	public override string Ident => "phasmophobia";
+	public override string Title => "Phasmophobia";
+	public override long? SteamAppId => AppId;
+	internal Workspace Content { get; private set; }
+
+	protected override void Initialize( InitializeContext context )
+	{
+		if ( !context.IsAppInstalled( AppId ) ) return;
+		files = context.GetFileSystem( AppId );
+		IsInstalled = files?.FileExists( $"{DataFolder}/globalgamemanagers" ) == true;
+	}
+
+	protected override Task Mount( MountContext context )
+	{
+		if ( files is null ) return Task.CompletedTask;
+		var paths = files.FindFile( DataFolder, "*", false )
+			.Concat( files.FindFile( $"{DataFolder}/Resources", "*", false ).Select( name => $"Resources/{name}" ) );
+		var content = new Workspace( paths, name => files.OpenRead( $"{DataFolder}/{name}" ) );
+		var maps = new List<(int Index, string Name, string Path)>();
+		try
+		{
+			var found = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
+			foreach ( var (index, scenePath) in content.Scenes() )
+			{
+				var name = Path.GetFileNameWithoutExtension( scenePath );
+				// Base scenes carry the location. Seasonal and default additive scenes have a suffix.
+				if ( !scenePath.StartsWith( "Assets/Scenes/", StringComparison.OrdinalIgnoreCase ) || name.Contains( ' ' ) ||
+					name.StartsWith( "SplashScreen_", StringComparison.OrdinalIgnoreCase ) ||
+					name is "Main_Menu" or "Training" or "Test_Level" || !found.Add( name ) )
+					continue;
+
+				maps.Add( (index, name, ResourceName( name )) );
+			}
+		}
+		catch ( Exception error ) when ( error is IOException or InvalidDataException )
+		{
+			Log.Warning( $"Could not index the Phasmophobia installation. {error.Message}" );
+			return Task.CompletedTask;
+		}
+
+		propMaterials.Clear();
+		movableProps.Clear();
+		registeredAudio.Clear();
+		registeredVfxTextures.Clear();
+		registeredSkyTextures.Clear();
+		skies.Clear();
+		mapParticles.Clear();
+		Content = content;
+		foreach ( var map in maps )
+		{
+			context.Add( ResourceType.Scene, $"maps/{map.Path}", new PhasmophobiaScene( map.Index, map.Name.Replace( '_', ' ' ) ) );
+			RegisterProps( context, map.Index, map.Path );
+			RegisterSceneAssets( context, map.Index, map.Path );
+		}
+		IsMounted = maps.Count != 0;
+		return Task.CompletedTask;
+	}
+
+	protected override void Shutdown()
+	{
+		propMaterials.Clear();
+		movableProps.Clear();
+		registeredAudio.Clear();
+		registeredVfxTextures.Clear();
+		registeredSkyTextures.Clear();
+		skies.Clear();
+		mapParticles.Clear();
+		Content = null;
+	}
+
+	void RegisterSceneAssets( MountContext context, int index, string map )
+	{
+		try
+		{
+			var scene = new UnityScene( Content, Content.GetFile( $"level{index}" ) );
+			RegisterAudio( context, scene );
+			RegisterVisualEffects( context, index, scene );
+			RegisterSky( context, index, scene );
+			var props = PhasmophobiaProps.Read( Content, scene, map );
+			var surfaces = new UnitySurfaces( Content, $"phasmophobia/{map}/movable", message => Log.Warning( message ) );
+			foreach ( var model in props.Models )
+				context.Add( ResourceType.Model, model.Path, new MovablePropLoader( model, surfaces ) );
+			movableProps[index] = props;
+		}
+		catch ( Exception error ) when ( error is IOException or InvalidDataException or ArgumentOutOfRangeException )
+		{
+			Log.Warning( $"Could not index scene assets for {map}. {error.Message}" );
+		}
+	}
+
+	internal PhasmophobiaProps MovableProps( int level ) => movableProps.GetValueOrDefault( level );
+
+	void RegisterProps( MountContext context, int index, string map )
+	{
+		try
+		{
+			var file = Content.GetFile( $"sharedassets{index}.assets" );
+			if ( file is null ) return;
+
+			using var reader = file.Open();
+			var paths = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
+			foreach ( var (id, entry) in file.Objects )
+			{
+				if ( entry.Class != UnityClass.Mesh ) continue;
+				reader.At( entry );
+				var name = reader.Text();
+				if ( name.StartsWith( "Combined Mesh", StringComparison.OrdinalIgnoreCase ) ||
+					name.Contains( "collider", StringComparison.OrdinalIgnoreCase ) ||
+					name.EndsWith( "_lod1", StringComparison.OrdinalIgnoreCase ) ||
+					name.EndsWith( "_lod2", StringComparison.OrdinalIgnoreCase ) ||
+					name.EndsWith( "_lod3", StringComparison.OrdinalIgnoreCase ) )
+					continue;
+
+				var path = ResourceName( name );
+				if ( path.Length == 0 || !paths.Add( path ) ) continue;
+				context.Add( ResourceType.Model, $"models/{map}/{path}", new PropLoader( index, new Asset( file, id ) ) );
+			}
+		}
+		catch ( Exception error ) when ( error is IOException or InvalidDataException )
+		{
+			Log.Warning( $"Could not index Phasmophobia props for {map}. {error.Message}" );
+		}
+	}
+
+	internal Dictionary<Asset, Asset?[]> PropMaterials( int index ) => propMaterials.GetOrAdd( index, level =>
+		new Lazy<Dictionary<Asset, Asset?[]>>( () =>
+		{
+			var source = Content.GetFile( $"level{level}" );
+			var scene = new UnityScene( Content, source );
+			var result = new Dictionary<Asset, Asset?[]>();
+			foreach ( var (renderer, mesh) in scene.Renderers() )
+			{
+				if ( Content.Resolve( source, mesh, UnityClass.Mesh ) is not { } target ||
+					renderer.PartCount > 0 || renderer.Materials.Length == 0 || result.ContainsKey( target ) )
+					continue;
+				result[target] = renderer.Materials.Select( material => Content.Resolve( source, material, UnityClass.Material ) ).ToArray();
+			}
+			return result;
+		} ) ).Value;
+
+	internal static string ResourceName( string name ) => string.Concat( name.ToLowerInvariant()
+		.Select( character => char.IsAsciiLetterOrDigit( character ) ? character : '_' ) ).Trim( '_' );
+}

@@ -1,0 +1,269 @@
+using Sandbox;
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using UnityMount.Formats;
+using NMatrix = System.Numerics.Matrix4x4;
+using NQuaternion = System.Numerics.Quaternion;
+using NVector3 = System.Numerics.Vector3;
+using NVector4 = System.Numerics.Vector4;
+
+namespace UnityMount.Resources;
+
+internal static class UnityCoordinates
+{
+	// Give the wider s&box controller a little extra clearance in Unity interiors.
+	public const float UnitsPerMeter = 39.37008f * 1.05f;
+
+	public static Vector3 Direction( NVector3 value ) => new( value.Z, -value.X, value.Y );
+	public static Vector3 Position( NVector3 value ) => Direction( value ) * UnitsPerMeter;
+	public static Rotation Orientation( NQuaternion value ) => new( -value.Z, value.X, -value.Y, value.W );
+	public static NQuaternion Euler( NVector3 degrees )
+	{
+		var radians = degrees * (MathF.PI / 180);
+		return NQuaternion.CreateFromAxisAngle( NVector3.UnitY, radians.Y ) *
+			NQuaternion.CreateFromAxisAngle( NVector3.UnitX, radians.X ) *
+			NQuaternion.CreateFromAxisAngle( NVector3.UnitZ, radians.Z );
+	}
+
+	public static Vector3 Size( NVector3 value ) => new Vector3( value.Z, value.X, value.Y ) * UnitsPerMeter;
+}
+
+internal sealed class UnityGeometry
+{
+	[StructLayout( LayoutKind.Sequential )]
+	struct MapVertex
+	{
+		[VertexLayout.Position] public Vector3 Position;
+		[VertexLayout.Normal] public Vector3 Normal;
+		[VertexLayout.Tangent] public Vector4 Tangent;
+		[VertexLayout.TexCoord] public Vector4 TextureUv;
+		[VertexLayout.TexCoord] public Vector4 LightmapUv;
+		[VertexLayout.Color] public Color32 Color;
+	}
+
+	sealed class Surface( Material material )
+	{
+		public Material Material { get; } = material;
+		public List<MapVertex> Vertices { get; } = [];
+		public List<int> Indices { get; } = [];
+	}
+
+	readonly Dictionary<Material, Surface> surfaces = [];
+	readonly List<Vector3> collisionVertices = [];
+	readonly List<int> collisionIndices = [];
+	readonly List<RoundCollider> roundColliders = [];
+
+	public readonly record struct RoundCollider( Vector3 Start, Vector3 End, float Radius )
+	{
+		public void AddTo( ModelBuilder builder )
+		{
+			if ( Start == End ) builder.AddCollisionSphere( Radius, Start );
+			else builder.AddCollisionCapsule( Start, End, Radius );
+		}
+	}
+
+	static readonly int[] boxIndices = [0, 2, 1, 1, 2, 3, 4, 5, 6, 5, 7, 6, 0, 1, 4, 1, 5, 4, 2, 6, 3, 3, 6, 7, 0, 4, 2, 2, 4, 6, 1, 3, 5, 3, 7, 5];
+
+	public bool HasGeometry => surfaces.Count > 0 || collisionIndices.Count > 0 || roundColliders.Count > 0;
+
+	public void AddVisual( UnityMesh mesh, UnityMesh.Part part, Material material, NMatrix transform, NVector4 lightmapUv )
+		=> AddVisual( mesh, mesh.Triangles( part ), material, transform, lightmapUv );
+
+	public void AddVisual( UnityMesh mesh, ReadOnlySpan<int> indices, Material material, NMatrix transform, NVector4 lightmapUv )
+	{
+		if ( indices.Length == 0 || !NMatrix.Invert( transform, out var inverse ) ) return;
+		var normalMatrix = NMatrix.Transpose( inverse );
+		var mirrored = transform.GetDeterminant() < 0;
+		if ( !surfaces.TryGetValue( material, out var surface ) ) surfaces.Add( material, surface = new( material ) );
+
+		var remap = new Dictionary<int, int>();
+		foreach ( var index in indices )
+		{
+			if ( !remap.TryGetValue( index, out var next ) )
+			{
+				remap[index] = next = surface.Vertices.Count;
+				var normal = UnityCoordinates.Direction( NVector3.TransformNormal( mesh.Normals[index], normalMatrix ) );
+				var tangent = mesh.Tangents[index];
+				var tangentDirection = UnityCoordinates.Direction( NVector3.TransformNormal( new( tangent.X, tangent.Y, tangent.Z ), transform ) );
+				var uv = mesh.Uvs[index];
+				var baked = mesh.LightmapUvs[index];
+				var paint = mesh.Paint?[index] ?? NVector4.Zero;
+				surface.Vertices.Add( new MapVertex
+				{
+					Position = UnityCoordinates.Position( NVector3.Transform( mesh.Positions[index], transform ) ),
+					Normal = normal.LengthSquared > 0.0001f ? normal.Normal : Vector3.Up,
+					Tangent = new( tangentDirection.LengthSquared > 0.0001f ? tangentDirection.Normal : Vector3.Forward,
+						(tangent.W < 0 ? 1 : -1) * (mirrored ? -1 : 1) ),
+					TextureUv = new( uv.X, uv.Y, 0, 0 ),
+					LightmapUv = new( baked.X * lightmapUv.X + lightmapUv.Z, baked.Y * lightmapUv.Y + lightmapUv.W, 0, 0 ),
+					Color = new( (byte)MathF.Round( paint.X * 255 ), (byte)MathF.Round( paint.Y * 255 ),
+						(byte)MathF.Round( paint.Z * 255 ), (byte)MathF.Round( paint.W * 255 ) )
+				} );
+			}
+			surface.Indices.Add( next );
+		}
+		if ( !mirrored )
+			for ( var i = surface.Indices.Count - indices.Length; i < surface.Indices.Count; i += 3 )
+				(surface.Indices[i + 1], surface.Indices[i + 2]) = (surface.Indices[i + 2], surface.Indices[i + 1]);
+	}
+
+	public void AddTerrain( UnityTerrain terrain, Material material, NVector3 origin,
+		int startX, int startZ, int endX, int endZ, int step, bool solid )
+	{
+		var remap = new Dictionary<(int X, int Z), int>();
+
+		// TerrainData defines the heightfield in world units, anchored at the Terrain's position.
+		Vector3 Position( int x, int z ) => UnityCoordinates.Position(
+			origin + new NVector3( x * terrain.Scale.X, terrain.Height( x, z ), z * terrain.Scale.Z ) );
+
+		int Vertex( Surface surface, int x, int z )
+		{
+			if ( remap.TryGetValue( (x, z), out var index ) ) return index;
+			remap[(x, z)] = index = surface.Vertices.Count;
+			var left = Math.Max( x - 1, 0 );
+			var right = Math.Min( x + 1, terrain.Resolution - 1 );
+			var back = Math.Max( z - 1, 0 );
+			var front = Math.Min( z + 1, terrain.Resolution - 1 );
+			var slopeX = (terrain.Height( left, z ) - terrain.Height( right, z )) / ((right - left) * terrain.Scale.X);
+			var slopeZ = (terrain.Height( x, back ) - terrain.Height( x, front )) / ((front - back) * terrain.Scale.Z);
+			var normal = UnityCoordinates.Direction( new( slopeX, 1, slopeZ ) ).Normal;
+			surface.Vertices.Add( new()
+			{
+				Position = Position( x, z ),
+				Normal = normal,
+				Tangent = new( UnityCoordinates.Direction( NVector3.UnitX ), -1 ),
+				TextureUv = new( x * terrain.Scale.X, z * terrain.Scale.Z, 0, 0 ),
+				LightmapUv = new( x / (float)(terrain.Resolution - 1), z / (float)(terrain.Resolution - 1), 0, 0 ),
+				Color = Color32.White
+			} );
+			return index;
+		}
+
+		var collisionOffset = collisionVertices.Count;
+		var rowWidth = (endX - startX) / step + 1;
+		if ( solid )
+			for ( var z = startZ; z <= endZ; z += step )
+				for ( var x = startX; x <= endX; x += step )
+					collisionVertices.Add( Position( x, z ) );
+
+		for ( var z = startZ; z < endZ; z += step )
+		for ( var x = startX; x < endX; x += step )
+		{
+			if ( !terrain.IsSolid( x, z ) ) continue;
+			if ( !surfaces.TryGetValue( material, out var surface ) ) surfaces.Add( material, surface = new( material ) );
+
+			var a = Vertex( surface, x, z );
+			var b = Vertex( surface, x + step, z );
+			var c = Vertex( surface, x, z + step );
+			var d = Vertex( surface, x + step, z + step );
+			AddTerrainQuad( surface.Indices, a, b, c, d );
+			if ( solid )
+			{
+				var first = collisionOffset + (z - startZ) / step * rowWidth + (x - startX) / step;
+				AddTerrainQuad( collisionIndices, first, first + 1, first + rowWidth, first + rowWidth + 1 );
+			}
+		}
+	}
+
+	static void AddTerrainQuad( List<int> indices, int a, int b, int c, int d )
+	{
+		indices.Add( a );
+		indices.Add( b );
+		indices.Add( c );
+		indices.Add( b );
+		indices.Add( d );
+		indices.Add( c );
+	}
+
+	public void AddMeshCollision( UnityMesh mesh, NMatrix transform )
+	{
+		var first = collisionVertices.Count;
+		foreach ( var position in mesh.Positions )
+			collisionVertices.Add( UnityCoordinates.Position( NVector3.Transform( position, transform ) ) );
+
+		var flip = transform.GetDeterminant() >= 0;
+		foreach ( var part in mesh.Parts )
+			AddCollisionTriangles( mesh.Triangles( part ), first, flip );
+	}
+
+	public void AddBoxCollision( NVector3 center, NVector3 size, NMatrix transform )
+	{
+		if ( size.X <= 0 || size.Y <= 0 || size.Z <= 0 ) return;
+		var first = collisionVertices.Count;
+		for ( var i = 0; i < 8; i++ )
+			collisionVertices.Add( BoxCorner( center, size, transform, i ) );
+		AddCollisionTriangles( boxIndices, first, transform.GetDeterminant() >= 0 );
+	}
+
+	public static Vector3 BoxCorner( NVector3 center, NVector3 size, NMatrix transform, int index )
+	{
+		var corner = new NVector3( (index & 1) == 0 ? -0.5f : 0.5f, (index & 2) == 0 ? -0.5f : 0.5f, (index & 4) == 0 ? -0.5f : 0.5f );
+		return UnityCoordinates.Position( NVector3.Transform( center + size * corner, transform ) );
+	}
+
+	public void AddRoundCollision( UnityScene.Collider collider, NMatrix transform )
+	{
+		if ( GetRoundCollider( collider, transform ) is { } round ) roundColliders.Add( round );
+	}
+
+	public static RoundCollider? GetRoundCollider( UnityScene.Collider collider, NMatrix transform )
+	{
+		var x = UnityCoordinates.Direction( NVector3.TransformNormal( NVector3.UnitX, transform ) );
+		var y = UnityCoordinates.Direction( NVector3.TransformNormal( NVector3.UnitY, transform ) );
+		var z = UnityCoordinates.Direction( NVector3.TransformNormal( NVector3.UnitZ, transform ) );
+		var center = UnityCoordinates.Position( NVector3.Transform( collider.Center, transform ) );
+		var (axis, radialScale) = collider.Kind == UnityClass.SphereCollider
+			? (Vector3.Zero, Math.Max( x.Length, Math.Max( y.Length, z.Length ) ))
+			: collider.Axis switch
+			{
+				0 => (x, Math.Max( y.Length, z.Length )),
+				2 => (z, Math.Max( x.Length, y.Length )),
+				_ => (y, Math.Max( x.Length, z.Length ))
+			};
+		var radius = collider.Radius * radialScale * UnityCoordinates.UnitsPerMeter;
+		if ( !float.IsFinite( radius ) || radius <= 0 ) return null;
+
+		var segment = collider.Height * axis.Length * UnityCoordinates.UnitsPerMeter * 0.5f - radius;
+		if ( !(segment > 0.001f) ) return new RoundCollider( center, center, radius );
+		var offset = axis.Normal * segment;
+		return new RoundCollider( center - offset, center + offset, radius );
+	}
+
+	void AddCollisionTriangles( int[] indices, int first, bool flip )
+	{
+		for ( var i = 0; i < indices.Length; i += 3 )
+		{
+			collisionIndices.Add( first + indices[i] );
+			collisionIndices.Add( first + indices[i + (flip ? 2 : 1)] );
+			collisionIndices.Add( first + indices[i + (flip ? 1 : 2)] );
+		}
+	}
+
+	public Model Build( string path, bool collisionBox = false, Func<ModelBuilder, bool> buildPhysics = null )
+	{
+		var builder = Model.Builder.WithName( path );
+		var useFallback = buildPhysics?.Invoke( builder ) == false;
+		BBox? bounds = null;
+		foreach ( var (_, surface) in surfaces )
+		{
+			var vertices = surface.Vertices;
+			var limits = new BBox( vertices[0].Position, vertices[0].Position );
+			foreach ( var vertex in vertices ) limits = limits.AddPoint( vertex.Position );
+			bounds = bounds?.AddBBox( limits ) ?? limits;
+			var mesh = new Mesh( surface.Material ) { Bounds = limits };
+			mesh.CreateVertexBuffer( vertices.Count, vertices );
+			mesh.CreateIndexBuffer( surface.Indices.Count, surface.Indices );
+			builder.AddMesh( mesh );
+		}
+		if ( bounds is { } box )
+		{
+			builder.WithViewBounds( box );
+			if ( collisionBox ) builder.AddCollisionBox( Vector3.Max( box.Size * 0.5f, Vector3.One ), box.Center );
+			else if ( useFallback ) builder.AddCollisionBox( Vector3.Max( box.Size * 0.5f, new Vector3( 0.25f ) ), box.Center );
+		}
+		if ( collisionIndices.Count > 0 ) builder.AddCollisionMesh( collisionVertices, collisionIndices );
+		foreach ( var round in roundColliders ) round.AddTo( builder );
+		return builder.Create();
+	}
+}
