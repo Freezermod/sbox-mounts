@@ -79,14 +79,8 @@ internal sealed partial class PhasmophobiaScene
 {
 	internal static bool IsAmbientLoop( UnityScene scene, PhasmophobiaObjects objects, long owner )
 	{
-		if ( !scene.World( owner ).Active || objects.Role( owner ) != ObjectRole.World ) return false;
-		for ( var node = owner; node != 0; node = scene.Parent( node ) )
-		{
-			// These emitters are controlled by the game's weather state. The
-			// mounted base scene has no rain controller.
-			if ( scene.Nodes[node].Name.StartsWith( "Window_Rain", StringComparison.Ordinal ) ) return false;
-		}
-		return true;
+		// Window rain emitters are controlled by the game's weather state.
+		return scene.World( owner ).Active && objects.Role( owner ) == ObjectRole.World && !objects.IsWindowRain( owner );
 	}
 
 	sealed partial class SceneBuilder

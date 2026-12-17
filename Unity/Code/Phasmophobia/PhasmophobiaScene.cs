@@ -186,6 +186,9 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 			foreach ( var (renderer, reference) in scene.Renderers( includeShadowCasters: true ) )
 			{
 				var role = objects.Role( renderer.Object );
+				if ( role == ObjectRole.World && (objects.IsOcclusionProxy( renderer.Object ) ||
+					objects.IsWindowRain( renderer.Object )) ) continue;
+
 				var world = scene.World( renderer.Object ).Matrix;
 				if ( role == ObjectRole.World && !renderer.ShadowsOnly && ClothOwner( renderer.Object ) is { } flap )
 				{

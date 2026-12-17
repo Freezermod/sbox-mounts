@@ -155,7 +155,10 @@ internal sealed class UnitySurfaces( Workspace content, string prefix, Action<st
 
 		var foliage = input.Textures.ContainsKey( "_Base_Color" ) &&
 			input.Floats.TryGetValue( "_Alpha_Cutoff", out var foliageCutoff ) && foliageCutoff > 0;
+		var blurGlass = input.Floats.ContainsKey( "_Blur_Amount" ) && input.Colors.ContainsKey( "_Blur_Colour" );
 		var albedo = FindTexture( "_BaseMap", "_Base_Map", "_Base_Color", "_Albedo", "_MainTex", "_Paper" );
+		// The Blur Glass graph reads this differently named texture for its pane tint and opacity.
+		if ( blurGlass && FindTexture( "_Albdeo" ) is { Texture.Id: not 0 } glassAlbedo ) albedo = glassAlbedo;
 		var color = content.Resolve( asset.File, albedo.Texture, UnityClass.Texture2D );
 		var array = color is null;
 		if ( array )
@@ -163,7 +166,8 @@ internal sealed class UnitySurfaces( Workspace content, string prefix, Action<st
 			albedo = FindTexture( "_Base_Color_Texture_Array" );
 			color = content.Resolve( asset.File, albedo.Texture, UnityClass.Texture2DArray );
 		}
-		if ( color is { } albedoAsset && Texture( albedoAsset ).Texture is { } colorTexture )
+		var colorTexture = color is { } albedoAsset ? Texture( albedoAsset ).Texture : null;
+		if ( colorTexture is not null )
 		{
 			material.Set( "g_tColor", colorTexture );
 			material.Set( "g_vUnityUv", new Vector4( albedo.Scale.X, albedo.Scale.Y, albedo.Offset.X, albedo.Offset.Y ) );
@@ -180,8 +184,10 @@ internal sealed class UnitySurfaces( Workspace content, string prefix, Action<st
 			material.Set( "g_flNormalStrength", input.Floats.GetValueOrDefault( "_BumpScale", 1 ) );
 		}
 
-		if ( input.Colors.TryGetValue( "_BaseColor", out var tint ) || input.Colors.TryGetValue( "_Color", out tint ) )
-			material.Set( "g_vUnityTint", new Vector4( tint.X, tint.Y, tint.Z, tint.W ) );
+		var tint = input.Colors.GetValueOrDefault( "_BaseColor", input.Colors.GetValueOrDefault( "_Color", System.Numerics.Vector4.One ) );
+		// Without a scene-color blur, use translucent glass and a fallback opacity for untextured panes.
+		if ( blurGlass && colorTexture is not { IsError: false } ) tint.W = Math.Min( tint.W, 0.35f );
+		material.Set( "g_vUnityTint", new Vector4( tint.X, tint.Y, tint.Z, tint.W ) );
 		var pbr = FindTexture( "_MetallicGlossMap", "_Metallic_Map", "_MetallicGloss", "_Metallic_Texture_Array", "_Metallic" );
 		var pbrAsset = content.Resolve( asset.File, pbr.Texture, UnityClass.Texture2D ) ??
 			content.Resolve( asset.File, pbr.Texture, UnityClass.Texture2DArray );
@@ -207,7 +213,10 @@ internal sealed class UnitySurfaces( Workspace content, string prefix, Action<st
 		var renderType = input.Tags.GetValueOrDefault( "RenderType" );
 		var cutout = foliage || input.Keywords.Contains( "_ALPHATEST_ON" ) || input.Floats.GetValueOrDefault( "_AlphaClip" ) > 0.5f ||
 			renderType == "TransparentCutout";
-		var translucent = !cutout && (input.Floats.GetValueOrDefault( "_Surface" ) > 0.5f ||
+		// Tent windows use source alpha and one-minus-source-alpha in their distance shader.
+		var blendedBaseAlpha = input.Floats.GetValueOrDefault( "_UseBaseColorAlpha" ) > 0.5f &&
+			input.Floats.GetValueOrDefault( "_SrcBlend" ) == 5 && input.Floats.GetValueOrDefault( "_DstBlend" ) == 10;
+		var translucent = !cutout && (blurGlass || blendedBaseAlpha || input.Floats.GetValueOrDefault( "_Surface" ) > 0.5f ||
 			input.Keywords.Contains( "_SURFACE_TYPE_TRANSPARENT" ) || renderType == "Transparent");
 		if ( cutout )
 		{

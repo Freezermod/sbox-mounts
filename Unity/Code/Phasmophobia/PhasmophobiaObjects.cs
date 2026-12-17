@@ -45,6 +45,27 @@ internal sealed class PhasmophobiaObjects( UnityScene scene )
 			: MovableOwner( scene.Parent( obj ) );
 	}
 
+	public bool IsOcclusionProxy( long obj )
+	{
+		for ( var id = obj; scene.Nodes.TryGetValue( id, out var node ); id = scene.Parent( id ) )
+		{
+			var name = node.Name;
+			// Sunny Meadows and Brownstone ship separate occlusion meshes alongside their visible structure.
+			if ( name.StartsWith( "Plane_OcculsionBlocking", StringComparison.Ordinal ) ||
+				name.StartsWith( "OcculsionBlocking", StringComparison.Ordinal ) ||
+				name.StartsWith( "CubeForOcculsion_", StringComparison.Ordinal ) ||
+				name is "Occulsion_Planes" or "Occlusion Planes" or "OcclusionPlanes" ) return true;
+		}
+		return false;
+	}
+
+	public bool IsWindowRain( long obj )
+	{
+		for ( var id = obj; scene.Nodes.TryGetValue( id, out var node ); id = scene.Parent( id ) )
+			if ( node.Name.StartsWith( "Window_Rain", StringComparison.Ordinal ) ) return true;
+		return false;
+	}
+
 	public bool IsTruckExitBlocker( long obj )
 	{
 		if ( !scene.Nodes.TryGetValue( obj, out var node ) || node.Name != "DoorWallCollider" ) return false;
