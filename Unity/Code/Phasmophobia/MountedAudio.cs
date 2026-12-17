@@ -49,7 +49,7 @@ public sealed class MountedAmbientLoop : Component
 
 	protected override void OnUpdate()
 	{
-		if ( Power.IsValid() && !Power.IsOn )
+		if ( Power.IsValid() && !Power.Powered )
 		{
 			if ( started ) StopLoop();
 			return;

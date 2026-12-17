@@ -123,6 +123,14 @@ internal static class UnityAudio
 		return new( [], on, [reader.Reference(), reader.Reference(), reader.Reference()] );
 	}
 
+	internal static Door ReadDoor( UnityScene.Behaviour input )
+	{
+		if ( input.Type != "Drawer" ) return ReadDoor( input.Data );
+		using var reader = input.Open();
+		reader.Skip( 16 );
+		return new( reader.References(), [], 0.4f, reader.Reference() );
+	}
+
 	internal static Door ReadDoor( byte[] data )
 	{
 		using var reader = Payload( data );

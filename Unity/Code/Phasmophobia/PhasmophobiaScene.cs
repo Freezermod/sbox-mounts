@@ -18,6 +18,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 	readonly List<Model> models = [];
 	UnitySurfaces surfaces;
 	PhasmophobiaMount.SkyAssets Sky => Host.SkyFor( level );
+	Dictionary<long, PhasmophobiaEffect> Effects => Host.Controls( level );
 	string ResourcePrefix => $"phasmophobia/{Name}";
 
 	public override string Title => title;
@@ -65,12 +66,16 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 			PlaceProps();
 			BuildLights();
 			ConnectSwitches();
+			ConnectControls();
 			BuildVisuals();
+			foreach ( var (id, geometry) in ornaments )
+				if ( geometry.HasGeometry ) Attach( controls[id].GameObject, geometry, $"ornament_{id}", false );
 			BuildCollision();
 			BuildTerrain();
 			BuildSpawnPoints();
 			BuildAudio();
 			BuildVisualEffects();
+			BuildProbes();
 
 			foreach ( var (id, door) in clothDoors )
 				if ( door.Geometry.HasGeometry ) Attach( door.Closed, door.Geometry, $"cloth_closed_{id}", true );
@@ -85,8 +90,34 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 					continue;
 				}
 				var model = Attach( door.Object, door.Geometry, $"door_{id}", false );
-				door.Control.PanelCenter = model.Bounds.Center;
+				if ( door.Control.IsValid() ) door.Control.PanelCenter = model.Bounds.Center;
 				door.Object.Enabled = true;
+			}
+		}
+
+		void BuildProbes()
+		{
+			foreach ( var input in scene.Probes )
+			{
+				var (matrix, active) = scene.World( input.Object );
+				if ( !active || Content.Resolve( scene.File, input.Cube, UnityClass.Cubemap ) is not { } cube ) continue;
+				var texture = Texture.Load( $"mount://{host.Host.Ident}/{SkyTextureLoader.ResourcePath( cube )}.vtex" );
+				if ( !texture.IsValid() || texture.IsError ) continue;
+				var obj = new GameObject( root, false, scene.Nodes[input.Object].Name )
+				{
+					LocalPosition = UnityCoordinates.Position( matrix.Translation )
+				};
+				var probe = obj.AddComponent<EnvmapProbe>();
+				probe.Mode = EnvmapProbe.EnvmapProbeMode.CustomTexture;
+				probe.Texture = texture;
+				probe.Projection = SceneCubemap.ProjectionMode.Box;
+				var center = UnityCoordinates.Position( input.Offset );
+				var half = UnityCoordinates.Size( input.Size ) * 0.5f;
+				probe.Bounds = new BBox( center - half, center + half );
+				probe.Feathering = input.Blend * UnityCoordinates.UnitsPerMeter;
+				probe.Priority = input.Priority;
+				probe.TintColor = Color.White * input.Intensity;
+				obj.Enabled = true;
 			}
 		}
 
@@ -141,6 +172,8 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 				if ( !active || objects.Role( behaviour.Object ) != ObjectRole.World ||
 					!scene.Nodes.TryGetValue( behaviour.Object, out var node ) ) continue;
 
+				if ( behaviour.Type is "SlideDoor" or "Drawer" ) PrepareSlide( behaviour );
+
 				if ( behaviour.Type == "HingeDoor" && !doors.ContainsKey( behaviour.Object ) )
 				{
 					var hint = UnityScene.DoorRotationHint( behaviour );
@@ -181,6 +214,42 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 				if ( source.File == 0 && lightSources.TryGetValue( source.Id, out var fixture ) ) switchLightIds.Add( fixture.Light );
 		}
 
+		void PrepareSlide( UnityScene.Behaviour input )
+		{
+			// The SlideDoor lives on a fixed handle. Its parent owns the joint, panel and glass.
+			var drawer = input.Type == "Drawer";
+			var id = drawer ? input.Object : scene.Parent( input.Object );
+			if ( doors.ContainsKey( id ) || !scene.SlideLimits.TryGetValue( id, out var limit ) ) return;
+			var matrix = scene.World( id ).Matrix;
+			var rotation = scene.WorldRotation( id );
+			var position = UnityCoordinates.Position( matrix.Translation );
+			var door = new GameObject( root, false, scene.Nodes[id].Name )
+			{
+				LocalPosition = position, LocalRotation = UnityCoordinates.Orientation( rotation )
+			};
+			var control = door.AddComponent<MountedDoor>();
+			control.ClosedPosition = position;
+			// Slide away from the handle along the wider horizontal dimension.
+			// The prison joints have a degenerate secondary axis and undersized limits.
+			var travel = NVector3.UnitZ * limit;
+			if ( !drawer )
+			{
+				var panel = scene.Colliders.Where( c => c.Object == id && !c.Trigger ).OrderByDescending( c => c.Size.LengthSquared() ).FirstOrDefault();
+				var axis = panel.Size.X > panel.Size.Z ? NVector3.UnitX : NVector3.UnitZ;
+				var side = NVector3.Dot( panel.Center - scene.Placements[input.Object].Local.Translation, axis );
+				var width = NVector3.TransformNormal( axis * NVector3.Dot( panel.Size, axis ), matrix ).Length();
+				travel = axis * MathF.CopySign( Math.Clamp( 2 * limit, width * 0.9f, width ), side );
+			}
+			control.Travel = UnityCoordinates.Position( NVector3.Transform( travel, rotation ) );
+			var audio = ReadDoorAudio( input );
+			control.OpenSamples = AudioPaths( audio.Open );
+			control.CloseSamples = AudioPaths( audio.Close );
+			control.CloseVolume = audio.CloseVolume;
+			control.MovementSound = DoorMovementSound( door, audio.LoopSource );
+			NMatrix.Invert( NMatrix.CreateFromQuaternion( rotation ) * NMatrix.CreateTranslation( matrix.Translation ), out var inverse );
+			doors[id] = (door, control, new(), inverse);
+		}
+
 		void BuildVisuals()
 		{
 			foreach ( var (renderer, reference) in scene.Renderers( includeShadowCasters: true ) )
@@ -198,7 +267,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 				else if ( role == ObjectRole.LightBlocker && renderer.ShadowsOnly )
 					PlaceRenderer( renderer, reference, world, Cell( shadowCells, world ) );
 				else if ( role == ObjectRole.World && !renderer.ShadowsOnly && !placedProps.ContainsKey( objects.MovableOwner( renderer.Object ) ) &&
-					!TryPlaceWater( renderer, reference, world ) && !TryPlaceLeverRenderer( renderer, reference, world ) &&
+					!TryPlaceMovingPart( renderer, reference, world ) && !TryPlaceWater( renderer, reference, world ) && !TryPlaceLeverRenderer( renderer, reference, world ) &&
 					!TryPlaceFixtureRenderer( renderer, reference, world ) )
 					PlaceRenderer( renderer, reference, world );
 			}
@@ -236,7 +305,8 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 			var count = batched ? Math.Min( renderer.PartCount, mesh.Parts.Length - first ) : mesh.Parts.Length;
 			var transform = world;
 			var destination = geometry ?? Destination( renderer.Object, world, out transform );
-			if ( batched && !useLocalTransform ) transform = NMatrix.Identity;
+			if ( batched && !useLocalTransform )
+				transform = geometry is null && doors.TryGetValue( DoorOwner( renderer.Object ), out var door ) ? door.Inverse : NMatrix.Identity;
 
 			for ( var i = 0; i < count; i++ )
 				destination.AddVisual( mesh, mesh.Parts[first + i], RendererMaterial( renderer, i ), transform, renderer.LightmapUv );
@@ -444,7 +514,6 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 					visual.CloudsPath = assets.Clouds;
 				}
 				visual.Night = useMoon;
-				visual.Reflections = scene.Lighting.Reflections > 0.05f;
 				sky.Enabled = true;
 			}
 

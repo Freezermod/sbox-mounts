@@ -21,7 +21,7 @@ public sealed partial class PhasmophobiaMount
 
 	void RegisterVisualEffects( MountContext context, int index, UnityScene scene )
 	{
-		var effects = PhasmophobiaParticles.Read( Content, scene, message => Log.Warning( message ) ).ToArray();
+		var effects = PhasmophobiaParticles.Read( Content, scene, Controls( index ).Values, message => Log.Warning( message ) ).ToArray();
 		mapParticles[index] = effects;
 		foreach ( var visual in effects )
 		{
@@ -43,23 +43,37 @@ public sealed partial class PhasmophobiaMount
 internal sealed record PhasmophobiaParticles( UnityParticles.Source Source, UnityScene.ParticleRenderer Draw,
 	Asset? Texture, NVector4 Tint, bool Additive, bool Lit, float DepthFeather )
 {
-	internal static IEnumerable<PhasmophobiaParticles> Read( Workspace content, UnityScene scene, Action<string> warn )
+	internal static IEnumerable<PhasmophobiaParticles> Read( Workspace content, UnityScene scene, IEnumerable<PhasmophobiaEffect> controls, Action<string> warn )
 	{
 		var objects = new PhasmophobiaObjects( scene );
+		var targets = controls.SelectMany( x => x.Visuals ).ToHashSet();
 		using var reader = scene.File.Open();
 		foreach ( var entry in scene.ParticleSystems )
 		{
 			reader.At( entry );
 			var owner = reader.Reference().Id;
-			if ( !scene.World( owner ).Active || objects.Role( owner ) != ObjectRole.World ||
+			var controlled = false;
+			for ( var id = owner; id != 0; id = scene.Parent( id ) )
+				if ( targets.Contains( id ) ) { controlled = true; break; }
+			if ( (!controlled && !scene.World( owner ).Active) || objects.Role( owner ) != ObjectRole.World ||
 				!scene.ParticleRenderers.TryGetValue( owner, out var draw ) || !draw.Renderer.Enabled ) continue;
 
 			PhasmophobiaParticles effect;
 			try
 			{
 				reader.At( entry );
-				var source = UnityParticles.Read( reader.Bytes( entry.Size ) );
-				if ( source is null || (source.StartSize.Max <= 0 && draw.Mode != 4) ) continue;
+				var source = UnityParticles.Read( reader.Bytes( entry.Size ), controlled );
+				if ( source is null ) continue;
+				// Unity's sink stream uses a trail on invisible particles. Use a
+				// continuous column of overlapping drops instead of the trail pass.
+				if ( controlled && scene.Nodes[owner].Name.StartsWith( "SinkParticles", StringComparison.Ordinal ) )
+					source = source with
+					{
+						StartSize = new( 0.035f, 0.045f ), Rate = new( 110, 110 ), Shape = source.Shape with { Type = -1 },
+						Tint = new( 0.65f, 0.82f, 1, 0.72f ), Color = [], Size = null, WorldVelocity = true,
+						Lifetime = new( 0.11f, 0.14f )
+					};
+				if ( source.StartSize.Max <= 0 && draw.Mode != 4 ) continue;
 				if ( draw.Mode == 4 && draw.Mesh.Id != 0 )
 					effect = new( source, draw, null, NVector4.One, false, true, 0 );
 				else if ( draw.Mode < 4 && ReadSprite( content, scene.File, source, draw ) is { } sprite )
@@ -83,13 +97,15 @@ internal sealed record PhasmophobiaParticles( UnityParticles.Source Source, Unit
 			if ( content.Resolve( sourceFile, reference, UnityClass.Material ) is not { } asset ) continue;
 			var material = SurfaceAsset.Read( asset );
 			var hasBaseMap = material.Textures.TryGetValue( "_BaseMap", out var image ) && image.Texture.Id != 0;
-			if ( !hasBaseMap && !material.Textures.TryGetValue( "_MainTex", out image ) ) continue;
+			if ( !hasBaseMap && (!material.Textures.TryGetValue( "_MainTex", out image ) || image.Texture.Id == 0) &&
+				!material.Textures.TryGetValue( "_CandleSprite", out image ) &&
+				!material.Textures.TryGetValue( "_ParticleMask", out image ) ) continue;
 			if ( content.Resolve( asset.File, image.Texture, UnityClass.Texture2D ) is not { } texture ) continue;
 			var tint = material.Colors.GetValueOrDefault( hasBaseMap ? "_BaseColor" : "_TintColor", NVector4.One );
 			var blend = material.Floats.GetValueOrDefault( "_Blend" );
 			var emission = material.Keywords.Contains( "_EMISSION" ) && material.Colors.TryGetValue( "_EmissionColor", out var emissive )
 				? emissive : NVector4.Zero;
-			var additive = blend == 2 || material.Floats.GetValueOrDefault( "_DstBlend" ) == 1;
+			var additive = material.Textures.ContainsKey( "_CandleSprite" ) || blend == 2 || material.Floats.GetValueOrDefault( "_DstBlend" ) == 1;
 			if ( new NVector3( emission.X, emission.Y, emission.Z ).LengthSquared() > 0.05f )
 			{
 				tint = new NVector4( emission.X, emission.Y, emission.Z, tint.W );
@@ -124,15 +140,27 @@ internal sealed partial class PhasmophobiaScene
 				var native = obj.AddComponent<ParticleEffect>();
 				var emitter = obj.AddComponent<MountedParticles>();
 				emitter.Effect = native;
+				emitter.Control = ControlFor( visualControls, source.Object );
+				if ( emitter.Control.IsValid() && scene.Nodes[source.Object].Name == "CampingStove Fire" )
+				{
+					var flame = obj.AddComponent<PointLight>();
+					flame.Radius = 45;
+					flame.LightColor = new Color( 1, 0.52f, 0.22f );
+					flame.Intensity = 0.3f;
+					flame.Enabled = false;
+					emitter.Flame = flame;
+				}
 
 				var sizeScale = instance.Texture.HasValue ? UnityCoordinates.UnitsPerMeter : 1;
 				var tint = ColorFrom( instance.Tint * source.Tint );
 				native.Lifetime = ParticleValue( source.Lifetime );
 				native.TimeScale = Math.Clamp( source.Speed, 0.05f, 5 );
-				native.PreWarm = source.Prewarm ? Math.Clamp( source.Lifetime.Max, 0, 5 ) : 0;
+				native.PreWarm = !emitter.Control.IsValid() && source.Prewarm ? Math.Clamp( source.Lifetime.Max, 0, 5 ) : 0;
 				native.MaxParticles = Math.Clamp( source.Limit, 1, 512 );
 				native.LocalSpace = parent != root ? 1 : 0;
 				native.ApplyShape = true;
+				if ( emitter.Control.IsValid() && source.StartSize.Max >= 10 && instance.Texture.HasValue )
+					sizeScale *= NVector3.Abs( scale ).X;
 				native.InitialScale = ParticleValue( source.StartSize, sizeScale );
 				native.Scale = source.Size is { } size ? ParticleValue( size, overLife: true ) : 1;
 				native.ApplyRotation = true;

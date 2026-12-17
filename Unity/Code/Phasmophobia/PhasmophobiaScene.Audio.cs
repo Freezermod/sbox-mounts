@@ -46,9 +46,11 @@ public sealed partial class PhasmophobiaMount
 							foreach ( var clip in audio.Toggle.Concat( audio.On ).Concat( audio.Off ) ) RegisterClip( context, scene.File, clip, false );
 						}
 						break;
+					case "SlideDoor":
+					case "Drawer":
 					case "HingeDoor":
 					case "ClothDoor":
-						var door = UnityAudio.ReadDoor( behaviour.Data );
+						var door = UnityAudio.ReadDoor( behaviour );
 						foreach ( var clip in door.Open.Concat( door.Close ) ) RegisterClip( context, scene.File, clip, false );
 						if ( door.LoopSource.File == 0 && scene.AudioSources.TryGetValue( door.LoopSource.Id, out var moving ) )
 							RegisterClip( context, scene.File, moving.Clip, true );
@@ -69,6 +71,11 @@ public sealed partial class PhasmophobiaMount
 	void RegisterClip( MountContext context, SerializedFile source, ObjectRef reference, bool loop )
 	{
 		if ( Content.Resolve( source, reference, UnityClass.AudioClip ) is not { } clip ) return;
+		RegisterSound( context, clip, loop );
+	}
+
+	void RegisterSound( MountContext context, Asset clip, bool loop )
+	{
 		var path = AudioLoader.ResourcePath( clip, loop );
 		if ( registeredAudio.Add( path ) )
 			context.Add( ResourceType.Sound, path, new AudioLoader( clip, loop ) );
@@ -98,7 +105,7 @@ internal sealed partial class PhasmophobiaScene
 		{
 			try
 			{
-				var audio = UnityAudio.ReadDoor( behaviour.Data );
+				var audio = UnityAudio.ReadDoor( behaviour );
 				if ( audio.LoopSource.File == 0 && audio.LoopSource.Id != 0 ) doorLoopSources.Add( audio.LoopSource.Id );
 				return audio;
 			}

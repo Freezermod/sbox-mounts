@@ -42,6 +42,7 @@ internal enum UnityClass
 	LightmapSettings = 157,
 	Cloth = 183,
 	Texture2DArray = 187,
+	ReflectionProbe = 215,
 	LODGroup = 205,
 	Terrain = 218,
 	ParticleSystem = 198,

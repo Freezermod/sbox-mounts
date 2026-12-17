@@ -7,7 +7,7 @@ using UnityMount.Phasmophobia;
 
 namespace UnityMount.Resources;
 
-internal sealed class SkyTextureLoader( Asset asset ) : ResourceLoader<PhasmophobiaMount>
+internal sealed class SkyTextureLoader( Asset asset, bool reflection ) : ResourceLoader<PhasmophobiaMount>
 {
 	internal static string ResourcePath( Asset source ) =>
 		$"textures/sky/{PhasmophobiaMount.ResourceName( source.File.Name )}/{source.Id}";
@@ -18,6 +18,7 @@ internal sealed class SkyTextureLoader( Asset asset ) : ResourceLoader<Phasmopho
 		{
 			if ( TextureAsset.Read( asset ) is not { } image ) return null;
 			if ( asset.Entry.Class != UnityClass.Cubemap ) return UnitySurfaces.Upload( image, Path );
+			if ( reflection ) return ProbeCube.Upload( image, Path );
 
 			// Unity stores a complete mip chain per face. Use the 1024px mip of
 			// the DXT5 starfield to avoid shimmering and keep the cube at 6 MiB.

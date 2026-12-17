@@ -16,25 +16,42 @@ public sealed class MountedDoor : Component, Component.IPressable
 	[Property] public float CloseVolume { get; set; } = 0.4f;
 	[Property] public MountedMovementSound MovementSound { get; set; }
 	[Sync] public float SwingAngle { get; private set; }
-	public bool IsOpen => SwingAngle != 0;
+	[Property] public Vector3 ClosedPosition { get; set; }
+	[Property] public Vector3 Travel { get; set; }
+	[Sync] public bool Extended { get; private set; }
+	public bool IsOpen => Extended || SwingAngle != 0;
 
 	const float SettleAngle = 0.35f;
 	bool movedFromFrame;
 
 	protected override void OnUpdate()
 	{
+		if ( Travel.LengthSquared > 0 )
+		{
+			var end = Extended ? ClosedPosition + Travel : ClosedPosition;
+			var delta = end - LocalPosition;
+			var step = Math.Min( delta.Length, Math.Min( 60, Travel.Length * 2.5f ) * Time.Delta );
+			LocalPosition = step >= delta.Length ? end : LocalPosition + delta.Normal * step;
+			UpdateAudio( step / Math.Max( Time.Delta, 0.001f ) / 60, LocalPosition != ClosedPosition );
+			return;
+		}
 		var target = ClosedRotation * Rotation.FromAxis( Axis, SwingAngle );
 		var previous = LocalRotation;
 		var next = previous.Distance( target ) <= SettleAngle
 			? target : Rotation.Slerp( previous, target, 1 - MathF.Exp( -12 * Time.Delta ) );
 		LocalRotation = next;
 
-		var position = WorldTransform.PointToWorld( PanelCenter );
 		var speed = previous.Distance( next ) / Math.Max( Time.Delta, 0.001f );
-		if ( MovementSound.IsValid() )
-			MovementSound.UpdateSound( (speed - 10) / 210, position );
+		UpdateAudio( (speed - 10) / 210, next.Distance( ClosedRotation ) > SettleAngle );
+	}
 
-		if ( next.Distance( ClosedRotation ) > SettleAngle )
+	void UpdateAudio( float speed, bool displaced )
+	{
+		var position = WorldTransform.PointToWorld( PanelCenter );
+		if ( MovementSound.IsValid() )
+			MovementSound.UpdateSound( speed, position );
+
+		if ( displaced )
 			movedFromFrame = true;
 		else if ( !IsOpen && movedFromFrame )
 		{
@@ -54,6 +71,12 @@ public sealed class MountedDoor : Component, Component.IPressable
 	[Rpc.Host]
 	void Toggle( Vector3 userPosition )
 	{
+		if ( Travel.LengthSquared > 0 )
+		{
+			Extended = !Extended;
+			if ( Extended ) PlayOpenSound();
+			return;
+		}
 		if ( IsOpen )
 		{
 			SwingAngle = 0;
@@ -83,7 +106,9 @@ public sealed class MountedLight : Component
 	[Property] public Light Source { get; set; }
 	[Sync] public bool IsOn { get; set; }
 
-	internal bool NeedsUpdate => Source.IsValid() && Source.Enabled != IsOn;
+	[Property] public MountedInteraction Breaker { get; set; }
+	internal bool Powered => IsOn && (!Breaker.IsValid() || Breaker.Running);
+	internal bool NeedsUpdate => Source.IsValid() && Source.Enabled != Powered;
 }
 
 public sealed class MountedCallBell : Component, Component.IPressable
@@ -200,7 +225,7 @@ public sealed class MountedFan : Component
 
 	protected override void OnUpdate()
 	{
-		var running = Power.IsValid() && Power.IsOn;
+		var running = Power.IsValid() && Power.Powered;
 		if ( !running && speed == 0 ) return;
 
 		// Approximate the motor's spin-up and longer coast to a stop.
@@ -233,7 +258,7 @@ public sealed class MountedLightEmission : Component
 	void ApplyEmission()
 	{
 		if ( GetComponent<ModelRenderer>() is not { } renderer ) return;
-		var on = Lights.Any( light => light.IsValid() && light.IsOn );
+		var on = Lights.Any( light => light.IsValid() && light.Powered );
 		if ( applied != on )
 		{
 			renderer.Attributes.Set( "UnityFixtureEmission", on ? EmissionStrength : 0f );
@@ -241,7 +266,7 @@ public sealed class MountedLightEmission : Component
 		}
 		if ( !HasTransmission ) return;
 
-		var bulb = Lights.FirstOrDefault( light => light.IsValid() && light.IsOn && light.Source.IsValid() );
+		var bulb = Lights.FirstOrDefault( light => light.IsValid() && light.Powered && light.Source.IsValid() );
 		if ( shadeLight == bulb ) return;
 		shadeLight = bulb;
 		renderer.Attributes.Set( "UnityShadeStrength", ShadeStrength );
@@ -268,7 +293,7 @@ public sealed class MountedLightShadows : Component
 
 		if ( !changed ) return;
 		foreach ( var light in Lights )
-			if ( light.IsValid() && light.NeedsUpdate ) light.Source.Enabled = light.IsOn;
+			if ( light.IsValid() && light.NeedsUpdate ) light.Source.Enabled = light.Powered;
 	}
 
 	void UpdateShadows()
@@ -277,7 +302,7 @@ public sealed class MountedLightShadows : Component
 		var viewer = Scene.Camera?.WorldPosition ?? WorldPosition;
 		// Use the requested switch state so the shadow flag is set before the
 		// light is enabled, including when the switch state arrives over the network.
-		var nearest = Fixtures.Where( light => light.IsValid() && (light.GetComponent<MountedLight>()?.IsOn ?? light.Enabled) )
+		var nearest = Fixtures.Where( light => light.IsValid() && (light.GetComponent<MountedLight>()?.Powered ?? light.Enabled) )
 			.OrderBy( light => Vector3.DistanceBetweenSquared( viewer, light.WorldPosition ) )
 			.Take( MaxShadowedFixtures ).ToHashSet();
 

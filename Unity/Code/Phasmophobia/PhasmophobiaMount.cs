@@ -66,6 +66,7 @@ public sealed partial class PhasmophobiaMount : BaseGameMount
 		registeredSkyTextures.Clear();
 		skies.Clear();
 		mapParticles.Clear();
+		controls.Clear();
 		Content = content;
 		foreach ( var map in maps )
 		{
@@ -86,6 +87,7 @@ public sealed partial class PhasmophobiaMount : BaseGameMount
 		registeredSkyTextures.Clear();
 		skies.Clear();
 		mapParticles.Clear();
+		controls.Clear();
 		Content = null;
 	}
 
@@ -95,6 +97,7 @@ public sealed partial class PhasmophobiaMount : BaseGameMount
 		{
 			var scene = new UnityScene( Content, Content.GetFile( $"level{index}" ) );
 			RegisterAudio( context, scene );
+			RegisterControls( context, index, scene );
 			RegisterVisualEffects( context, index, scene );
 			RegisterSky( context, index, scene );
 			var props = PhasmophobiaProps.Read( Content, scene, map );

@@ -18,13 +18,17 @@ public sealed partial class PhasmophobiaMount
 
 	void RegisterSky( MountContext context, int index, UnityScene scene )
 	{
-		string Register( MountContext registry, Asset asset )
+		string Register( MountContext registry, Asset asset, bool reflection = false )
 		{
 			var path = SkyTextureLoader.ResourcePath( asset );
 			if ( registeredSkyTextures.Add( path ) )
-				registry.Add( ResourceType.Texture, path, new SkyTextureLoader( asset ) );
+				registry.Add( ResourceType.Texture, path, new SkyTextureLoader( asset, reflection ) );
 			return $"mount://{Ident}/{path}.vtex";
 		}
+
+		foreach ( var probe in scene.Probes )
+			if ( Content.Resolve( scene.File, probe.Cube, UnityClass.Cubemap ) is { } cube )
+				Register( context, cube, true );
 
 		foreach ( var controller in scene.Behaviours.Values )
 		{
@@ -52,7 +56,6 @@ public sealed class PhasmophobiaSky : Component, Component.ExecuteInEditor
 	[Property] public string CloudsPath { get; set; }
 	[Property] public Vector3 Ambient { get; set; }
 	[Property] public bool Night { get; set; }
-	[Property] public bool Reflections { get; set; }
 
 	static readonly Sandbox.Diagnostics.Logger SkyLog = new( "PhasmophobiaSky" );
 
@@ -73,7 +76,8 @@ public sealed class PhasmophobiaSky : Component, Component.ExecuteInEditor
 		// Recreate the runtime sky on scene load so it never depends on a disk material.
 		sky = new GameObject( GameObject, false, "Sky" ) { Flags = GameObjectFlags.NotSaved, NetworkMode = NetworkMode.Never };
 		var skybox = sky.AddComponent<SkyBox2D>();
-		skybox.SkyIndirectLighting = Reflections;
+		// A global sky cubemap leaks stars through ceilings outside local probe bounds.
+		skybox.SkyIndirectLighting = false;
 		skybox.SkyMaterial = material;
 		sky.Enabled = true;
 	}

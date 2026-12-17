@@ -25,6 +25,9 @@ internal sealed class UnityScene
 	{
 		public UnityReader Open() => new( new MemoryStream( Data, writable: false ) );
 	}
+	public readonly record struct Probe( long Object, NVector3 Size, NVector3 Offset, float Intensity, float Blend, int Priority, ObjectRef Cube );
+	public List<Probe> Probes { get; } = [];
+	public Dictionary<long, float> SlideLimits { get; } = [];
 	public readonly record struct Hinge( NVector3 Anchor, NVector3 Axis, float MinimumAngle, float MaximumAngle );
 	public readonly record struct Body( float Mass, bool Gravity, bool Kinematic );
 
@@ -220,10 +223,28 @@ internal sealed class UnityScene
 						ReadFingerprintRenderer( reader, entry );
 						break;
 					}
-					if ( !enabled || script is not ("HingeDoor" or "ClothDoor" or "LightSwitch" or "LightSource" or "Noise" or "InteractEffects2" or "HouseAmbientSoundController" or "VolumetricFog" or "FogVoid" or "FogPointLight" or "AzureSkyRenderController" or "AzureEnvironmentController") ) break;
+					if ( !enabled || script is not ("HingeDoor" or "SlideDoor" or "Drawer" or "InteractEffects" or "Toilet" or "FuseBox" or "GarageDoorAnimator" or
+						"ClothDoor" or "LightSwitch" or "LightSource" or "Noise" or "InteractEffects2" or "HouseAmbientSoundController" or
+						"VolumetricFog" or "FogVoid" or "FogPointLight" or "AzureSkyRenderController" or "AzureEnvironmentController") ) break;
 					reader.SkipBlob(); // Component name
 					var size = checked((int)(entry.Offset + entry.Size - reader.BaseStream.Position));
 					behaviours[id] = new( obj, script, reader.Bytes( size ) );
+					break;
+				case UnityClass.ReflectionProbe when entry.Size >= 140:
+					var probeOwner = reader.Reference().Id;
+					if ( !reader.ReadBoolean() ) break;
+					reader.Skip( 27 ); // Alignment, probe type, mode, refresh, resolution and slicing
+					var boxSize = reader.Vector3();
+					var offset = reader.Vector3();
+					reader.Skip( 36 ); // Clip planes, clear flags, background and culling mask
+					var intensity = reader.ReadSingle();
+					var blend = reader.ReadSingle();
+					reader.Skip( 4 ); // HDR, box projection and culling flags
+					var priority = reader.ReadInt32();
+					var custom = reader.Reference();
+					var baked = reader.Reference();
+					if ( intensity > 0 && float.IsFinite( intensity + blend + boxSize.LengthSquared() + offset.LengthSquared() ) )
+						Probes.Add( new( probeOwner, boxSize, offset, intensity, blend, priority, custom.Id != 0 ? custom : baked ) );
 					break;
 				case UnityClass.LODGroup:
 					ReadLods( reader );
@@ -255,7 +276,7 @@ internal sealed class UnityScene
 		foreach ( var behaviour in behaviours.Values )
 		{
 			var owner = behaviour.Object;
-			if ( behaviour.Type == "LightSwitch" ) fixedControls.Add( owner );
+			if ( behaviour.Type == "LightSwitch" || (Nodes.TryGetValue( owner, out var control ) && control.Name == "Garage Door Remote") ) fixedControls.Add( owner );
 			if ( behaviour.Type != "InteractEffects2" || !Nodes.TryGetValue( owner, out var node ) ) continue;
 			if ( UnityAudio.ReadNeonClicks( node.Name, behaviour ) is { } clicks ) NeonClicks[owner] = clicks;
 			if ( UnityAudio.ReadFlush( node.Name, behaviour ) is { Length: > 0 } flush )
@@ -366,7 +387,7 @@ internal sealed class UnityScene
 		return new( owner, trigger, kind, reader.Reference(), default, default );
 	}
 
-	static (long Object, Hinge? Range) ReadConfigurableHinge( UnityReader reader, ObjectEntry entry )
+	(long Object, Hinge? Range) ReadConfigurableHinge( UnityReader reader, ObjectEntry entry )
 	{
 		var owner = reader.Reference().Id;
 		reader.Skip( 24 ); // Connected bodies
@@ -374,11 +395,16 @@ internal sealed class UnityScene
 		var xAxis = reader.Vector3();
 		reader.Skip( 16 ); // Automatic and connected anchor
 		var secondary = reader.Vector3();
-		reader.Skip( 12 ); // Linear motion on each axis
+		var linearX = reader.ReadInt32();
+		reader.Skip( 4 );
+		var linearZ = reader.ReadInt32();
 		var xMotion = reader.ReadInt32();
 		var yMotion = reader.ReadInt32();
 		var zMotion = reader.ReadInt32();
-		reader.Skip( 28 ); // Linear limit and X limit spring
+		reader.Skip( 8 ); // Linear spring
+		var travel = reader.ReadSingle();
+		if ( (linearX == 1 || linearZ == 1) && travel is > 0 and < 3 ) SlideLimits[owner] = travel;
+		reader.Skip( 16 ); // Limit remainder and X limit spring
 		var low = reader.ReadSingle();
 		reader.Skip( 8 );
 		var high = reader.ReadSingle();

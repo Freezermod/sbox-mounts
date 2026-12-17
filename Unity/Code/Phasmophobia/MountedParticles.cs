@@ -15,6 +15,8 @@ public sealed class MountedParticleBurst
 
 public sealed class MountedParticles : Component
 {
+	[Property] public MountedInteraction Control { get; set; }
+	[Property] public PointLight Flame { get; set; }
 	[Property] public ParticleEffect Effect { get; set; }
 	[Property] public ParticleSpriteRenderer SpriteRenderer { get; set; }
 	[Property] public string[] Frames { get; set; } = [];
@@ -71,9 +73,20 @@ public sealed class MountedParticles : Component
 		Effect.OnStep -= drift;
 	}
 
+	protected override void OnUpdate()
+	{
+		if ( Flame.IsValid() ) Flame.Enabled = Control.IsValid() && Control.ActiveEffect;
+	}
+
 	void Advance( float elapsed )
 	{
 		if ( Duration <= 0 || elapsed <= 0 ) return;
+		if ( Control.IsValid() && !Control.ActiveEffect )
+		{
+			time = -Math.Max( Delay, 0 ) - 0.0001f;
+			emission = 0;
+			return;
+		}
 		noiseTime = elapsed;
 		var end = time + elapsed;
 		if ( end > Duration )

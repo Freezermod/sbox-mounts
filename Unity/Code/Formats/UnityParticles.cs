@@ -23,7 +23,7 @@ internal static class UnityParticles
 		Shape Shape, Range Rate, Burst[] Bursts, Range? Size, Range? Spin, ColorKey[] Color, Sheet Sheet,
 		NVector3 Velocity, bool WorldVelocity, NVector3 Turbulence, float Frequency );
 
-	internal static Source Read( byte[] bytes )
+	internal static Source Read( byte[] bytes, bool controlled = false )
 	{
 		using var reader = new UnityReader( new MemoryStream( bytes, writable: false ) );
 		var owner = reader.Reference().Id;
@@ -33,7 +33,7 @@ internal static class UnityParticles
 		var loop = reader.ReadBoolean();
 		var prewarm = reader.ReadBoolean();
 		var awake = reader.ReadBoolean();
-		if ( !awake || !loop || !float.IsFinite( duration ) || duration <= 0 || !float.IsFinite( speed ) || speed <= 0 )
+		if ( (!controlled && (!awake || !loop)) || !float.IsFinite( duration ) || duration <= 0 || !float.IsFinite( speed ) || speed <= 0 )
 			return null;
 		reader.Skip( 2 ); // Time source and seed mode
 		reader.Align();
