@@ -67,13 +67,18 @@ public sealed class MountedInteraction : Component, Component.IPressable
 			if ( started ) Stop();
 			return;
 		}
+		const float LoopVolume = 0.38f;
 		var position = WorldTransform.PointToWorld( Center );
 		if ( !started )
 		{
 			started = true;
-			sound = MountedAudio.Play( Loops[Math.Clamp( Variant, 0, Loops.Length - 1 )], position, 0.38f, 1, 1, 500 );
+			sound = MountedAudio.Play( Loops[Math.Clamp( Variant, 0, Loops.Length - 1 )], position, LoopVolume, 1, 1, 500 );
 		}
-		if ( sound.IsValid() ) sound.Position = position;
+		if ( sound.IsValid() )
+		{
+			sound.Position = position;
+			sound.Volume = MountedAudio.MixVolume( LoopVolume );
+		}
 	}
 
 	protected override void OnDisabled() => Stop();

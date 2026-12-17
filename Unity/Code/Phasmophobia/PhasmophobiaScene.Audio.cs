@@ -121,7 +121,7 @@ internal sealed partial class PhasmophobiaScene
 				AudioPath( input.Clip, true ) is not { } sample ) return null;
 			var movement = obj.AddComponent<MountedMovementSound>();
 			movement.Sample = sample;
-			movement.Volume = MountedAudio.MixVolume( input.Volume );
+			movement.Volume = input.Volume;
 			movement.Pitch = input.Pitch;
 			movement.Distance = Math.Max( 1, input.MaxDistance * UnityCoordinates.UnitsPerMeter );
 			movement.MinimumDistance = Math.Clamp( input.MinDistance * UnityCoordinates.UnitsPerMeter, 0, movement.Distance );
@@ -166,7 +166,7 @@ internal sealed partial class PhasmophobiaScene
 				var ambient = obj.AddComponent<MountedAmbientLoop>();
 				ambient.Sample = sample;
 				ambient.Power = fixture.Power;
-				ambient.Volume = MountedAudio.MixVolume( controlled ? fixture.Volume : input.Volume );
+				ambient.Volume = controlled ? fixture.Volume : input.Volume;
 				ambient.Pitch = input.Pitch;
 				ambient.Blend = input.Blend;
 				ambient.Distance = Math.Max( 1, input.MaxDistance * UnityCoordinates.UnitsPerMeter );
@@ -219,6 +219,7 @@ internal sealed partial class PhasmophobiaScene
 			// The Phasmophobia ocean emitters use a 20 m curve and very low gain.
 			// Match a shore ambience in s&box over the walkable cliffs and cove.
 			obj.LocalPosition = obj.LocalPosition.WithZ( Math.Max( obj.LocalPosition.z, seaLevel ) );
+			ambient.PreserveVolume = true;
 			ambient.Volume = Math.Min( 0.2f, sourceVolume * 8 );
 			ambient.Distance *= 7;
 			ambient.UseCurve = true;

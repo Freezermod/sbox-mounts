@@ -69,6 +69,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 			ConnectSwitches();
 			ConnectControls();
 			BuildVisuals();
+			AttachMirrors();
 			foreach ( var (id, geometry) in ornaments )
 				if ( geometry.HasGeometry ) Attach( controls[id].GameObject, geometry, $"ornament_{id}", false );
 			BuildCollision();
@@ -268,7 +269,8 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 				}
 				else if ( role == ObjectRole.LightBlocker && renderer.ShadowsOnly )
 					PlaceRenderer( renderer, reference, world, Cell( shadowCells, world ) );
-				else if ( role == ObjectRole.World && !renderer.ShadowsOnly && !placedProps.ContainsKey( objects.MovableOwner( renderer.Object ) ) &&
+				else if ( role == ObjectRole.World && !renderer.ShadowsOnly && !TryPlaceMirror( renderer, reference, world ) &&
+					!placedProps.ContainsKey( objects.MovableOwner( renderer.Object ) ) &&
 					!TryPlaceMovingPart( renderer, reference, world ) && !TryPlaceWater( renderer, reference, world ) && !TryPlaceLeverRenderer( renderer, reference, world ) &&
 					!TryPlaceFixtureRenderer( renderer, reference, world ) )
 					PlaceRenderer( renderer, reference, world );

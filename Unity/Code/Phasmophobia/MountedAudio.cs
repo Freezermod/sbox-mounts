@@ -3,17 +3,24 @@ using System;
 
 namespace UnityMount.Phasmophobia;
 
-internal static class MountedAudio
+public static class MountedAudio
 {
-	// Add 2 dB to the imported mix while retaining headroom for loud clips.
-	internal static float MixVolume( float volume ) => Math.Min( volume * 1.2589254f, 1 );
+	// One gain stage for all imported sounds. Point Hope surf is mixed separately.
+	[ConVar( "phasmophobia_gain_db", Help = "Gain in dB for mounted Phasmophobia sounds except the Point Hope surf." )]
+	public static float GainDb { get; set; } = 4;
 
-	internal static SoundHandle Play( string sample, Vector3 position, float volume, float pitch, float blend, float distance )
+	internal static float MixVolume( float volume )
+	{
+		var db = float.IsFinite( GainDb ) ? Math.Clamp( GainDb, -60, 12 ) : 4;
+		return Math.Clamp( volume * MathF.Pow( 10, db / 20 ), 0, 1 );
+	}
+
+	internal static SoundHandle Play( string sample, Vector3 position, float volume, float pitch, float blend, float distance, bool preserveVolume = false )
 	{
 		if ( Application.IsHeadless || string.IsNullOrEmpty( sample ) || SoundFile.Load( sample ) is not { IsValid: true } file )
 			return null;
 
-		var sound = Sound.PlayFile( file, volume, pitch );
+		var sound = Sound.PlayFile( file, preserveVolume ? volume : MixVolume( volume ), pitch );
 		if ( sound is null || !sound.IsValid() ) return null;
 		sound.Position = position;
 		sound.SpacialBlend = blend;
@@ -28,7 +35,7 @@ internal static class MountedAudio
 	{
 		if ( samples is not { Length: > 0 } ) return null;
 		var sample = samples[Random.Shared.Next( samples.Length )];
-		return Play( sample, position, MixVolume( volume ), 1, 1, distance );
+		return Play( sample, position, volume, 1, 1, distance );
 	}
 }
 
@@ -41,6 +48,7 @@ public sealed class MountedAmbientLoop : Component
 	[Property] public float Blend { get; set; }
 	[Property] public float Distance { get; set; }
 	[Property] public float MinimumDistance { get; set; }
+	[Property] public bool PreserveVolume { get; set; }
 	[Property] public bool UseCurve { get; set; }
 	[Property] public Curve Falloff { get; set; }
 
@@ -54,9 +62,13 @@ public sealed class MountedAmbientLoop : Component
 			if ( started ) StopLoop();
 			return;
 		}
-		if ( started ) return;
+		if ( started )
+		{
+			if ( !PreserveVolume && playing.IsValid() ) playing.Volume = MountedAudio.MixVolume( Volume );
+			return;
+		}
 		started = true;
-		playing = MountedAudio.Play( Sample, WorldPosition, Volume, Pitch, Blend, Distance );
+		playing = MountedAudio.Play( Sample, WorldPosition, Volume, Pitch, Blend, Distance, PreserveVolume );
 		if ( playing is null ) return;
 		playing.MinDistance = MinimumDistance;
 		if ( UseCurve ) playing.Falloff = Falloff;
@@ -135,7 +147,7 @@ public sealed class MountedMovementSound : Component
 			playing.MinDistance = MinimumDistance;
 		}
 
-		playing.Volume = volume;
+		playing.Volume = MountedAudio.MixVolume( volume );
 		playing.Pitch = pitch;
 		playing.Position = position;
 	}
