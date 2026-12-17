@@ -387,7 +387,7 @@ internal sealed class UnitySurfaces( Workspace content, string prefix, Action<st
 			.WithStaticUsage().WithData( output ).Finish();
 	}
 
-	static float ToLinear( byte value )
+	internal static float ToLinear( byte value )
 	{
 		var srgb = value / 255f;
 		return srgb <= 0.04045f ? srgb / 12.92f : MathF.Pow( (srgb + 0.055f) / 1.055f, 2.4f );

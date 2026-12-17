@@ -100,7 +100,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 			foreach ( var input in scene.Probes )
 			{
 				var (matrix, active) = scene.World( input.Object );
-				if ( !active || Content.Resolve( scene.File, input.Cube, UnityClass.Cubemap ) is not { } cube ) continue;
+				if ( !active || input.Size.LengthSquared() > 500 * 500 || Content.Resolve( scene.File, input.Cube, UnityClass.Cubemap ) is not { } cube ) continue;
 				var texture = Texture.Load( $"mount://{host.Host.Ident}/{SkyTextureLoader.ResourcePath( cube )}.vtex" );
 				if ( !texture.IsValid() || texture.IsError ) continue;
 				var obj = new GameObject( root, false, scene.Nodes[input.Object].Name )
@@ -116,7 +116,8 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 				probe.Bounds = new BBox( center - half, center + half );
 				probe.Feathering = input.Blend * UnityCoordinates.UnitsPerMeter;
 				probe.Priority = input.Priority;
-				probe.TintColor = Color.White * input.Intensity;
+				// Keep the baked highlight contribution subdued under the mount’s night exposure.
+				probe.TintColor = Color.White * (0.25f * Math.Min( input.Intensity, 1 ));
 				obj.Enabled = true;
 			}
 		}

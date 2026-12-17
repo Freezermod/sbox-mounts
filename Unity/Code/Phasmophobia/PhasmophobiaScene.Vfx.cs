@@ -64,16 +64,9 @@ internal sealed record PhasmophobiaParticles( UnityParticles.Source Source, Unit
 				reader.At( entry );
 				var source = UnityParticles.Read( reader.Bytes( entry.Size ), controlled );
 				if ( source is null ) continue;
-				// Unity's sink stream uses a trail on invisible particles. Use a
-				// continuous column of overlapping drops instead of the trail pass.
-				if ( controlled && scene.Nodes[owner].Name.StartsWith( "SinkParticles", StringComparison.Ordinal ) )
-					source = source with
-					{
-						StartSize = new( 0.035f, 0.045f ), Rate = new( 110, 110 ), Shape = source.Shape with { Type = -1 },
-						Tint = new( 0.65f, 0.82f, 1, 0.72f ), Color = [], Size = null, WorldVelocity = true,
-						Lifetime = new( 0.11f, 0.14f )
-					};
-				if ( source.StartSize.Max <= 0 && draw.Mode != 4 ) continue;
+				var tap = controlled && scene.Nodes[owner].Name.StartsWith( "SinkParticles", StringComparison.Ordinal );
+				if ( tap ) source = source with { Shape = source.Shape with { Type = -1 }, WorldVelocity = true };
+				if ( source.StartSize.Max <= 0 && draw.Mode != 4 && !tap ) continue;
 				if ( draw.Mode == 4 && draw.Mesh.Id != 0 )
 					effect = new( source, draw, null, NVector4.One, false, true, 0 );
 				else if ( draw.Mode < 4 && ReadSprite( content, scene.File, source, draw ) is { } sprite )
@@ -126,6 +119,7 @@ internal sealed partial class PhasmophobiaScene
 		void BuildVisualEffects()
 		{
 			BuildFog();
+			PrepareStreams();
 			foreach ( var instance in particles )
 			{
 				var source = instance.Source;
@@ -228,6 +222,33 @@ internal sealed partial class PhasmophobiaScene
 					var model = geometry.Build( $"{host.ResourcePrefix}/particles_{source.Object}.vmdl" );
 					host.models.Add( model );
 					obj.AddComponent<ParticleModelRenderer>().Choices = [model];
+				}
+				if ( streams.TryGetValue( source.Object, out var flow ) )
+				{
+					obj.WorldPosition = flow.Start;
+					if ( source.Shape.Type != -1 ) obj.WorldRotation = Rotation.LookAt( flow.Direction );
+					var shower = source.Shape.Type != -1;
+					AddWaterTrails( obj, shower, flow.Duration );
+					if ( shower )
+					{
+						// Keep the original Rain_c spray and size-over-life curve.
+						emitter.Rate = ParticleValue( source.Rate, 1.5f );
+						native.InitialScale = ParticleValue( source.StartSize, UnityCoordinates.UnitsPerMeter * 0.48f );
+						emitter.SpriteRenderer.FaceVelocity = true;
+					}
+					else
+					{
+						emitter.SpriteRenderer.Enabled = false;
+						native.InitialVelocity = Vector3.Down * (2 * UnityCoordinates.UnitsPerMeter);
+					}
+					emitter.Radius = flow.Radius * UnityCoordinates.UnitsPerMeter;
+					native.Lifetime = flow.Duration;
+				}
+				if ( impacts.TryGetValue( scene.Parent( source.Object ), out var impact ) )
+				{
+					obj.WorldPosition = impact;
+					if ( obj.Name == "Ripple" ) native.InitialScale = 3;
+					if ( obj.Name == "Shower splashes" ) emitter.Radius = 8;
 				}
 				obj.Enabled = true;
 			}

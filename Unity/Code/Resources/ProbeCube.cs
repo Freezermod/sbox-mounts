@@ -7,60 +7,87 @@ namespace UnityMount.Resources;
 
 internal static class ProbeCube
 {
-	// Reorient all six faces and their roughness mips without recompressing BC1/BC3.
-	// A Source ray (x,y,z) samples Unity (-y,z,x). Rotate both the block grid
-	// and the colour/alpha indices inside each block, retaining the endpoints.
+	// Unity stores a descending mip chain per face. TextureCubeBuilder expects
+	// all six faces of the smallest mip first, then progressively larger mips.
 	internal static Texture Upload( TextureAsset image, string path )
 	{
 		var bytes = image.Format == 10 ? 8 : 16;
 		if ( image.Format is not (10 or 12) || image.Width != image.Height ||
-			!int.IsPow2( image.Width ) || image.Width > 1024 || image.MipCount is < 1 or > 11 ) return null;
+			!int.IsPow2( image.Width ) || image.Width > 512 || image.MipCount is < 1 or > 10 ) return null;
 		var stride = image.Data.Length / 6;
-		var data = new byte[image.Data.Length];
 		int[] faces = [4, 5, 1, 0, 2, 3];
+		var length = 0;
+		for ( var mip = 0; mip < image.MipCount; mip++ )
+		{
+			var size = Math.Max( 1, image.Width >> mip );
+			length += size * size * 6 * 8;
+		}
+		var data = new byte[length];
 		var offset = 0;
 		for ( var mip = 0; mip < image.MipCount; mip++ )
 		{
 			var size = Math.Max( 1, image.Width >> mip );
 			var blocks = Math.Max( 1, size / 4 );
 			if ( offset + blocks * blocks * bytes > stride ) return null;
+			length -= size * size * 6 * 8;
 			for ( var face = 0; face < 6; face++ )
-			for ( var y = 0; y < blocks; y++ )
-			for ( var x = 0; x < blocks; x++ )
+			for ( var y = 0; y < size; y++ )
+			for ( var x = 0; x < size; x++ )
 			{
-				var index = Index( face, x, y, blocks );
-				var src = image.Data.AsSpan( faces[face] * stride + offset + index * bytes, bytes );
-				var dst = data.AsSpan( face * stride + offset + (y * blocks + x) * bytes, bytes );
-				src.CopyTo( dst );
-				var colors = BinaryPrimitives.ReadUInt32LittleEndian( src[^4..] );
-				var alpha = bytes == 16 ? BinaryPrimitives.ReadUInt64LittleEndian( src ) >> 16 : 0;
-				uint rgb = 0;
-				ulong a = 0;
-				for ( var pixel = 0; pixel < 16; pixel++ )
+				// A Source ray (x,y,z) samples Unity (-y,z,x).
+				var (u, v) = face switch
 				{
-					var source = Index( face, pixel % 4, pixel / 4, Math.Min( size, 4 ), 4 );
-					rgb |= ((colors >> (source * 2)) & 3) << (pixel * 2);
-					a |= ((alpha >> (source * 3)) & 7) << (pixel * 3);
-				}
-				BinaryPrimitives.WriteUInt32LittleEndian( dst[^4..], rgb );
-				if ( bytes == 16 ) BinaryPrimitives.WriteUInt64LittleEndian( dst, (a << 16) | BinaryPrimitives.ReadUInt16LittleEndian( src ) );
+					1 => (size - 1 - y, size - 1 - x),
+					2 => (x, size - 1 - y),
+					3 => (size - 1 - x, y),
+					_ => (y, x)
+				};
+				var block = (v / 4 * blocks + u / 4) * bytes;
+				var src = image.Data.AsSpan( faces[face] * stride + offset + block, bytes );
+				var dst = data.AsSpan( length + ((face * size + y) * size + x) * 8, 8 );
+				Decode( src, (v % 4) * 4 + u % 4, image.Usage == 5, dst );
 			}
 			offset += blocks * blocks * bytes;
 		}
-		return Texture.CreateCube( image.Width, image.Height, bytes == 8 ? ImageFormat.DXT1 : ImageFormat.DXT5 )
+		return Texture.CreateCube( image.Width, image.Height, ImageFormat.RGBA16161616F )
 			.WithName( path ).WithMips( image.MipCount ).WithStaticUsage().WithData( data ).Finish();
 	}
 
-	static int Index( int face, int x, int y, int size, int pitch = 0 )
+	// Reflection captures use BC3 RGBM. The RGB channels alone contain
+	// normalized chroma, often near white even in an unlit room.
+	static void Decode( ReadOnlySpan<byte> block, int pixel, bool rgbm, Span<byte> output )
 	{
-		pitch = pitch == 0 ? size : pitch;
-		if ( x >= size || y >= size ) return 0;
-		return face switch
+		var multiplier = 1f;
+		if ( rgbm && block.Length == 16 )
 		{
-			1 => (size - 1 - x) * pitch + size - 1 - y,
-			2 => (size - 1 - y) * pitch + x,
-			3 => y * pitch + size - 1 - x,
-			_ => x * pitch + y
-		};
+			int a = block[0], b = block[1];
+			var index = (int)(BinaryPrimitives.ReadUInt64LittleEndian( block ) >> (16 + pixel * 3) & 7);
+			var steps = a > b ? 7 : 5;
+			var alpha = index switch
+			{
+				0 => a, 1 => b,
+				6 when a <= b => 0, 7 when a <= b => 255,
+				_ => ((steps + 1 - index) * a + (index - 1) * b) / steps
+			};
+			multiplier = MathF.Pow( 5f * alpha / 255f, 2.2f );
+		}
+		var first = BinaryPrimitives.ReadUInt16LittleEndian( block[^8..] );
+		var second = BinaryPrimitives.ReadUInt16LittleEndian( block[^6..] );
+		var code = BinaryPrimitives.ReadUInt32LittleEndian( block[^4..] ) >> (pixel * 2) & 3;
+		for ( var channel = 0; channel < 3; channel++ )
+		{
+			var shift = channel == 0 ? 11 : channel == 1 ? 5 : 0;
+			var mask = channel == 1 ? 63 : 31;
+			var a = ((first >> shift) & mask) * 255 / mask;
+			var b = ((second >> shift) & mask) * 255 / mask;
+			var opaque = block.Length == 16 || first > second;
+			var value = code switch
+			{
+				0 => a, 1 => b, 2 => opaque ? (2 * a + b) / 3 : (a + b) / 2,
+				_ => opaque ? (a + 2 * b) / 3 : 0
+			};
+			BinaryPrimitives.WriteHalfLittleEndian( output[(channel * 2)..], (Half)(UnitySurfaces.ToLinear( (byte)value ) * multiplier) );
+		}
+		BinaryPrimitives.WriteHalfLittleEndian( output[6..], (Half)1 );
 	}
 }

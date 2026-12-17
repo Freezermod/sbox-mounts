@@ -144,7 +144,7 @@ internal sealed partial class PhasmophobiaScene
 					panel.Rest = obj.LocalPosition;
 					panel.Travel = 2.12f * UnityCoordinates.UnitsPerMeter;
 					panel.Clearance = height - panel.Rest.z;
-					panel.Inward = UnityCoordinates.Direction( NVector3.Transform( NVector3.UnitZ, scene.WorldRotation( id ) ) );
+					panel.Inward = UnityCoordinates.Direction( NVector3.Transform( -NVector3.UnitZ, scene.WorldRotation( id ) ) );
 					if ( node.Name == "Panel_04" )
 					{
 						string Path( Asset clip ) => $"mount://{host.Host.Ident}/{AudioLoader.ResourcePath( clip, false )}.vsnd";
