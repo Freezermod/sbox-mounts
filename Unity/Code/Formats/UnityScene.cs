@@ -12,7 +12,7 @@ namespace UnityMount.Formats;
 
 internal sealed class UnityScene
 {
-	public readonly record struct Node( string Name, int Layer, bool Active );
+	public readonly record struct Node( string Name, int Layer, bool Active, string Tag );
 	public readonly record struct Placement( long Parent, Matrix4x4 Local, NQuaternion Rotation );
 	public readonly record struct Renderer( long Id, long Object, bool Enabled, bool ShadowsOnly, ObjectRef[] Materials, int FirstPart, int PartCount, int Lightmap, NVector4 LightmapUv );
 	public readonly record struct ParticleRenderer( Renderer Renderer, int Mode, ObjectRef Mesh );
@@ -39,7 +39,7 @@ internal sealed class UnityScene
 	readonly List<(long Object, float Far)> sceneCameras = [];
 	readonly Dictionary<long, Behaviour> behaviours = [];
 	readonly HashSet<long> grabComponents = [];
-	readonly HashSet<long> propComponents = [];
+	public Dictionary<long, ObjectRef> PropDrops { get; } = [];
 	readonly HashSet<long> equipmentComponents = [];
 	readonly List<Collider> colliders = [];
 	public Dictionary<long, Collider> BoxColliders { get; } = [];
@@ -75,7 +75,7 @@ internal sealed class UnityScene
 	readonly HashSet<long> fixedControls = [];
 
 	public bool IsMovableProp( long obj ) => !fixedControls.Contains( obj ) && grabComponents.Contains( obj ) &&
-		(propComponents.Contains( obj ) || IsPickupEquipment( obj )) &&
+		(PropDrops.ContainsKey( obj ) || IsPickupEquipment( obj )) &&
 		Rigidbodies.TryGetValue( obj, out var body ) && body is { Kinematic: false, Gravity: true };
 
 	public bool IsPickupEquipment( long obj ) => equipmentComponents.Contains( obj );
@@ -103,6 +103,7 @@ internal sealed class UnityScene
 	public UnityScene( Workspace workspace, SerializedFile file )
 	{
 		File = file;
+		var tags = workspace.GameObjectTags();
 		using var reader = file.Open();
 		foreach ( var (id, entry) in file.Objects )
 		{
@@ -113,8 +114,8 @@ internal sealed class UnityScene
 					reader.SkipArray( 12 );
 					var layer = reader.ReadInt32();
 					var name = reader.Text();
-					reader.Skip( 2 ); // Tag
-					Nodes[id] = new( name, layer, reader.ReadBoolean() );
+					var tag = reader.ReadUInt16() - 20000;
+					Nodes[id] = new( name, layer, reader.ReadBoolean(), (uint)tag < tags.Length ? tags[tag] : "" );
 					break;
 				case UnityClass.Camera:
 					ReadSceneCamera( reader );
@@ -215,7 +216,19 @@ internal sealed class UnityScene
 					reader.Align();
 					var script = workspace.ScriptName( file, reader.Reference() );
 					if ( enabled && script == "VRGrabbable" ) grabComponents.Add( obj );
-					if ( enabled && script == "Prop" ) propComponents.Add( obj );
+					if ( enabled && script == "Prop" )
+					{
+						reader.SkipBlob();
+						// Prop's first drop clip often identifies the material of an untagged item.
+						ObjectRef drop = default;
+						if ( entry.Offset + entry.Size - reader.BaseStream.Position >= 84 )
+						{
+							reader.Skip( 68 );
+							if ( reader.ReadInt32() is > 0 and <= 64 ) drop = reader.Reference();
+						}
+						PropDrops[obj] = drop;
+						break;
+					}
 					if ( enabled && script is ("Equipment" or "PropHelmet" or "Locomotive" or "Matchbox") ) equipmentComponents.Add( obj );
 					if ( script == "Fingerprint" )
 					{

@@ -65,6 +65,20 @@ internal sealed class Workspace
 		}
 	}
 
+	// Unity numbers custom tags from 20000 in the order stored in TagManager.
+	public string[] GameObjectTags()
+	{
+		var settings = GetFile( "globalgamemanagers" );
+		var tags = settings.Objects.Values.FirstOrDefault( entry => entry.Class == UnityClass.TagManager );
+		if ( tags.Class != UnityClass.TagManager ) return [];
+
+		using var reader = settings.Open();
+		reader.At( tags );
+		var names = new string[reader.Count( 4 )];
+		for ( var i = 0; i < names.Length; i++ ) names[i] = reader.Text();
+		return names;
+	}
+
 	public uint PlayerCollisionMask()
 	{
 		var settings = GetFile( "globalgamemanagers" );

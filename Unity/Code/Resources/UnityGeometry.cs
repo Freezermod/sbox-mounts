@@ -53,6 +53,17 @@ internal sealed class UnityGeometry
 	readonly List<Vector3> collisionVertices = [];
 	readonly List<int> collisionIndices = [];
 	readonly List<RoundCollider> roundColliders = [];
+	readonly List<byte> triangleSurfaces = [];
+	readonly List<string> physicsSurfaces = [];
+	string roundSurface;
+
+	byte SurfaceIndex( string name )
+	{
+		var index = physicsSurfaces.IndexOf( name );
+		if ( index >= 0 ) return (byte)index;
+		physicsSurfaces.Add( name );
+		return checked((byte)(physicsSurfaces.Count - 1));
+	}
 
 	public readonly record struct RoundCollider( Vector3 Start, Vector3 End, float Radius )
 	{
@@ -109,7 +120,7 @@ internal sealed class UnityGeometry
 	}
 
 	public void AddTerrain( UnityTerrain terrain, Material material, NVector3 origin,
-		int startX, int startZ, int endX, int endZ, int step, bool solid )
+		int startX, int startZ, int endX, int endZ, int step, bool solid, string[] layers )
 	{
 		var remap = new Dictionary<(int X, int Z), int>();
 
@@ -162,6 +173,10 @@ internal sealed class UnityGeometry
 			{
 				var first = collisionOffset + (z - startZ) / step * rowWidth + (x - startX) / step;
 				AddTerrainQuad( collisionIndices, first, first + 1, first + rowWidth, first + rowWidth + 1 );
+				var layer = terrain.DominantLayer( x + step * 0.5f, z + step * 0.5f );
+				var index = SurfaceIndex( layer < layers.Length ? layers[layer] : "dirt" );
+				triangleSurfaces.Add( index );
+				triangleSurfaces.Add( index );
 			}
 		}
 	}
@@ -176,7 +191,7 @@ internal sealed class UnityGeometry
 		indices.Add( c );
 	}
 
-	public void AddMeshCollision( UnityMesh mesh, NMatrix transform )
+	public void AddMeshCollision( UnityMesh mesh, NMatrix transform, string surface )
 	{
 		var first = collisionVertices.Count;
 		foreach ( var position in mesh.Positions )
@@ -184,16 +199,16 @@ internal sealed class UnityGeometry
 
 		var flip = transform.GetDeterminant() >= 0;
 		foreach ( var part in mesh.Parts )
-			AddCollisionTriangles( mesh.Triangles( part ), first, flip );
+			AddCollisionTriangles( mesh.Triangles( part ), first, flip, SurfaceIndex( surface ) );
 	}
 
-	public void AddBoxCollision( NVector3 center, NVector3 size, NMatrix transform )
+	public void AddBoxCollision( NVector3 center, NVector3 size, NMatrix transform, string surface )
 	{
 		if ( size.X <= 0 || size.Y <= 0 || size.Z <= 0 ) return;
 		var first = collisionVertices.Count;
 		for ( var i = 0; i < 8; i++ )
 			collisionVertices.Add( BoxCorner( center, size, transform, i ) );
-		AddCollisionTriangles( boxIndices, first, transform.GetDeterminant() >= 0 );
+		AddCollisionTriangles( boxIndices, first, transform.GetDeterminant() >= 0, SurfaceIndex( surface ) );
 	}
 
 	public static Vector3 BoxCorner( NVector3 center, NVector3 size, NMatrix transform, int index )
@@ -202,9 +217,12 @@ internal sealed class UnityGeometry
 		return UnityCoordinates.Position( NVector3.Transform( center + size * corner, transform ) );
 	}
 
-	public void AddRoundCollision( UnityScene.Collider collider, NMatrix transform )
+	public void AddRoundCollision( UnityScene.Collider collider, NMatrix transform, string surface )
 	{
-		if ( GetRoundCollider( collider, transform ) is { } round ) roundColliders.Add( round );
+		if ( GetRoundCollider( collider, transform ) is not { } round ) return;
+		// Analytic primitives share a body surface. Mixed cells keep the engine default.
+		roundSurface = roundSurface == null || roundSurface == surface ? surface : "default";
+		roundColliders.Add( round );
 	}
 
 	public static RoundCollider? GetRoundCollider( UnityScene.Collider collider, NMatrix transform )
@@ -230,10 +248,11 @@ internal sealed class UnityGeometry
 		return new RoundCollider( center - offset, center + offset, radius );
 	}
 
-	void AddCollisionTriangles( int[] indices, int first, bool flip )
+	void AddCollisionTriangles( int[] indices, int first, bool flip, byte surface )
 	{
 		for ( var i = 0; i < indices.Length; i += 3 )
 		{
+			triangleSurfaces.Add( surface );
 			collisionIndices.Add( first + indices[i] );
 			collisionIndices.Add( first + indices[i + (flip ? 2 : 1)] );
 			collisionIndices.Add( first + indices[i + (flip ? 1 : 2)] );
@@ -262,7 +281,12 @@ internal sealed class UnityGeometry
 			if ( collisionBox ) builder.AddCollisionBox( Vector3.Max( box.Size * 0.5f, Vector3.One ), box.Center );
 			else if ( useFallback ) builder.AddCollisionBox( Vector3.Max( box.Size * 0.5f, new Vector3( 0.25f ) ), box.Center );
 		}
-		if ( collisionIndices.Count > 0 ) builder.AddCollisionMesh( collisionVertices, collisionIndices );
+		if ( roundSurface != null ) builder.WithSurface( roundSurface );
+		if ( collisionIndices.Count > 0 )
+		{
+			foreach ( var name in physicsSurfaces ) builder.AddSurface( Sandbox.Surface.FindByName( name ) );
+			builder.AddCollisionMesh( collisionVertices, collisionIndices, triangleSurfaces );
+		}
 		foreach ( var round in roundColliders ) round.AddTo( builder );
 		return builder.Create();
 	}

@@ -41,7 +41,7 @@ internal sealed class MovablePropLoader( PhasmophobiaProps.Model source, UnitySu
 
 	bool BuildPhysics( ModelBuilder builder )
 	{
-		builder.WithMass( source.Mass );
+		builder.WithMass( source.Mass ).WithSurface( source.Surface );
 		var hasShape = false;
 		foreach ( var shape in source.Shapes )
 			hasShape |= AddShape( builder, shape );

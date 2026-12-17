@@ -49,6 +49,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 		readonly Dictionary<long, long> doorOwners = [];
 		readonly Dictionary<long, long> switchOwners = [];
 		readonly PhasmophobiaObjects objects = new( scene );
+		readonly PhasmophobiaSurfaces physics = new( host.Host.Content, scene );
 		readonly Dictionary<long, GameObject> placedProps = [];
 		readonly Dictionary<long, MountedLight> switchable = [];
 		readonly HashSet<long> switchLightIds = [];
@@ -333,6 +334,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 
 		void BuildCollision()
 		{
+			physics.IndexRenderers();
 			foreach ( var shape in scene.Colliders )
 			{
 				if ( shape.Trigger || clothGrabObjects.Contains( shape.Object ) || objects.IsTruckExitBlocker( shape.Object ) ||
@@ -342,20 +344,25 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 					(node.Layer is >= 0 and < 32 && (collisionMask & (1u << node.Layer)) == 0 && DoorOwner( shape.Object ) == 0) )
 					continue;
 
+				// Thin Unity VR teleport exclusion pads sit just above the actual floor.
+				if ( shape.Kind == UnityClass.BoxCollider && shape.Size.Y <= 0.02f &&
+					node.Name.Contains( "PlayerBlocker_TP", StringComparison.Ordinal ) ) continue;
+
 				var (world, _) = scene.World( shape.Object );
 				var destination = Destination( shape.Object, world, out var transform );
+				var surface = physics.ForObject( shape.Object );
 				switch ( shape.Kind )
 				{
 					case UnityClass.BoxCollider:
-						destination.AddBoxCollision( shape.Center, shape.Size, transform );
+						destination.AddBoxCollision( shape.Center, shape.Size, transform, surface );
 						break;
 					case UnityClass.MeshCollider when Content.Resolve( scene.File, shape.Mesh, UnityClass.Mesh ) is { } asset &&
 						ReadMesh( asset ) is { } mesh:
-						destination.AddMeshCollision( mesh, transform );
+						destination.AddMeshCollision( mesh, transform, surface );
 						break;
 					case UnityClass.SphereCollider:
 					case UnityClass.CapsuleCollider:
-						destination.AddRoundCollision( shape, transform );
+						destination.AddRoundCollision( shape, transform, surface );
 						break;
 				}
 			}
@@ -377,12 +384,13 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 					var step = edge >= 512 && edge % 2 == 0 && !terrain.HasHoles &&
 						Math.Max( terrain.Scale.X, terrain.Scale.Z ) <= 1 ? 2 : 1;
 					var solid = scene.TerrainColliders.Contains( id );
+					var layers = physics.TerrainLayers( terrain );
 					for ( var z = 0; z < edge; z += PatchSize )
 					for ( var x = 0; x < edge; x += PatchSize )
 					{
 						var patch = new UnityGeometry();
 						patch.AddTerrain( terrain, material, transform.Translation, x, z,
-							Math.Min( x + PatchSize, edge ), Math.Min( z + PatchSize, edge ), step, solid );
+							Math.Min( x + PatchSize, edge ), Math.Min( z + PatchSize, edge ), step, solid, layers );
 						if ( !patch.HasGeometry ) continue;
 						var obj = new GameObject( root, false, "Terrain" ) { IsStatic = true };
 						obj.Tags.Add( "world" );

@@ -71,6 +71,28 @@ internal sealed class UnityTerrain
 		return new( heights, holes, resolution, scale, layers, weights );
 	}
 
+	// Sample the splat maps at the collision quad center. Each channel weights one layer.
+	public int DominantLayer( float x, float z )
+	{
+		var best = 0;
+		var layer = 0;
+		for ( var i = 0; i < Weights.Length; i++ )
+		{
+			if ( Weights[i] is not { Width: > 0, Height: > 0 } map ) continue;
+			var column = (int)(x * map.Width / (Resolution - 1));
+			var row = (int)(z * map.Height / (Resolution - 1));
+			var offset = (row * map.Width + column) * 4;
+			for ( var c = 0; c < 4 && i * 4 + c < Layers.Length; c++ )
+			{
+				var value = map.Data[offset + (map.Format == 5 ? (c + 1) % 4 : c)];
+				if ( value <= best ) continue;
+				best = value;
+				layer = i * 4 + c;
+			}
+		}
+		return layer;
+	}
+
 	public float Height( int x, int z ) => heights[z * Resolution + x] * Scale.Y / 32766f;
 
 	public bool IsSolid( int x, int z ) => holes.Length == 0 || holes[z * (Resolution - 1) + x] != 0;

@@ -11,7 +11,7 @@ internal sealed class PhasmophobiaProps
 {
 	public readonly record struct Piece( Asset Mesh, Asset?[] Materials, NMatrix Transform );
 	public readonly record struct Shape( UnityScene.Collider Collider, Asset? Mesh, NMatrix Transform );
-	public sealed record Model( string Path, float Mass, Piece[] Pieces, Shape[] Shapes );
+	public sealed record Model( string Path, string Surface, float Mass, Piece[] Pieces, Shape[] Shapes );
 
 	sealed class Candidate
 	{
@@ -68,6 +68,7 @@ internal sealed class PhasmophobiaProps
 			candidate.Shapes.Add( new( collider with { Object = 0, Mesh = default }, mesh, scene.World( collider.Object ).Matrix * candidate.Inverse ) );
 		}
 
+		var surfaces = new PhasmophobiaSurfaces( content, scene );
 		var byName = new Dictionary<string, List<Model>>( StringComparer.Ordinal );
 		var paths = new HashSet<string>( StringComparer.Ordinal );
 		foreach ( var (id, candidate) in candidates )
@@ -75,13 +76,15 @@ internal sealed class PhasmophobiaProps
 			if ( candidate.Unsupported || candidate.Pieces.Count == 0 ) continue;
 			var name = TemplateName( scene.Nodes[id].Name );
 			if ( !byName.TryGetValue( name, out var variants ) ) byName[name] = variants = [];
-			var model = variants.FirstOrDefault( existing => Matches( existing, candidate ) );
+			var materials = candidate.Pieces[0].Materials;
+			var surface = surfaces.ForObject( id, materials.Length == 1 ? materials[0] : null );
+			var model = variants.FirstOrDefault( existing => existing.Surface == surface && Matches( existing, candidate ) );
 			if ( model is null )
 			{
 				var suffix = variants.Count == 0 ? "" : $"_{variants.Count + 1}";
 				var path = $"models/{map}/movable/{name}{suffix}";
 				while ( !paths.Add( path ) ) path += $"_{id}";
-				model = new Model( path, candidate.Mass, candidate.Pieces.ToArray(), candidate.Shapes.ToArray() );
+				model = new Model( path, surface, candidate.Mass, candidate.Pieces.ToArray(), candidate.Shapes.ToArray() );
 				variants.Add( model );
 				result.Models.Add( model );
 			}
