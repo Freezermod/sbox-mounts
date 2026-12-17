@@ -75,9 +75,6 @@ float g_flNormalMode < Default( 0 ); >;
 float g_flNormalStrength < Default( 1 ); >;
 float g_flUnityRoughness < Default( 0.8 ); >;
 float g_flUnityMetalness < Default( 0 ); >;
-int g_nMirrorTexture < Attribute( "UnityMirrorTexture" ); Default( 0 ); >;
-float4 g_vMirrorViewport < Attribute( "UnityMirrorViewport" ); Default4( 0, 0, 1, 1 ); >;
-bool g_bMirrorActive < Attribute( "UnityMirrorActive" ); Default( 0 ); >;
 float g_flAlphaCutoff < Default( 0.5 ); >;
 
 [shader( "pixel" )] float4 MainPs( PixelInput i ) : SV_Target0
@@ -153,20 +150,6 @@ float g_flAlphaCutoff < Default( 0.5 ); >;
 		float falloff = 144 / (144 + distanceSquared);
 		m.Emission += color.rgb * g_vUnityShadeBulbColor.rgb * fabric * backlight * falloff * g_vUnityShadeBulb.w * emission;
 	}
-	float4 shaded = ShadingModelStandard::Shade( i, m );
-#if !S_MODE_DEPTH
-	if ( g_bMirrorActive )
-	{
-		float2 screen = CalculateViewportUv( i.vPositionSs.xy );
-		float2 distortion = (m.Normal - m.GeometricNormal).xy * 0.015;
-		float2 mirrorUv = g_vMirrorViewport.xy + saturate( screen + distortion ) * g_vMirrorViewport.zw;
-		float3 reflection = Bindless::GetTexture2D( g_nMirrorTexture ).SampleLevel( g_sClamp, mirrorUv, 0 ).rgb;
-		// Keep the Unity surface visible through tarnish, scratches and dirt.
-		float polish = saturate( 1 - m.Roughness );
-		float strength = lerp( 0.34, 0.90, polish ) * lerp( 0.65, 1, m.Metalness );
-		shaded.rgb = lerp( shaded.rgb, reflection * lerp( 0.7, 1.0, saturate( color.rgb ) ), strength );
-	}
-#endif
-	return shaded;
+	return ShadingModelStandard::Shade( i, m );
 }
 #endif
