@@ -1,0 +1,9 @@
+{
+  "Title": "Phasmophobia",
+  "Type": "mount",
+  "Org": "local",
+  "Ident": "phasmophobia",
+  "Schema": 1,
+  "PackageReferences": [],
+  "Mounts": []
+}
