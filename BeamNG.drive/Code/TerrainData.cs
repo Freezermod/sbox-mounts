@@ -18,10 +18,10 @@ internal sealed class TerrainData( int size, ushort[] heights, byte[] layers, st
 	{
 		using var reader = new BinaryReader( entry.Open() );
 		var version = reader.ReadByte();
-		if ( version is not (7 or 8 or 9) ) throw new InvalidDataException( $"Unsupported BeamNG terrain version {version}." );
+		if ( version is not (7 or 8 or 9) ) throw new InvalidDataException( $"Unsupported BeamNG.drive terrain version {version}." );
 		var size = reader.ReadInt32();
 		if ( size is < 2 or > 8192 || (size & (size - 1)) != 0 || entry.Length < 5L + 3L * size * size )
-			throw new InvalidDataException( $"Invalid BeamNG terrain grid size {size}." );
+			throw new InvalidDataException( $"Invalid BeamNG.drive terrain grid size {size}." );
 		var count = size * size;
 		var heights = new ushort[count];
 		var samples = reader.ReadBytes( 2 * count );
@@ -30,7 +30,7 @@ internal sealed class TerrainData( int size, ushort[] heights, byte[] layers, st
 		var layers = reader.ReadBytes( count );
 		if ( layers.Length != count ) throw new EndOfStreamException();
 		var materialCount = reader.ReadInt32();
-		if ( materialCount is < 0 or > 254 ) throw new InvalidDataException( "Invalid BeamNG terrain material count." );
+		if ( materialCount is < 0 or > 254 ) throw new InvalidDataException( "Invalid BeamNG.drive terrain material count." );
 		var names = new string[materialCount];
 		for ( int i = 0; i < names.Length; i++ )
 		{
@@ -94,7 +94,7 @@ internal sealed class TerrainData( int size, ushort[] heights, byte[] layers, st
 	public IEnumerable<(Vector3 Offset, Model Model)> Build( string path, Material material, Surface[] surfaces, float squareSize, float maxHeight,
 		Dictionary<string, PropStreaming.Variants> streaming )
 	{
-		if ( squareSize <= 0 || maxHeight <= 0 ) throw new InvalidDataException( "Invalid BeamNG terrain dimensions." );
+		if ( squareSize <= 0 || maxHeight <= 0 ) throw new InvalidDataException( "Invalid BeamNG.drive terrain dimensions." );
 		var spacing = squareSize * LevelData.UnitsPerMeter;
 		var heightScale = maxHeight * LevelData.UnitsPerMeter / 65536f;
 		for ( int startY = 0; startY < size; startY += PatchSize )

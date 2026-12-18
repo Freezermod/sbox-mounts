@@ -1,4 +1,4 @@
-// HEADER: Description = "BeamNG terrain with authored material layers";
+// HEADER: Description = "BeamNG.drive terrain with authored material layers";
 
 #include "sbox/pass.slangh"
 Mode( Forward );

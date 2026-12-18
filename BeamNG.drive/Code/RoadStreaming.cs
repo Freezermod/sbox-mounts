@@ -36,7 +36,7 @@ public sealed class RoadStreaming : Component
 			Detach();
 			if ( camera.IsValid() )
 			{
-				commands = new( "BeamNG road decals" );
+				commands = new( "BeamNG.drive road decals" );
 				camera.AddCommandList( commands, Stage.AfterOpaque, 0 );
 				attached = camera;
 			}

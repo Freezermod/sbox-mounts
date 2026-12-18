@@ -20,7 +20,7 @@ public sealed class BeamNGMount : BaseGameMount
 	const long AppId = 284160;
 	const string LevelsFolder = "content/levels";
 	const string EnglishTitles = "locales/translations/en-US/main.translation.json";
-	internal static readonly Logger Logger = new( "BeamNG" );
+	internal static readonly Logger Logger = new( "BeamNG.drive" );
 	BaseFileSystem files;
 
 	protected override void Initialize( InitializeContext context )

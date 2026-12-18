@@ -1,4 +1,4 @@
-// HEADER: Description = "BeamNG PBR surface";
+// HEADER: Description = "BeamNG.drive PBR surface";
 
 #include "sbox/pass.slangh"
 Mode( Forward );

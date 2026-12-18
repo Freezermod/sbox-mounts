@@ -77,7 +77,7 @@ internal sealed class LevelScene( BaseFileSystem files, string archive, string l
 			TerrainData source;
 			try
 			{
-				var entry = archives.Find( file ) ?? throw new FileNotFoundException( $"BeamNG terrain {file} was not found." );
+				var entry = archives.Find( file ) ?? throw new FileNotFoundException( $"BeamNG.drive terrain {file} was not found." );
 				source = TerrainData.Read( entry );
 			}
 			catch ( Exception e ) when ( e is IOException or InvalidDataException )
@@ -151,7 +151,7 @@ internal sealed class LevelScene( BaseFileSystem files, string archive, string l
 				using var document = LevelArchives.ReadJson( info );
 				preferred = document.RootElement.Text( "defaultSpawnPointName" );
 			}
-			catch ( JsonException e ) { Log.Warning( $"BeamNG could not read {info.FullName}. {e.Message}" ); }
+			catch ( JsonException e ) { Log.Warning( $"BeamNG.drive could not read {info.FullName}. {e.Message}" ); }
 		}
 		var spawn = spawns.FirstOrDefault( s => preferred is not null && s.Text( "name" ) == preferred );
 		if ( spawn.ValueKind == JsonValueKind.Undefined ) spawn = spawns.FirstOrDefault();

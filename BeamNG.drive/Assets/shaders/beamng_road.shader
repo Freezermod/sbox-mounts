@@ -1,4 +1,4 @@
-// HEADER: Description = "BeamNG depth-tested road markings and pavement";
+// HEADER: Description = "BeamNG.drive depth-tested road markings and pavement";
 #include "sbox/pass.slangh"
 Mode( Forward );
 #define CUSTOM_MATERIAL_INPUTS
