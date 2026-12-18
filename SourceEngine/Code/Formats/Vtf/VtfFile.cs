@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Runtime.InteropServices;
 
@@ -254,6 +255,59 @@ internal sealed partial class VtfFile
 			Skip( stream, (long)frame.Value * frameSize );
 			stream.ReadExactly( _hiResPixelData.AsSpan( image.Offset, frameSize ) );
 			Skip( stream, (long)(FrameCount - frame.Value - 1) * frameSize );
+		}
+	}
+
+	// Header-only VTF. Levels are stored smallest first, with all frames of a level together.
+	internal Texture CreateTexture( SourceGameMount.SourceFile file, string name, int frame, bool linear )
+	{
+		var src = Header.HiResFormat;
+		var (format, convert, decompress) = TextureLoader.OutputFormat( src, linear );
+		if ( format == ImageFormat.None ) return null;
+
+		int count = (Header.Flags & VtfFlags.NOMIP) != 0 ? 1 : MipmapCount;
+		var offsets = new long[count];
+		long position = _imageOffset;
+		for ( int i = MipmapCount - 1; i >= 0; --i )
+		{
+			int size = GetImageDataSize( Header.Width >> i, Header.Height >> i, 1, 1, src );
+			if ( i < count ) offsets[i] = position + (long)frame * size;
+			position += (long)FrameCount * size;
+		}
+
+		return Texture.Create( Header.Width, Header.Height, format ).WithName( name )
+			.WithMipSource( count, ReadMips ).Finish();
+
+		void ReadMips( TextureMipRequest request )
+		{
+			using var stream = file.Open();
+			long at = 0;
+			for ( int i = request.Count - 1; i >= 0; --i )
+			{
+				var mip = request[i];
+				Skip( stream, offsets[mip.Level] - at );
+				if ( !convert )
+				{
+					stream.ReadExactly( mip.Data );
+					at = offsets[mip.Level] + mip.Data.Length;
+					continue;
+				}
+
+				int length = GetImageDataSize( mip.Width, mip.Height, 1, 1, src );
+				var buffer = ArrayPool<byte>.Shared.Rent( length );
+				try
+				{
+					var pixels = buffer.AsSpan( 0, length );
+					stream.ReadExactly( pixels );
+					if ( decompress ) DecompressDxt( pixels, mip.Data, src, mip.Width, mip.Height );
+					else ConvertPixels( pixels, mip.Data, src );
+				}
+				finally
+				{
+					ArrayPool<byte>.Shared.Return( buffer );
+				}
+				at = offsets[mip.Level] + length;
+			}
 		}
 	}
 

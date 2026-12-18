@@ -50,14 +50,13 @@ public readonly record struct SpriteCanvas( int MinX, int MinY, int Width, int H
 
 		return new SpriteCanvas( minX, minY, Math.Max( 1, maxX - minX ), Math.Max( 1, maxY - minY ) );
 	}
-	internal Color32[] Pixels( SpriteFrame frame, Palette palette, bool fuzz )
+
+	internal void WritePixels( Picture picture, Palette palette, int left, int top, bool flipped, int? seed, Span<byte> pixels )
 	{
-		var picture = frame.Patch.Picture;
-		var pixels = new Color32[Width * Height];
-		var noise = fuzz ? new Random( frame.Patch.Lump.Index ) : null;
-		int x = frame.Left - MinX + (frame.Flipped ? picture.Width - 1 : 0);
-		int y = -frame.Patch.TopOffset - MinY;
-		int step = frame.Flipped ? -1 : 1;
+		var noise = seed.HasValue ? new Random( seed.Value ) : null;
+		int x = left - MinX + (flipped ? picture.Width - 1 : 0);
+		int y = -top - MinY;
+		int step = flipped ? -1 : 1;
 		int source = 0;
 		for ( int row = 0; row < picture.Height; row++ )
 		{
@@ -68,12 +67,14 @@ public readonly record struct SpriteCanvas( int MinX, int MinY, int Width, int H
 				if ( noise is null )
 				{
 					var color = palette.Colors[picture.Pixels[source]];
-					pixels[target] = new Color32( color.r, color.g, color.b );
+					pixels[target * 4] = color.r;
+					pixels[target * 4 + 1] = color.g;
+					pixels[target * 4 + 2] = color.b;
+					pixels[target * 4 + 3] = 255;
 				}
-				else pixels[target] = new Color32( 0, 0, 0, noise.Next( 2 ) == 0 ? (byte)0 : (byte)96 );
+				else pixels[target * 4 + 3] = noise.Next( 2 ) == 0 ? (byte)0 : (byte)96;
 			}
 		}
-		return pixels;
 	}
 
 }
@@ -87,10 +88,15 @@ public sealed class SpriteFrameTextureLoader( Lazy<Palette> palette, SpriteFrame
 	protected override object Load()
 	{
 		var canvas = bounds.Value;
+		var colors = palette.Value;
+		var picture = frame.Patch.Picture;
+		int left = frame.Left, top = frame.Patch.TopOffset;
+		bool flipped = frame.Flipped;
+		int? seed = fuzz ? frame.Patch.Lump.Index : null;
 		return Texture.Create( canvas.Width, canvas.Height, ImageFormat.RGBA8888 )
 			.WithName( Path )
-			.WithData( canvas.Pixels( frame, palette.Value, fuzz ) )
-			.WithStaticUsage()
+			.WithPixelSource( pixels => canvas.WritePixels( picture, colors, left, top, flipped, seed, pixels ) )
+			.WithMips()
 			.Finish();
 	}
 }

@@ -5,7 +5,7 @@ namespace GoldSrc.Bsp;
 
 internal static class GoldSrcDecalPixels
 {
-	internal static byte[] Decode( BspTexture texture )
+	internal static void Decode( BspTexture texture, Span<byte> result )
 	{
 		if ( !texture.HasPixels || texture.Indices.Length != checked(texture.Width * texture.Height) || texture.Palette.Length != 768 )
 			throw new InvalidDataException( $"{texture.Name}: incomplete decal pixels/palette." );
@@ -13,7 +13,6 @@ internal static class GoldSrcDecalPixels
 		var palette = texture.Palette;
 		var masked = texture.IsMasked && palette[765] == 0 && palette[766] == 0 && palette[767] == 255;
 		var gradient = texture.IsMasked && !masked;
-		var result = new byte[checked(texture.Indices.Length * 4)];
 		for ( var i = 0; i < texture.Indices.Length; i++ )
 		{
 			var index = texture.Indices[i];
@@ -47,7 +46,6 @@ internal static class GoldSrcDecalPixels
 						result[pixel * 4 + channel] = Linear( palette[color + channel] );
 				}
 		}
-		return result;
 	}
 
 	private static byte Linear( byte channel )

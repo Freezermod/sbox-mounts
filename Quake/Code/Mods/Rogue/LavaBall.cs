@@ -22,7 +22,7 @@ public sealed class LavaBall : Component
 			direct?.OnDamage( new DamageInfo( direct is Shambler ? 20 : 40, attacker, GameObject )
 				{ Origin = hit.StartPosition, Position = WorldPosition } );
 			Blast.Damage( this, attacker, WorldPosition, 40, direct );
-			if ( Explosion is not null ) Blast.Show( Explosion, WorldPosition - Velocity.Normal * 8 );
+			Blast.Show( Explosion, WorldPosition - Velocity.Normal * 8, flash: true );
 		}
 		GameObject.Destroy();
 	}

@@ -63,19 +63,10 @@ public sealed class AmmoCounter : Component
 		// Painted at twice the RUI's canvas size (most are 256): a face often shows only part of the canvas, close to the eye.
 		_target = Texture.CreateRenderTarget().WithSize( (int)(size.x * Supersample), (int)(size.y * Supersample) )
 			.WithFormat( ImageFormat.RGBA16161616F ).Create( $"rui/{_state.Asset.Name}" );
-		var material = Material.Create( $"rui_{_state.Asset.Name}_{Id}", "shaders/source1/r2_model.shader" );
-		// Premultiplied, as the canvas is painted: the colour through emissive, coverage through the albedo's alpha.
-		material.SetFeature( "F_TRANSLUCENT", 1 );
-		material.SetFeature( "F_DOUBLE_SIDED", 1 );
-		// Drawn without depth, so it never fights the gun's own screen (ammo_counter_screen_bg) it lies on.
-		material.SetFeature( "F_NO_DEPTH_TEST", 1 );
-		material.Set( "g_flR2Unlit", 1f );
-		material.Set( "g_flUseColorAlpha", 1f );
+		// Premultiplied, as the canvas is painted, and drawn without depth, so it never fights the gun's own screen
+		// (ammo_counter_screen_bg) it lies on (r2_rui.shader).
+		var material = Material.Create( $"rui_{_state.Asset.Name}_{Id}", "shaders/source1/r2_rui.shader" );
 		material.Set( "g_tColor", _target );
-		material.Set( "g_vR2AlbedoTint", new Vector4( 0, 0, 0, 1 ) );
-		material.Set( "g_tEmissive", _target );
-		material.Set( "g_vR2EmissiveTint", new Vector4( 1, 1, 1, 0 ) );
-		material.Set( "g_tOpacity", Texture.White );
 
 		var vertices = new List<SourceModelBuilder.SkinnedVertex>();
 		foreach ( var face in mesh.Faces )

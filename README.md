@@ -8,7 +8,7 @@ See the full [Mount API docs](https://sbox.game/dev/doc/game-mounts/) to learn m
 
 ## Supported games
 
-**We support 55 of the 152,290 games released on Steam. Only 152,235 to go.** ([SteamDB, 4 December 2026](https://steamdb.info/stats/releases/))
+**We support 58 of the 152,290 games released on Steam. Only 152,232 to go.** ([SteamDB, 4 December 2026](https://steamdb.info/stats/releases/))
 
 ✅ supported · ⚠️ partial · ❌ not supported · ➖ not applicable · ❔ unverified
 
@@ -85,6 +85,13 @@ Games are ordered within each engine by the share of applicable features support
 | Game | Ident | Maps | NPCs | Weapons | Models | Anims | Sounds | Materials |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | [Natural Selection 2](https://store.steampowered.com/app/4920) | `ns2` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+
+### Unity
+
+| Game | Ident | Maps | NPCs | Weapons | Models | Anims | Sounds | Materials |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [Little Kitty, Big City](https://store.steampowered.com/app/1177980) | `littlekitty` | ✅ | ✅ | ➖ | ✅ | ✅ | ⚠️ | ✅ |
+| [Rust](https://store.steampowered.com/app/252490) | `rust` | ❌ | ❌ | ❌ | ⚠️ | ❔ | ❌ | ⚠️ |
 
 ### id Tech 1 (Doom engine)
 

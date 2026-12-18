@@ -35,6 +35,8 @@ public sealed class Dragon : Component, Component.IDamageable
 	private TimeSince flightTime;
 	private TimeUntil nextAttack;
 	private PlayerController target;
+	private Vector3? lastSeen;
+	private bool FreeFlight => !Level.IsValid() && Route is not { Length: > 0 };
 	private int corner;
 	private TimeSince deathTime;
 	private Vector3 fallVelocity;
@@ -81,6 +83,17 @@ public sealed class Dragon : Component, Component.IDamageable
 		}
 		if ( !Flying ) return;
 		UpdateAttack();
+		float step = (Slashing ? 120 : 170) * Time.Delta;
+		if ( FreeFlight && lastSeen is { } goal )
+		{
+			var move = (goal - WorldPosition).ClampLength( step );
+			move.z = System.Math.Clamp( move.z, -50 * Time.Delta, 50 * Time.Delta );
+			var hit = Scene.Trace.Box( Hull, WorldPosition, WorldPosition + move )
+				.IgnoreGameObjectHierarchy( GameObject ).WithoutTags( "trigger" ).Run();
+			WorldPosition = hit.EndPosition;
+			if ( hit.Hit || WorldPosition.AlmostEqual( goal ) ) lastSeen = null;
+			return;
+		}
 		if ( Route is not { Length: > 0 } || corner < 0 ) return;
 		var delta = Route[corner] - Renderer.WorldPosition;
 		if ( delta.Length <= 16 )
@@ -88,7 +101,7 @@ public sealed class Dragon : Component, Component.IDamageable
 			corner = corner + 1 == Route.Length ? LoopTo : corner + 1;
 			return;
 		}
-		WorldPosition += delta.ClampLength( (Slashing ? 120 : 170) * Time.Delta );
+		WorldPosition += delta.ClampLength( step );
 		WorldRotation = Rotation.Slerp( WorldRotation, Rotation.LookAt( delta.Normal ), 4 * Time.Delta );
 	}
 
@@ -131,11 +144,11 @@ public sealed class Dragon : Component, Component.IDamageable
 		{
 			if ( !player.Active || player.GetComponent<IDamageable>() is not { Health: > 0 } ) continue;
 			var delta = player.WorldPosition - WorldPosition;
-			bool freeFlight = !Level.IsValid() && Route is not { Length: > 0 };
-			if ( !freeFlight && WorldRotation.Forward.Dot( delta.Normal ) <= 0.3f ) continue;
+			if ( !FreeFlight && WorldRotation.Forward.Dot( delta.Normal ) <= 0.3f ) continue;
 			if ( delta.IsNearlyZero() || !Visible( player ) ) continue;
-			if ( freeFlight )
+			if ( FreeFlight )
 			{
+				lastSeen = player.WorldPosition;
 				WorldRotation = WorldRotation.SlerpTo( Rotation.LookAt( delta.Normal ), 0.35f );
 				if ( WorldRotation.Forward.Dot( delta.Normal ) <= 0.3f ) break;
 			}

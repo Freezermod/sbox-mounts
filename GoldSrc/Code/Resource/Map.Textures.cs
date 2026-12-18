@@ -24,15 +24,13 @@ partial class MapBuilder
 		{
 			for ( var i = missing.Count - 1; i >= 0; --i )
 			{
-				var data = wad.GetLumpDataOrDefault( missing[i].Name );
-				if ( data is null )
-					continue;
-
-				var decoded = MipTex.Read( data );
+				var decoded = wad.ReadTexture( missing[i].Name );
 				if ( decoded is null || !decoded.HasPixels )
 					continue;
 
-				missing[i].Indices = decoded.Indices;
+				if ( missing[i].Width != decoded.Width || missing[i].Height != decoded.Height ) continue;
+				missing[i].Source = decoded.Source;
+				missing[i].Mips = decoded.Mips;
 				missing[i].Palette = decoded.Palette;
 				missing.RemoveAt( i );
 			}
@@ -106,31 +104,12 @@ partial class MapBuilder
 		}
 		ResolveExternalTextures( bsp, used );
 		_textures = new Texture[count];
-		var decoded = new byte[count][];
-
 		Sandbox.Utility.Parallel.For( 0, count, i =>
 		{
+			if ( !used[i] ) return;
 			var texture = bsp.Textures[i];
-			if ( !used[i] || !texture.HasPixels ) return;
-			decoded[i] = MipTex.ToRgba( texture, texture.IsMasked );
+			_textures[i] = texture.HasPixels ? MipTex.Create( texture, texture.IsMasked ) : _blackTexture;
 		} );
-
-		for ( var i = 0; i < count; ++i )
-		{
-			if ( !used[i] ) continue;
-			var texture = bsp.Textures[i];
-			if ( !texture.HasPixels )
-			{
-				_textures[i] = _blackTexture;
-				continue;
-			}
-			var mips = (int)Math.Log2( Math.Max( 1, Math.Min( texture.Width, texture.Height ) ) ) + 1;
-
-			_textures[i] = Texture.Create( texture.Width, texture.Height, ImageFormat.RGBA8888 )
-				.WithData( decoded[i] )
-				.WithMips( mips )
-				.Finish();
-		}
 	}
 
 	private static Texture CreateWhiteTexture()

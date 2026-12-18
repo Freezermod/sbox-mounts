@@ -42,10 +42,21 @@ public sealed partial class LevelTransition : Component, ICameraModifier
 
 	internal void MonsterKilled() => KilledMonsters++;
 
+	// Sandbox opens a mounted map as the scene itself. An embedded copy must never change the host's map.
+	internal static GameObject MapRoot( Component component, bool requireLoaded = false )
+	{
+		if ( component.GetComponentInParent<MapInstance>() is { } map )
+			return map.UseMapFromLaunch && (!requireLoaded || map.IsLoaded) ? map.GameObject : null;
+
+		var scene = component.Scene;
+		return scene.Source?.ResourcePath is { } path && path.StartsWith( "mount://quake/", System.StringComparison.OrdinalIgnoreCase )
+			&& path.Equals( LaunchArguments.Map, System.StringComparison.OrdinalIgnoreCase ) ? scene : null;
+	}
+
 	internal bool BeginCutscene( GameObject camera )
 	{
 		if ( !Networking.IsHost || Phase is not (Stage.Playing or Stage.Cutscene) || !camera.IsValid()
-			|| GetComponentInParent<MapInstance>() is not { UseMapFromLaunch: true } ) return false;
+			|| MapRoot( this ) is null ) return false;
 		Viewpoint = camera;
 		Phase = Stage.Cutscene;
 		DamageRules.Get( Scene ).Intermission = this;
@@ -54,7 +65,7 @@ public sealed partial class LevelTransition : Component, ICameraModifier
 
 	public void FinishEpisode()
 	{
-		if ( !Networking.IsHost || Phase is not (Stage.Playing or Stage.Cutscene) || GetComponentInParent<MapInstance>() is not { UseMapFromLaunch: true } ) return;
+		if ( !Networking.IsHost || Phase is not (Stage.Playing or Stage.Cutscene) || MapRoot( this ) is null ) return;
 		SinceExit = 0;
 		Phase = Phase == Stage.Cutscene ? Stage.CutsceneStory : Stage.Episode;
 		DamageRules.Get( Scene ).Intermission = this;
@@ -75,7 +86,7 @@ public sealed partial class LevelTransition : Component, ICameraModifier
 	internal void Begin( string nextMap, bool immediate, LevelExit exit = null, string ending = null, bool restartCampaign = false, GameObject user = null )
 	{
 		if ( Intermission || destination is not null || nextMap is null
-			|| GetComponentInParent<MapInstance>() is not { IsLoaded: true, UseMapFromLaunch: true } map ) return;
+			|| MapRoot( this, requireLoaded: true ) is not { } map ) return;
 		EndingOverride = ending ?? (exit.IsValid() ? exit.IntermissionText : null);
 		newGamePlus = restartCampaign;
 		resetLoadout = (exit.IsValid() && exit.ResetInventory) || ending is not null
@@ -92,7 +103,7 @@ public sealed partial class LevelTransition : Component, ICameraModifier
 		if ( immediate ) LoadDestination();
 		else
 		{
-			var views = map.GameObject.GetAllObjects( false ).Where( go => go.Tags.Has( "map_preview" ) ).ToArray();
+			var views = map.GetAllObjects( false ).Where( go => go.Tags.Has( "map_preview" ) ).ToArray();
 			Viewpoint = views.Length > 0 ? views[Game.Random.Int( 0, views.Length - 1 )]
 				: map.GetComponentsInChildren<SpawnPoint>().FirstOrDefault( spawn => spawn.GameObject.Name == "info_player_start" )?.GameObject;
 			if ( Deathmatch ) CollectRankings();
@@ -191,7 +202,18 @@ public sealed partial class LevelTransition : Component, ICameraModifier
 	{
 		if ( !Deathmatch && (!resetLoadout || newGamePlus) ) GetComponent<CampaignLoadout>()?.CarryTo( destination, newGamePlus );
 		if ( !Deathmatch && Runes.IsValid() ) Runes.CarryTo( destination );
+		var current = LaunchArguments.Map;
 		LaunchArguments.Map = destination;
+		if ( GetComponentInParent<MapInstance>() is null )
+		{
+			if ( !Game.ChangeScene( destination ) )
+			{
+				LaunchArguments.Map = current;
+				destination = null;
+			}
+			return;
+		}
+
 		Game.Load( Game.Ident, keepClients: true );
 	}
 }

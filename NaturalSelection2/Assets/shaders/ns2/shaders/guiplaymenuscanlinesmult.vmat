@@ -1,8 +1,0 @@
-Layer0
-{
-	shader "shaders/ns2/shaders/guiplaymenuscanlinesmult.shader"
-	BaseTexture "[1 1 1 1]"
-	g_flRcpFrameX "0.0"
-	g_flRcpFrameY "0.0"
-	g_flResScale "0.0"
-}

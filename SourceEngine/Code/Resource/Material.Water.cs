@@ -15,6 +15,7 @@ internal sealed partial class SourceMaterialBuilder
 		{
 			normalTexture = LoadSurfaceTexture( normal, parameters.Integer( "$bumpframe" ), animation );
 			normalTexture.Bind( material, "g_tNormal" );
+			normalTexture.BindFrames( material, "g_tNormal" );
 		}
 
 		(animation ?? new TextureAnimation( 0 )).Bind( material, normalTexture );

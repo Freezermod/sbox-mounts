@@ -66,7 +66,7 @@ public sealed class HomingSpike : Component
 			zombie.OnDamage( new DamageInfo( 110, GameObject, GameObject ) { Origin = WorldPosition, Position = WorldPosition } );
 		Blast.Damage( this, owner.IsValid() ? owner : GameObject, WorldPosition, 40 );
 		if ( sound is not null ) MapAudio.Play( sound, WorldPosition );
-		if ( sprite is not null ) Blast.Show( sprite, WorldPosition );
+		Blast.Show( sprite, WorldPosition, flash: true );
 		GameObject.Destroy();
 	}
 }

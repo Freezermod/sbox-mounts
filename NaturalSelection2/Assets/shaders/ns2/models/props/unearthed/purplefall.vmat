@@ -1,9 +1,0 @@
-Layer0
-{
-	shader "shaders/ns2/models/props/unearthed/purplefall.shader"
-	Glowpoints "[1 1 1 1]"
-	NoiseMap "[1 1 1 1]"
-	g_vTint "[0 0 0]"
-	g_flIntensity "0"
-	g_flTranslucency "0"
-}

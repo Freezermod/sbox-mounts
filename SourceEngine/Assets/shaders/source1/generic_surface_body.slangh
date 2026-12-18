@@ -1,0 +1,612 @@
+	bool IsUnlit()
+	{
+#if SOURCE_VORTWARP
+		return SourceUnlit;
+#else
+		return SOURCE_UNLIT != 0;
+#endif
+	}
+
+	bool IsLightmapped() { return SourceLightmap != 0 && !IsUnlit(); }
+	bool IsAnimated() { return SourceTextureAnimation.y > 1 && !SourceFramebuffer; }
+
+#define SOURCE_SURFACE_ALPHA 1
+#define SOURCE_SURFACE_FRAMES 1
+#include "source_surface_methods.slangh"
+
+	float4 SampleColor( float2 uv, float frame )
+	{
+		// Color reads as sRGB: its frames through their sRGB view, the slot after the linear one
+		if ( IsAnimated() )
+			return SourceSampleFrames( Bindless::GetTexture2DArray( SourceColorFrames + 1 ), float3( uv, frame ), ColorSampling );
+		return SourceSample( Color, uv, ColorSampling );
+	}
+
+	// Seamless mapping (SourceSurfaceSample): three planar reads weighted by the normal
+	float4 SurfaceSample( SurfaceInput<Varyings> i, MaterialTexture2D image, float2 uv, int sampling )
+	{
+		if ( SourceSeamlessScale != 0 )
+		{
+			float3 coordinate = i.Position * SourceSeamlessScale;
+			float3 weights = i.Normal * i.Normal;
+			return SourceSample( image, coordinate.zy, sampling ) * weights.x
+				+ SourceSample( image, coordinate.xz, sampling ) * weights.y
+				+ SourceSample( image, coordinate.xy, sampling ) * weights.z;
+		}
+		return SourceSample( image, uv, sampling );
+	}
+
+	float4 SurfaceSampleColor( SurfaceInput<Varyings> i, float2 uv, float frame )
+	{
+		if ( SourceSeamlessScale != 0 )
+		{
+			float3 coordinate = i.Position * SourceSeamlessScale;
+			float3 weights = i.Normal * i.Normal;
+			return SampleColor( coordinate.zy, frame ) * weights.x
+				+ SampleColor( coordinate.xz, frame ) * weights.y
+				+ SampleColor( coordinate.xy, frame ) * weights.z;
+		}
+		return SampleColor( uv, frame );
+	}
+
+	float3 TangentNormal( inout float4 texel, float ssbump, float strength, int encoding )
+	{
+		float3 normal = ssbump > 0.5 ? SourceSsBumpNormal( texel.rgb ) : texel.rgb * 2 - 1;
+		if ( ssbump <= 0.5 && encoding == 1 )
+		{
+			normal.z = sqrt( saturate( 1 - dot( normal.xy, normal.xy ) ) );
+			texel.a = 1;
+		}
+		normal.xy *= float2( strength, strength * SourceNormalYSign );
+		return SourceNormalize( normal );
+	}
+
+	bool UsesSkin() { return SourceSkin > 0.5 || SourcePhong > 0; }
+	bool UsesBlendTint() { return SourceBlendTintByBaseAlpha > 0.5 && SourceSelfIllum <= 0; }
+
+	bool OwnsBaseAlpha()
+	{
+		if ( UsesBlendTint() )
+			return true;
+		if ( SourceSelfIllum > 0 || ( UsesSkin() && SourcePhongMask == 1 ) )
+			return true;
+		if ( SourceEnvMap <= 0 )
+			return false;
+		if ( UsesSkin() )
+			return SourceEnvMask != 2 || SourcePhongMask == 1;
+		return SourceEnvMask == 1;
+	}
+
+	// lighting.hlsl's SourceFresnel
+	float PhongFresnel( float facing )
+	{
+		float fresnel = (1 - saturate( facing )) * (1 - saturate( facing ));
+		return fresnel < 0.5
+			? lerp( SourcePhongFresnelRanges.x, SourcePhongFresnelRanges.y, 2 * fresnel )
+			: lerp( SourcePhongFresnelRanges.y, SourcePhongFresnelRanges.z, 2 * fresnel - 1 );
+	}
+
+	// map/prop_lighting.hlsl's SourcePropLighting
+	float3 PropLightingAt( float3 worldPosition, float3 normal )
+	{
+		float3 squared = normal * normal;
+		float3 color = (normal.x < 0 ? SourcePropAmbient1 : SourcePropAmbient0) * squared.x
+			+ (normal.y < 0 ? SourcePropAmbient3 : SourcePropAmbient2) * squared.y
+			+ (normal.z < 0 ? SourcePropAmbient5 : SourcePropAmbient4) * squared.z;
+		color += SourcePropLocalLight( worldPosition, normal, SourcePropLightPosition0, SourcePropLightColor0, SourcePropLightDirection0, SourcePropLightAttenuation0 );
+		color += SourcePropLocalLight( worldPosition, normal, SourcePropLightPosition1, SourcePropLightColor1, SourcePropLightDirection1, SourcePropLightAttenuation1 );
+		color += SourcePropLocalLight( worldPosition, normal, SourcePropLightPosition2, SourcePropLightColor2, SourcePropLightDirection2, SourcePropLightAttenuation2 );
+		color += SourcePropLocalLight( worldPosition, normal, SourcePropLightPosition3, SourcePropLightColor3, SourcePropLightDirection3, SourcePropLightAttenuation3 );
+		return color;
+	}
+
+	float3 ReadLightmap( MaterialTexture2D linearMap, MaterialTexture2D srgbMap, float2 uv )
+	{
+		return SourceLightmap == 2 ? linearMap.Sample( SourceBilinearClamp, uv ).rgb : srgbMap.Sample( SourceBilinearClamp, uv ).rgb;
+	}
+
+	// generic_ps.hlsl's SourceBakedLighting
+	float3 BakedLighting( float2 uv, float3 normal, bool ssbump, float3 detail )
+	{
+		float3 irradiance;
+		if ( SourceHasBumpLightmap > 0.5 && SourceHasNormal > 0.5 && SourceDiffuseBumpLighting > 0.5 )
+		{
+			float3 weights = ssbump ? normal : SourceRadiosityWeights( normal );
+			if ( !ssbump && SourceHasDetail > 0.5 && SourceDetailMode == 10 )
+				weights *= 2 * detail;
+			irradiance = weights.x * ReadLightmap( SourceLightmap1Linear, SourceLightmap1Srgb, uv )
+				+ weights.y * ReadLightmap( SourceLightmap2Linear, SourceLightmap2Srgb, uv )
+				+ weights.z * ReadLightmap( SourceLightmap3Linear, SourceLightmap3Srgb, uv );
+			if ( !ssbump )
+				irradiance /= max( dot( weights, float3( 1, 1, 1 ) ), 1e-20 );
+		}
+		else
+			irradiance = ReadLightmap( SourceLightmapLinear, SourceLightmapSrgb, uv );
+		if ( SourceLightmap == 2 )
+			irradiance *= SOURCE_WORLD_TWO_TEXTURE ? 32 : 16;
+		else
+			irradiance *= SOURCE_WORLD_TWO_TEXTURE ? 2 : 4.594793796539307;
+		return irradiance * max( 0, SourceLightmapScale );
+	}
+
+	SourceRead Read( SurfaceInput<Varyings> i )
+	{
+		float time = i.Time;
+		float2 uv = i.Uv;
+		float2 baseUv = SourceUv( uv, SourceBaseTransformU, SourceBaseTransformV, SourceBaseScroll, SourceBaseProxyU, SourceBaseProxyV, time );
+		float2 normalUv = SourceUv( uv, SourceNormalTransformU, SourceNormalTransformV, SourceNormalScroll, SourceNormalProxyU, SourceNormalProxyV, time );
+		float4 baseColor;
+		if ( SourceFramebuffer )
+			baseColor = float4( SourceScene.SampleLevel( SourceBilinearClamp, saturate( baseUv ) * i.FrameBufferUvScale, 0 ).rgb, 1 );
+		else
+			baseColor = SurfaceSampleColor( i, baseUv, IsAnimated() ? FrameOf( time ) : 0 );
+#if SOURCE_MONITOR
+		{
+			float2 secondUv = SourceUv( uv, SourceTexture2TransformU, SourceTexture2TransformV, SourceTexture2Scroll, SourceTexture2ProxyU, SourceTexture2ProxyV, time );
+			baseColor *= SourceSample( Texture2, secondUv, Texture2Sampling );
+			baseColor.rgb = lerp( baseColor.rgb, baseColor.rgb * baseColor.rgb, SourceMonitorContrast );
+			baseColor.rgb = lerp( dot( baseColor.rgb, float3( 1.0 / 3, 1.0 / 3, 1.0 / 3 ) ).xxx, baseColor.rgb, SourceMonitorSaturation ) * SourceMonitorTint;
+		}
+#endif
+		baseColor.a = lerp( 1, baseColor.a, saturate( SourceTextureAlphaPresence.x ) );
+		bool blendTint = UsesBlendTint();
+		if ( !blendTint && !SOURCE_WORLD_TWO_TEXTURE && !SOURCE_TRANSITION && SourceSeamlessScale == 0 )
+			baseColor.rgb *= ProxyVector( SourceColorTint, SourceColorTintProxy, time );
+		float4 normalTexel = float4( 0.5, 0.5, 1, 1 );
+		if ( SourceHasNormal > 0.5 )
+			normalTexel = SurfaceSample( i, Normal, normalUv, NormalSampling );
+		normalTexel.a = lerp( 1, normalTexel.a, saturate( SourceTextureAlphaPresence.z ) );
+		float3 normal = SourceHasNormal > 0.5 ? TangentNormal( normalTexel, SourceSsBump, SourceNormalScale, SourceNormalEncoding ) : float3( 0, 0, 1 );
+		bool lightmapSsBump = SourceSsBump > 0.5;
+		float3 lightmapNormal = lightmapSsBump ? normalTexel.rgb : normalTexel.rgb * 2 - 1;
+		if ( !lightmapSsBump && SourceNormalEncoding == 1 )
+			lightmapNormal.z = sqrt( saturate( 1 - dot( lightmapNormal.xy, lightmapNormal.xy ) ) );
+
+#if SOURCE_TRANSITION
+		{
+			float blend = saturate( i.Varyings.Blend.r * SourceBlendFactor );
+			if ( SourceHasBlendModulate > 0.5 )
+			{
+				float2 blendUv = SourceUv( uv, SourceBlendTransformU, SourceBlendTransformV, SourceBlendScroll, SourceBlendProxyU, SourceBlendProxyV, time );
+				float2 modulation = SourceSample( BlendModulate, blendUv, BlendModulateSampling ).rg;
+				float minBlend = saturate( modulation.g - modulation.r );
+				float maxBlend = saturate( modulation.g + modulation.r );
+				blend = minBlend < maxBlend ? smoothstep( minBlend, maxBlend, blend ) : step( minBlend, blend );
+			}
+			float2 base2Uv = SourceUv( uv, SourceBase2TransformU, SourceBase2TransformV, SourceBase2Scroll, SourceBase2ProxyU, SourceBase2ProxyV, time );
+			float4 color2 = SurfaceSample( i, Color2, base2Uv, Color2Sampling );
+			color2.a = lerp( 1, color2.a, saturate( SourceTextureAlphaPresence.y ) );
+			baseColor = lerp( baseColor, color2, blend );
+			float4 normal2Texel = float4( 0.5, 0.5, 1, 1 );
+			float3 normal2 = float3( 0, 0, 1 );
+			if ( SourceHasNormal2 > 0.5 )
+			{
+				float2 normal2Uv = SourceUv( uv, SourceNormal2TransformU, SourceNormal2TransformV, SourceNormal2Scroll, SourceNormal2ProxyU, SourceNormal2ProxyV, time );
+				normal2Texel = SourceSample( Normal2, normal2Uv, Normal2Sampling );
+				normal2Texel.a = lerp( 1, normal2Texel.a, saturate( SourceTextureAlphaPresence.w ) );
+				normal2 = TangentNormal( normal2Texel, SourceSsBump2, SourceNormal2Scale, SourceNormal2Encoding );
+			}
+			normal = SourceNormalize( lerp( normal, normal2, blend ) );
+			float3 lightmapNormal2 = lightmapSsBump ? normal2Texel.rgb : normal2Texel.rgb * 2 - 1;
+			if ( !lightmapSsBump && SourceNormal2Encoding == 1 )
+				lightmapNormal2.z = sqrt( saturate( 1 - dot( lightmapNormal2.xy, lightmapNormal2.xy ) ) );
+			lightmapNormal = lerp( lightmapNormal, lightmapNormal2, blend );
+			normalTexel.a = lerp( normalTexel.a, normal2Texel.a, blend );
+		}
+#endif
+
+		float4 color = baseColor;
+		float3 detailEmission = 0;
+		float3 lightmapDetail = 1;
+		if ( SOURCE_WORLD_TWO_TEXTURE || SourceHasDetail > 0.5 )
+		{
+			float2 detailUv = SourceUv( uv, SourceDetailTransformU, SourceDetailTransformV, SourceDetailScroll, SourceDetailProxyU, SourceDetailProxyV, time );
+			float4 detail = 1;
+			if ( SourceHasDetail > 0.5 )
+				detail = SourceSample( Detail, detailUv, DetailSampling );
+			detail.a = lerp( 1, detail.a, saturate( SourceDetailAlphaPresent ) );
+			if ( SourceDetailSrgb > 0.5 )
+				detail.rgb = SrgbGammaToLinear( detail.rgb );
+			detail.rgb *= SourceDetailTint;
+			lightmapDetail = detail.rgb;
+			float detailAmount = saturate( ProxyScalar( SourceDetailBlendFactor, SourceDetailBlendProxy, time ) );
+			SourceDetail( color, detail, normal, detailEmission, detailAmount, SourceDetailMode, IsLightmapped() );
+		}
+		if ( SOURCE_WORLD_TWO_TEXTURE || SOURCE_TRANSITION )
+			color.rgb *= ProxyVector( SourceColorTint, SourceColorTintProxy, time );
+		if ( blendTint )
+		{
+			baseColor = color;
+			float3 tint = ProxyVector( SourceColorTint, SourceColorTintProxy, time );
+			float3 tinted = lerp( color.rgb * tint, tint, SourceBlendTintColorOverBase );
+			color.rgb = lerp( color.rgb, tinted, color.a );
+		}
+		float useBaseAlpha = OwnsBaseAlpha() ? 0 : saturate( SourceUseBaseAlpha );
+		color.a = lerp( 1, color.a, useBaseAlpha );
+		if ( UsesSkin() && SourcePhongMask == 1 )
+			normal = float3( 0, 0, 1 );
+		float3 tint = i.VertexTint.rgb * (SourceSeamlessScale != 0 ? float3( 1, 1, 1 )
+			: lerp( float3( 1, 1, 1 ), i.Varyings.Color.rgb, saturate( SourceVertexColor ) ));
+		color.rgb *= tint;
+		detailEmission *= tint;
+		float opacity = saturate( color.a * AlphaOf( time ) * i.VertexTint.a
+			* lerp( 1, i.Varyings.Color.a, saturate( SourceVertexAlpha ) ) );
+		if ( !Translucent && !AlphaTest )
+			opacity = 1;
+
+		SourceRead r;
+		r.BaseUv = baseUv;
+		r.BaseColor = baseColor;
+		r.Color = color;
+		r.NormalTexel = normalTexel;
+		r.Normal = normal;
+		r.LightmapNormal = lightmapNormal;
+		r.LightmapSsBump = lightmapSsBump;
+		r.DetailEmission = detailEmission;
+		r.LightmapDetail = lightmapDetail;
+		r.Opacity = opacity;
+		return r;
+	}
+
+	// The mesh's normal as the .shader had it: the engine turns the input's to the viewer on a back face
+	float3 VertexNormal( SurfaceInput<Varyings> i )
+	{
+		return RenderBackfaces && !i.FrontFace ? -i.Normal : i.Normal;
+	}
+
+	// The shading normal and the geometric normal in world space, both turned to the viewer on a back face
+	void WorldNormals( SurfaceInput<Varyings> i, float3 normal, out float3 geometric, out float3 shading )
+	{
+		geometric = VertexNormal( i );
+		shading = Vec3TsToWsNormalized( normal, geometric, normalize( i.TangentU ), normalize( i.TangentV ) );
+		if ( RenderBackfaces && !i.FrontFace )
+		{
+			shading = -shading;
+			geometric = -geometric;
+		}
+	}
+
+	void Output( SurfaceInput<Varyings> i, SourceRead r, inout SurfaceOutput o )
+	{
+		float3 geometric, shading;
+		WorldNormals( i, r.Normal, geometric, shading );
+		o.Albedo = r.Color.rgb;
+		o.Normal = shading;
+		o.Opacity = r.Opacity;
+		o.AlphaTestReference = SourceAlphaTestReference;
+		o.OpacityUvScale = float2( length( SourceBaseTransformU.xy ), length( SourceBaseTransformV.xy ) );
+		o.Roughness = SourceEnvMap > 0 ? saturate( SourceEnvRoughness ) : 1;
+		o.Emission = r.DetailEmission;
+		o.Unlit = IsUnlit();
+		o.Additive = AdditiveBlend;
+		o.Fog = FogEnabled;
+	}
+
+#if SOURCE_CLOAK
+	float CloakFactor() { return saturate( SourceEntityCloak.x < 0 ? SourceCloakFactor : SourceEntityCloak.x ); }
+
+	// How much of the surface the cloak replaces, from the geometric normal's facing
+	float CloakAmount( SurfaceInput<Varyings> i, float3 geometric, out float fresnel )
+	{
+		fresnel = 1 - saturate( dot( geometric, i.View ) );
+		return 1 - smoothstep( 0.4, 0.425, lerp( 1, fresnel - 1.35, CloakFactor() ) );
+	}
+
+	float3 CloakColor( SurfaceInput<Varyings> i, float3 position, float3 normal, float fresnel, float factor )
+	{
+		float2 projected = Position3WsToPs( position + normal ).xy - Position3WsToPs( position ).xy;
+		float2 uv = i.ScreenUv + projected * float2( 1, -1 ) * (SourceEntityCloak.x < 0 ? SourceRefractAmount : SourceEntityCloak.y) * (1 - factor);
+		float2 taps[9] = { float2( 0, 0 ), float2( -0.0876, 0.9703 ), float2( 0.4802, 0.5651 ),
+			float2( 0.1851, 0.1580 ), float2( -0.2616, -0.0617 ), float2( -0.5477, -0.6603 ),
+			float2( -0.5325, 0.0711 ), float2( -0.0751, -0.8954 ), float2( 0.6384, 0.4054 ) };
+		float3 sum = 0;
+		[unroll] for ( int n = 0; n < 9; ++n )
+			sum += SourceScene.SampleLevel( SourceBilinearClamp, saturate( uv + taps[n] * (0.05 * (1 - factor)) ) * i.FrameBufferUvScale, 0 ).rgb;
+		return sum / 9 * lerp( fresnel * 0.4 + 0.8, 1, factor * factor ) * lerp( SourceCloakTint, 1, saturate( factor * 4 - 3 ) );
+	}
+#endif
+
+#if SOURCE_VORTWARP
+	// generic_vs.hlsl: the vortigaunt warp pulls the mesh in towards its origin
+	public void Vertex( inout WorldVertexInput v, inout Varyings values )
+	{
+		float3 position = v.Position;
+		float3 origin = lerp( SourceWarpOrigin, v.ObjectOrigin, SourceWarpEntityOrigin );
+		float height = saturate( position.z / 72 );
+		float spread = 3 * height * (1 - height) * (1 - height);
+		float3 delta = (position - origin) * float3( spread, spread, 1 );
+		delta.z += 5 + 5 * sin( position.z );
+		float amount = pow( saturate( 1 - SourceWarpParam ), 8 );
+		v.Position = lerp( position, delta + origin, amount );
+	}
+#endif
+
+	public void Evaluate( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+	{
+		Output( i, Read( i ), o );
+	}
+
+	// A blended material's depth and shadows, as the .shader's depth mode drew them: none for additive ones, else where its
+	// opacity reaches the cutoff (and, cloaked, where the cloak doesn't replace it)
+	public float ShadowOpacity( SurfaceInput<Varyings> i )
+	{
+		if ( AdditiveBlend ) return 0;
+		float opacity = Read( i ).Opacity;
+		if ( opacity < ( AlphaTest ? SourceAlphaTestReference : 0.5 ) ) return 0;
+#if SOURCE_CLOAK
+		float3 geometric, shading;
+		WorldNormals( i, float3( 0, 0, 1 ), geometric, shading );
+		float fresnel;
+		if ( CloakAmount( i, geometric, fresnel ) > 0.5 ) return 0;
+#endif
+		return 1;
+	}
+
+	public float4 Shade<L : ISurfaceLighting>( SurfaceInput<Varyings> i, L lighting, inout SurfaceOutput o )
+	{
+#if PROGRAM != VFX_PROGRAM_VS
+		float time = i.Time;
+		SourceRead r = Read( i );
+		Output( i, r, o );
+		float opacity = r.Opacity;
+		if ( AlphaTest && Translucent )
+			clip( opacity - SourceAlphaTestReference );
+
+		float3 vertexNormal = VertexNormal( i );
+		float3 geometricNormalWs, normalWs;
+		WorldNormals( i, r.Normal, geometricNormalWs, normalWs );
+		float3 lightmapNormal = r.LightmapNormal;
+		bool lightmapSsBump = r.LightmapSsBump;
+		float4 baseColor = r.BaseColor;
+		float4 normalTexel = r.NormalTexel;
+
+		SourceClassicMaterial material = SourceClassicMaterial::Init( i.Position - g_vHighPrecisionLightingOffsetWs.xyz, i.ScreenPosition );
+		material.Albedo = r.Color.rgb;
+		material.Normal = normalWs;
+		material.GeometricNormal = geometricNormalWs;
+		material.TangentNormal = r.Normal;
+		material.WorldTangentU = i.TangentU;
+		material.WorldTangentV = i.TangentV;
+		material.TextureCoords = r.BaseUv;
+		material.Opacity = opacity;
+
+		float3 view = i.View;
+#if SOURCE_CLOAK
+		float factor = CloakFactor();
+		float fresnel;
+		float cloak = CloakAmount( i, geometricNormalWs, fresnel );
+#endif
+		float facing = saturate( dot( normalWs, view ) );
+		float4 exponentTexel = float4( 1, 1, 1, 1 );
+		if ( SourceHasPhongExponent > 0.5 )
+			exponentTexel = SourceSample( PhongExponent, r.BaseUv, PhongExponentSampling );
+		float exponent = SourceHasPhongExponent > 0.5 ? 1 + 149 * exponentTexel.r : 5;
+		if ( SourcePhongExponent > 0 )
+			exponent = SourcePhongExponent;
+		if ( SourcePhongExponentFactor != 0 )
+			exponent = 1 + SourcePhongExponentFactor * exponentTexel.r;
+		material.Roughness = SourceEnvMap > 0 ? saturate( SourceEnvRoughness ) : 1;
+		float phongMask = saturate( SourceMask( SourcePhongMask, baseColor, normalTexel.a ) );
+		phongMask = lerp( phongMask, 1 - phongMask, saturate( SourcePhongMaskInvert ) );
+		if ( SourcePhong > 0.5 )
+			material.Roughness = lerp( 1, pow( 2 / (max( exponent, 0 ) + 2), 0.25 ), phongMask );
+		material.Emission = r.DetailEmission;
+#if SOURCE_VORTWARP
+		if ( SourceHasWarpEmission > 0.5 )
+		{
+			float2 flow = SourceSample( SourceWarpFlow, r.BaseUv, SourceWarpFlowSampling ).xy + float2( 0.11, 0.124 ) * time;
+			material.Emission += material.Albedo * ProxyVector( SourceSelfIllumTint, SourceSelfIllumTintProxy, time ) * SourceSample( SourceWarpEmission, flow, SourceWarpEmissionSampling ).rgb;
+		}
+#endif
+		if ( SourceSelfIllum > 0 )
+		{
+			float3 mask = baseColor.aaa;
+			float brightness = 1;
+			if ( SourceHasSelfIllumMask > 0.5 )
+				mask = SourceSample( SelfIllumMask, r.BaseUv, SelfIllumMaskSampling ).rgb;
+			if ( SourceSelfIllumFresnel > 0.5 )
+			{
+				brightness = SelfIllumFresnelParams.y;
+				float bias = brightness != 0 ? SelfIllumFresnelParams.x / brightness : 0;
+				float vertexFacing = saturate( dot( vertexNormal, view ) );
+				mask = baseColor.aaa * saturate( pow( vertexFacing, SelfIllumFresnelParams.z ) * (1 - bias) + bias );
+			}
+			mask = saturate( mask * SourceSelfIllum );
+			float3 tint = ProxyVector( SourceSelfIllumTint, SourceSelfIllumTintProxy, time );
+			if ( SourceWeaponColor && SourceWeaponColorValue.x >= 0 )
+				tint = SourceWeaponColorValue * ( 1.5 + 0.5 * sin( time * 5 ) );
+			material.Emission += material.Albedo * tint * mask * brightness;
+			material.Albedo *= 1 - mask;
+		}
+
+		LightingTerms_t terms = InitLightingTerms();
+		if ( SourceReceiveDecals > 0.5 )
+			Decals::Apply( material.WorldPosition, material );
+		if ( any( material.Normal != normalWs ) )
+		{
+			material.TangentNormal = SourceNormalize( float3(
+				dot( material.Normal, normalize( i.TangentU ) ),
+				dot( material.Normal, normalize( i.TangentV ) ),
+				dot( material.Normal, vertexNormal ) ) );
+			lightmapNormal = material.TangentNormal * float3( 1, SourceNormalYSign, 1 );
+			lightmapSsBump = false;
+		}
+		normalWs = material.Normal;
+		facing = saturate( dot( normalWs, view ) );
+		CombinerInput combiner = ShadingModelStandard::MaterialToCombinerInput( material );
+		bool lightmapped = IsLightmapped();
+		if ( !IsUnlit() )
+		{
+			if ( lightmapped )
+			{
+				SourceBakedDynamicLighting( terms, combiner );
+				if ( !Translucent )
+					terms.flDynamicAmbientOcclusion = ScreenSpaceAmbientOcclusion::Sample( combiner.vPositionSs );
+				terms.vIndirectDiffuse = BakedLighting( i.Uv2, lightmapNormal, lightmapSsBump, r.LightmapDetail );
+				terms.flBakedAmbientOcclusion = 1;
+			}
+			else if ( SourcePropLighting != 0 )
+			{
+				SourceBakedDynamicLighting( terms, combiner );
+				if ( !Translucent )
+					terms.flDynamicAmbientOcclusion = ScreenSpaceAmbientOcclusion::Sample( combiner.vPositionSs );
+				terms.vIndirectDiffuse = SourcePropLighting == 2
+					? pow( max( 2 * SourcePropLightmap.Sample( SourceBilinearWrap, r.BaseUv ).rgb, 0 ), 2.2 )
+					: SourcePropLighting == 3
+						? PropLightingAt( material.WorldPosition, normalWs )
+						: i.Varyings.PropLighting;
+				terms.flBakedAmbientOcclusion = 1;
+			}
+			else
+			{
+				ComputeDirectLighting( terms, combiner );
+				CalculateIndirectLighting( terms, combiner );
+			}
+			if ( SourcePropLighting == 2 )
+				terms.vDiffuse = 0;
+			if ( SourceBakedSunShadows && g_DirectionalLightCascadeCount > 0 && ( lightmapped || SourcePropLighting != 0 ) )
+			{
+				float visibility = DirectionalLightShadow::GetVisibility( material.WorldPosition,
+					ComputeShadowReceiverNormal( material.WorldPosition ), combiner.vPositionSs );
+				terms.vIndirectDiffuse *= lerp( SrgbGammaToLinear( saturate( SourceBakedShadowTint ) ), 1, visibility );
+			}
+#if SOURCE_MODEL_LIGHTING
+			if ( SourcePhong > 0.5 )
+			{
+				float3 tint = 1;
+				if ( any( SourcePhongTint != 0 ) )
+					tint = SourcePhongTint;
+				else if ( SourcePhongAlbedoTint > 0.5 )
+					tint = lerp( float3( 1, 1, 1 ), baseColor.rgb * SourcePhongAlbedoBoost, exponentTexel.g );
+				// Source skin_ps: mask and boost scale the reflection-vector lobe after lighting
+				float3 reflected = reflect( -view, normalWs );
+				float3 phong = 0;
+				float3 receiverNormal = ComputeShadowReceiverNormal( material.WorldPosition );
+				uint count = Light::Count( material.ScreenPosition );
+				for ( uint k = 0; k < count; k++ )
+				{
+					Light source = Light::From( material.WorldPosition, material.ScreenPosition, k, material.LightmapUV, receiverNormal );
+					if ( !source.LightData.IsSpecularEnabled() ) continue;
+					float lobe = pow( saturate( dot( reflected, source.Direction ) ), max( exponent, 1 ) );
+					phong += source.Color * (lobe * saturate( dot( normalWs, source.Direction ) ) * source.Attenuation * source.Visibility);
+				}
+				terms.vSpecular = phong * phongMask * max( SourcePhongBoost, 0 ) * tint * PhongFresnel( facing );
+			}
+#endif
+			terms.vDiffuse *= max( 0, SourceDirectLightScale );
+			terms.vSpecular *= max( 0, SourceDirectLightScale );
+		}
+		else
+			terms.vDiffuse = 1;
+
+		if ( SourceEnvMap > 0 )
+		{
+			float3 mask = float3( 1, 1, 1 );
+			if ( UsesSkin() )
+			{
+				mask = SourceEnvMask == 2 ? SourceMask( SourcePhongMask, baseColor, normalTexel.a ) : baseColor.a;
+				mask = lerp( mask, 1 - mask, saturate( SourcePhongMaskInvert ) );
+			}
+			else if ( SourceEnvMask == 2 )
+				mask = normalTexel.aaa;
+			else if ( SourceEnvMask == 1 )
+				mask = 1 - baseColor.a;
+			else if ( SourceEnvMask == 3 )
+				mask = SourceMask( 3, baseColor, normalTexel.a );
+			else if ( SourceHasEnvMask > 0.5 )
+			{
+				float2 maskUv = SourceUv( i.Uv, SourceEnvMaskTransformU, SourceEnvMaskTransformV, SourceEnvMaskScroll, SourceEnvMaskProxyU, SourceEnvMaskProxyV, time );
+				mask = SourceSample( EnvMask, maskUv, EnvMaskSampling ).rgb;
+			}
+			mask = lerp( saturate( mask ), 1 - saturate( mask ), saturate( SourceEnvMaskInvert ) );
+			float3 reflection;
+			if ( SourceHasEnvCube > 0.5 )
+			{
+				float3 direction = reflect( -view, normalWs );
+				if ( SourceEnvOrigin.w > 0 )
+					direction = CubeMapBoxProjection( direction, material.WorldPosition - SourceEnvOrigin.xyz, SourceEnvMins, SourceEnvMaxs );
+				reflection = EnvCube.SampleLevel( SourceCubeSampler, direction, max( 0, SourceEnvMip ) ).rgb;
+			}
+			else
+				reflection = EnvMap::From( material.WorldPosition, i.ScreenPosition, normalWs, saturate( SourceEnvRoughness ).xx );
+			reflection = SourceBoundEnvmap( reflection ) * mask * ProxyVector( SourceEnvTint, SourceEnvTintProxy, time ) * SourceEnvMap;
+			if ( UsesSkin() )
+				reflection *= lerp( 1, PhongFresnel( facing ), SourceEnvFresnel );
+			else
+			{
+				reflection = lerp( reflection, reflection * reflection, saturate( SourceEnvContrast ) );
+				reflection = lerp( dot( reflection, float3( 0.299, 0.587, 0.114 ) ).xxx, reflection, SourceEnvSaturation );
+				if ( SourceLightmappedGeneric > 0.5 )
+					reflection *= lerp( SourceFresnelReflection, 1, pow( 1 - facing, 5 ) );
+			}
+			if ( SourceHasEnvSphere > 0.5 )
+			{
+				float2 envUv = normalize( reflect( -view, normalWs ) ).xy;
+				terms.vIndirectSpecular = 0.5 * SourceSample( EnvSphere, envUv, EnvSphereSampling ).rgb
+					* ProxyVector( SourceColorTint, SourceColorTintProxy, time ) * (terms.vDiffuse + terms.vIndirectDiffuse);
+			}
+			else
+				terms.vIndirectSpecular = reflection;
+		}
+
+		if ( !IsUnlit() )
+		{
+			float3 diffuseAO = CalculateDiffuseAmbientOcclusion( combiner, terms );
+			terms.vIndirectDiffuse *= diffuseAO;
+			terms.vDiffuse *= lerp( float3( 1, 1, 1 ), diffuseAO, combiner.flAmbientOcclusionDirectDiffuse );
+			float3 specularAO = CalculateSpecularAmbientOcclusion( combiner, terms );
+			terms.vIndirectSpecular *= specularAO;
+			terms.vSpecular *= lerp( float3( 1, 1, 1 ), specularAO, combiner.flAmbientOcclusionDirectSpecular );
+		}
+#if SOURCE_MODEL_LIGHTING
+		// model_lighting.hlsl's SourceModelLighting
+		if ( SourceHasLightWarp > 0 )
+		{
+			// Map HDR direct light onto the authored ramp while preserving light color and intensity.
+			float intensity = dot( terms.vDiffuse, float3( 0.2126, 0.7152, 0.0722 ) );
+			float3 ramp = SourceLightWarp.SampleLevel( SourceBilinearClamp, float2( intensity / (1 + intensity), 0.5 ), 0 ).rgb;
+			terms.vDiffuse *= lerp( 1, 2 * ramp, 0.35 );
+		}
+		if ( SourceRimExponent > 0 )
+		{
+			float rimMask = lerp( 1, exponentTexel.a, SourceRimMask );
+			// Reserve the rim for grazing angles. The authored boost belongs to the ambient term.
+			float rim = pow( 1 - facing, 4 + SourceRimExponent ) * rimMask;
+			terms.vSpecular += terms.vIndirectDiffuse * (rim * saturate( normalWs.z ) * SourceRimBoost);
+		}
+#endif
+		bool baked = lightmapped || SourcePropLighting != 0;
+		float3 result = terms.vDiffuse * combiner.vDiffuseColor
+			+ terms.vIndirectDiffuse * ( baked ? material.Albedo : combiner.vDiffuseColor )
+			+ terms.vSpecular + terms.vIndirectSpecular + combiner.vEmissive;
+		float4 output = float4( max( result, float3( 0, 0, 0 ) ), opacity );
+		if ( FogEnabled && g_bFogEnabled )
+		{
+			if ( AdditiveBlend )
+				output.rgb *= Fog::Transmittance( material.WorldPosition, i.ScreenPosition.xy );
+			else
+				output.rgb = Fog::Apply( material.WorldPosition, i.ScreenPosition.xy, output.rgb );
+		}
+		if ( SourceWaterFog.w > 0 )
+		{
+			float viewDepth = 1 / i.ScreenPosition.w;
+			float belowSurface = SourceWaterFogPlane.w - dot( material.WorldPosition, SourceWaterFogPlane.xyz );
+			float eyeToReceiver = dot( i.Camera - material.WorldPosition, SourceWaterFogPlane.xyz );
+			float fraction = eyeToReceiver > 0 ? saturate( belowSurface / eyeToReceiver ) : 0;
+			float fog = saturate( fraction * viewDepth * SourceWaterFog.w );
+			output.rgb = lerp( output.rgb, SourceWaterFog.rgb, fog );
+			if ( !Translucent && !AlphaTest && !AdditiveBlend )
+				output.a = fog;
+		}
+#if SOURCE_CLOAK
+		if ( cloak > 0 ) output.rgb = lerp( output.rgb, CloakColor( i, material.WorldPosition, normalWs, fresnel, factor ), cloak );
+#endif
+		o.Albedo = material.Albedo;
+		o.Normal = normalWs;
+		o.Roughness = material.Roughness;
+		o.Emission = material.Emission;
+		return output;
+#else
+		return 0;
+#endif
+	}

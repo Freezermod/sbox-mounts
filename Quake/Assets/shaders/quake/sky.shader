@@ -1,74 +1,21 @@
-// HEADER: Description = "Quake sky (two scrolling layers projected onto a flattened dome)";
+import sbox.surface.v1;
 
-#include "sbox/pass.slangh"
+[Sampler( Filter.Point, Address.Wrap )] SamplerState SkySampler;
 
-#include "sbox/common_features.slangh"
-
-Mode( Forward );
-Mode( Depth, S_MODE_DEPTH );
-
-#include "sbox/shared.slangh"
-#include "sbox/procedural.slangh"
-
-#define CUSTOM_MATERIAL_INPUTS
-
-struct VertexInput
+public struct QuakeSky : ISurface
 {
-	#include "sbox/common_vertex_input.slangh"
-};
+	[Srgb] Texture2D SolidLayer;
+	[Srgb] Texture2D AlphaLayer;
 
-struct PixelInput
-{
-	#include "sbox/common_pixel_input.slangh"
-};
-
-#if ( PROGRAM == VFX_PROGRAM_VS )
-#include "sbox/vertex.slangh"
-
-[shader( "vertex" )] PixelInput MainVs( VertexInput v )
-{
-	PixelInput i = ProcessVertex( v );
-	return FinalizeVertex( i );
+	public void Evaluate( SurfaceInput i, inout SurfaceOutput o )
+	{
+		// EmitSkyPolys projects both 128-unit layers onto a flattened dome.
+		float3 direction = normalize( -i.View * float3( 1, 1, 3 ) );
+		float2 uv = direction.xy * (6.0 * 63.0 / 128.0);
+		float2 scroll = frac( i.Time * float2( 8, 16 ) / 128.0 );
+		float3 solid = i.Sample( SolidLayer, uv + scroll.x, SkySampler ).rgb;
+		float4 clouds = i.Sample( AlphaLayer, uv + scroll.y, SkySampler );
+		o.Albedo = lerp( solid, clouds.rgb, clouds.a ) * 2;
+		o.Unlit = true;
+	}
 }
-#endif
-
-#if ( PROGRAM == VFX_PROGRAM_PS )
-#include "sbox/pixel.slangh"
-
-SamplerState g_sSampler0 < Filter( Point ); AddressU( WRAP ); AddressV( WRAP ); >;
-CreateInputTexture2D( SolidLayer, Srgb, 8, "None", "_color", ",0/,0/0", Default4( 0.00, 0.00, 0.00, 1.00 ) );
-CreateInputTexture2D( AlphaLayer, Srgb, 8, "None", "_color", ",0/,0/0", Default4( 0.00, 0.00, 0.00, 0.00 ) );
-Texture2D g_tSolidLayer < Channel( RGBA, Box( SolidLayer ), Srgb ); OutputFormat( DXT5 ); SrgbRead( true ); >;
-Texture2D g_tAlphaLayer < Channel( RGBA, Box( AlphaLayer ), Srgb ); OutputFormat( DXT5 ); SrgbRead( true ); >;
-
-// Quake scrolls the background layer at 8 units/sec and the cloud layer over it at 16,
-// wrapping to the 128 unit texture size so the offset doesn't lose precision over time.
-float Scroll( float flSpeed )
-{
-	return fmod( g_flTime * flSpeed, 128.0 ) / 128.0;
-}
-
-[shader( "pixel" )] float4 MainPs( PixelInput i ) : SV_Target0
-{
-	float3 vDirection = i.vPositionWithOffsetWs.xyz + g_vHighPrecisionLightingOffsetWs.xyz - g_vCameraPositionWs.xyz;
-
-	// EmitSkyPolys: squash the view vector on Z and rescale it to a fixed radius, which is
-	// what gives the sky its shallow dome look. Texture space is 128 units across.
-	vDirection.z *= 3.0;
-	float2 vSkyCoords = vDirection.xy * ( ( 6.0 * 63.0 / 128.0 ) / length( vDirection ) );
-
-	float4 vSolid = Tex2DS( g_tSolidLayer, g_sSampler0, vSkyCoords + Scroll( 8.0 ) );
-	float4 vClouds = Tex2DS( g_tAlphaLayer, g_sSampler0, vSkyCoords + Scroll( 16.0 ) );
-
-	Material m = Material::Init();
-	m.Albedo = float3( 0, 0, 0 );
-	m.Emission = lerp( vSolid.rgb, vClouds.rgb, vClouds.a ) * 2.0;
-	m.Normal = i.vNormalWs;
-	m.Roughness = 1;
-	m.Metalness = 0;
-	m.AmbientOcclusion = 1;
-	m.Opacity = 1;
-
-	return ShadingModelStandard::Shade( i, m );
-}
-#endif

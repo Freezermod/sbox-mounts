@@ -1,122 +1,100 @@
-// HEADER: Description = "Source 1 unlit two-texture model base pass";
+// Source's UnlitTwoTexture: two textures multiplied, tinted and unlit. Its screen overlay form (a blit) is
+// unlittwotexture_overlay.shader.
+import sbox.surface.v1;
 
-#include "sbox/pass.slangh"
+#include "source_surface.slangh"
 
-Mode( Forward );
-Mode( Depth, S_MODE_DEPTH );
-Feature( F_RENDER_BACKFACES, 0..1, "Rendering" );
-Feature( F_ADDITIVE_BLEND, 0..1, "Blending" );
-Feature( F_TRANSLUCENT, 0..1, "Blending" );
-Feature( F_SOURCE_ALPHA_BLEND, 0..1, "Source 1" );
-Feature( F_SOURCE_ALPHA_WRITE, 0..1, "Source 1" );
-Feature( F_SOURCE_SCREEN_OVERLAY, 0..1, "Source 1" );
-Feature( F_SOURCE_IGNORE_Z, 0..1, "Source 1" );
-Feature( F_SOURCE_TEXTURE_ANIMATION, 0..1, "Source 1" );
-Feature( F_SOURCE_PROXIES, 0..1, "Source 1" );
-FeatureRule( Requires1( F_ADDITIVE_BLEND, F_TRANSLUCENT ), "Additive requires blending" );
-FeatureRule( Requires1( F_SOURCE_ALPHA_BLEND, F_TRANSLUCENT ), "Alpha blending requires translucency" );
-
-#define CUSTOM_MATERIAL_INPUTS
-StaticCombo( S_SOURCE_SCREEN_OVERLAY, F_SOURCE_SCREEN_OVERLAY, Sys( ALL ) );
-#include "sbox/shared.slangh"
-
-struct VertexInput
+[VertexLayout( VertexLayout.Common )]
+public struct UnlitTwoTexture : ISurface
 {
-	#include "sbox/common_vertex_input.slangh"
-};
+	[Srgb] Texture2D Color;
+	[Srgb] Texture2D Texture2;
+	Texture2D SourceProxyProgram;
 
-struct PixelInput
-{
-	#include "sbox/common_pixel_input.slangh"
-	nointerpolation float flSourceFrame : TEXCOORD16;
-};
+	// Translucent blends by the colour's alpha where Source blends by it (SourceAlphaBlend), else adds or replaces with an
+	// alpha of one
+	[Feature, Blend( BlendMode.Alpha )] bool Translucent;
+	[Feature, Blend( BlendMode.Additive )] bool AdditiveBlend;
+	[Feature] bool SourceAlphaBlend;
+	[Feature, TwoSided] bool RenderBackfaces;
+	[Feature] bool SourceProxies;
 
-#if ( PROGRAM == VFX_PROGRAM_VS )
-#include "sbox/vertex.slangh"
-#include "frames.hlsl"
+	// Each texture's sampling (SourceSample), and the animated base texture's frames by bindless slot
+	int ColorSampling;
+	int Texture2Sampling;
+	int SourceColorFrames;
+	[Attribute( "SourceEntityHeat" )] float SourceEntityHeat;
 
-[shader( "vertex" )] PixelInput MainVs( VertexInput v )
-{
-	#if S_SOURCE_SCREEN_OVERLAY
-		PixelInput i = (PixelInput)0;
-		i.vPositionPs = float4( v.vPositionOs.xy, 0, 1 );
-		i.vTextureCoords.xy = v.vTexCoord;
-		i.vVertexColor = 1;
-		i.flSourceFrame = SourceFrame();
-		return i;
-	#endif
-	PixelInput world = ProcessVertex( v );
-	world.vVertexColor.rgb = world.vVertexColor.rgb > 1
-		? world.vVertexColor.rgb : pow( max( world.vVertexColor.rgb, 0 ), 2.2 );
-	world.flSourceFrame = SourceFrame();
-	return FinalizeVertex( world );
-}
-#endif
+	float3 SourceColorTint = 1;
+	float3 SourceBaseTransformU = float3( 1, 0, 0 );
+	float3 SourceBaseTransformV = float3( 0, 1, 0 );
+	float3 SourceTexture2TransformU = float3( 1, 0, 0 );
+	float3 SourceTexture2TransformV = float3( 0, 1, 0 );
+	float3 SourceBaseScroll = float3( 0, 0, 1 );
+	float3 SourceTexture2Scroll = float3( 0, 0, 1 );
+	bool FogEnabled = true;
 
-#if ( PROGRAM == VFX_PROGRAM_PS )
-bool g_bSourceAlphaBlend < Default( 0 ); >;
-bool g_bSourceAdditive < Default( 0 ); >;
-#define BLEND_MODE_ALREADY_SET
-#define DEPTH_STATE_ALREADY_SET
-#define CULL_MODE_ALREADY_SET
-#include "sbox/pixel.slangh"
-#include "uv.hlsl"
-#include "frames.hlsl"
+	// frames.hlsl's: more than one frame (y) animates the base texture
+	float SourceAlpha = 1;
+	float4 SourceTextureAnimation;
 
-RenderState( DepthEnable, !F_SOURCE_IGNORE_Z );
-RenderState( DepthFunc, GREATER_EQUAL );
-RenderState( DepthWriteEnable, !F_TRANSLUCENT && !F_SOURCE_IGNORE_Z );
-RenderState( BlendEnable, F_TRANSLUCENT );
-RenderState( CullMode, F_RENDER_BACKFACES ? NONE : BACK );
-BoolAttribute( translucent, F_TRANSLUCENT != 0 );
-RenderState( SrcBlend, F_SOURCE_ALPHA_BLEND ? SRC_ALPHA : ONE );
-RenderState( DstBlend, F_ADDITIVE_BLEND ? ONE : F_SOURCE_ALPHA_BLEND ? INV_SRC_ALPHA : ZERO );
-RenderState( SrcBlendAlpha, ONE );
-RenderState( DstBlendAlpha, INV_SRC_ALPHA );
-RenderState( ColorWriteEnable0, F_SOURCE_ALPHA_WRITE ? RGBA : RGB );
-BoolAttribute( renderbackfaces, F_RENDER_BACKFACES != 0 );
+	float SourceProxyCount;
+	float SourceAlphaProxy = -1;
+	float SourceFrameProxy = -1;
+	float3 SourceColorTintProxy = -1;
+	float3 SourceBaseProxyU = -1;
+	float3 SourceBaseProxyV = -1;
+	float3 SourceTexture2ProxyU = -1;
+	float3 SourceTexture2ProxyV = -1;
 
-SamplerState g_sColor < Attribute( "g_tColorSampler" ); Filter( ANISO ); AddressU( WRAP ); AddressV( WRAP ); >;
-SamplerState g_sTexture2 < Attribute( "g_tTexture2Sampler" ); Filter( ANISO ); AddressU( WRAP ); AddressV( WRAP ); >;
-CreateInputTexture2D( SourceColor, Srgb, 8, "None", "_color", "Source 1", Default4( 1, 1, 1, 1 ) );
-CreateInputTexture2D( SourceTexture2, Srgb, 8, "None", "_color", "Source 1", Default4( 1, 1, 1, 1 ) );
-#if S_SOURCE_TEXTURE_ANIMATION
-	Texture2DArray g_tColor < Channel( RGBA, Box( SourceColor ), Srgb ); OutputFormat( DXT5 ); SrgbRead( true ); >;
-#else
-	Texture2D g_tColor < Channel( RGBA, Box( SourceColor ), Srgb ); OutputFormat( DXT5 ); SrgbRead( true ); >;
-#endif
-Texture2D g_tTexture2 < Channel( RGBA, Box( SourceTexture2 ), Srgb ); OutputFormat( DXT5 ); SrgbRead( true ); >;
-TextureAttribute( RepresentativeTexture, g_tColor );
+#define SOURCE_SURFACE_FRAMES 1
+#include "source_surface_methods.slangh"
 
-float3 g_vSourceColorTint < Default3( 1, 1, 1 ); >;
-float g_flSourceAlpha < Default( 1 ); >;
-float3 g_vSourceBaseTransformU < Default3( 1, 0, 0 ); >;
-float3 g_vSourceBaseTransformV < Default3( 0, 1, 0 ); >;
-float3 g_vSourceTexture2TransformU < Default3( 1, 0, 0 ); >;
-float3 g_vSourceTexture2TransformV < Default3( 0, 1, 0 ); >;
-float3 g_vSourceBaseScroll < Default3( 0, 0, 1 ); >;
-float3 g_vSourceTexture2Scroll < Default3( 0, 0, 1 ); >;
+	float4 TwoTexture( SurfaceInput i )
+	{
+		float time = i.Time;
+		float2 uv = SourceUv( i.Uv, SourceBaseTransformU, SourceBaseTransformV, SourceBaseScroll, SourceBaseProxyU, SourceBaseProxyV, time );
+		float2 uv2 = SourceUv( i.Uv, SourceTexture2TransformU, SourceTexture2TransformV, SourceTexture2Scroll, SourceTexture2ProxyU, SourceTexture2ProxyV, time );
+		// Color reads as sRGB: its frames through their sRGB view, the slot after the linear one
+		float4 base;
+		if ( SourceTextureAnimation.y > 1 )
+			base = SourceSampleFrames( Bindless::GetTexture2DArray( SourceColorFrames + 1 ), float3( uv, FrameOf( time ) ), ColorSampling );
+		else
+			base = SourceSample( Color, uv, ColorSampling );
+		// The draw's tint, as the .shader's vertex stage took it to linear (HDR values above one as they are)
+		float4 tint = i.VertexTint;
+		tint.rgb = select( tint.rgb > 1, tint.rgb, pow( max( tint.rgb, 0 ), 2.2 ) );
+		float4 color = base * SourceSample( Texture2, uv2, Texture2Sampling )
+			* float4( ProxyVector( SourceColorTint, SourceColorTintProxy, time ), saturate( ProxyScalar( SourceAlpha, SourceAlphaProxy, time ) ) ) * tint;
+		if ( !SourceAlphaBlend ) color.a = 1;
+		return color;
+	}
 
-[shader( "pixel" )] float4 MainPs( PixelInput i ) : SV_Target0
-{
-	#if S_MODE_DEPTH
-		return float4( 0, 0, 0, 1 );
-	#else
-		float2 uv = SourceUv( i.vTextureCoords.xy, g_vSourceBaseTransformU, g_vSourceBaseTransformV, g_vSourceBaseScroll, g_vSourceBaseProxyU, g_vSourceBaseProxyV );
-		float2 uv2 = SourceUv( i.vTextureCoords.xy, g_vSourceTexture2TransformU, g_vSourceTexture2TransformV, g_vSourceTexture2Scroll, g_vSourceTexture2ProxyU, g_vSourceTexture2ProxyV );
-		float4 color = g_tColor.Sample( g_sColor, SourceFrameUv( uv, i.flSourceFrame ) )
-			* g_tTexture2.Sample( g_sTexture2, uv2 )
-			* float4( SourceProxyVector( g_vSourceColorTint, g_vSourceColorTintProxy ), saturate( SourceProxyScalar( g_flSourceAlpha, g_flSourceAlphaProxy ) ) ) * i.vVertexColor;
-		if ( !g_bSourceAlphaBlend ) color.a = 1;
-		if ( !S_SOURCE_SCREEN_OVERLAY && g_bFogEnabled )
+	public void Evaluate( SurfaceInput i, inout SurfaceOutput o )
+	{
+		float4 color = TwoTexture( i );
+		o.Albedo = color.rgb;
+		o.Opacity = color.a;
+		o.Unlit = true;
+		o.Additive = AdditiveBlend;
+		o.Fog = FogEnabled;
+	}
+
+	// Fog colours it, or thins it where it's added
+	public float4 Shade<L : ISurfaceLighting>( SurfaceInput i, L lighting, inout SurfaceOutput o )
+	{
+#if PROGRAM != VFX_PROGRAM_VS
+		float4 color = TwoTexture( i );
+		if ( FogEnabled && lighting.FogEnabled() )
 		{
-			float3 world = i.vPositionWithOffsetWs.xyz + g_vHighPrecisionLightingOffsetWs.xyz;
-			if ( g_bSourceAdditive )
-				color.rgb *= Fog::Transmittance( world, i.vPositionSs.xy );
+			if ( AdditiveBlend )
+				color.rgb *= Fog::Transmittance( i.Position, i.ScreenPosition.xy );
 			else
-				color.rgb = Fog::Apply( world, i.vPositionSs.xy, color.rgb );
+				color.rgb = Fog::Apply( i.Position, i.ScreenPosition.xy, color.rgb );
 		}
 		return color;
-	#endif
-}
+#else
+		return 0;
 #endif
+	}
+}

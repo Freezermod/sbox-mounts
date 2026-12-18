@@ -7,9 +7,11 @@ partial class AliasModel
 {
 	private readonly record struct Pose( string Name, float Duration, int Frame );
 	private Pose[] animation;
-	private bool StepAnimation => file.ToLowerInvariant() is "progs/flame.mdl" or "progs/flame2.mdl"
+	// View models include flashes in the mesh. Interpolating stretches them across adjacent frames.
+	private bool StepAnimation => file.StartsWith( "progs/v_", StringComparison.OrdinalIgnoreCase )
+		|| file.ToLowerInvariant() is "progs/flame.mdl" or "progs/flame2.mdl"
 		or "progs/braztall.mdl" or "progs/brazshrt.mdl" or "progs/longtrch.mdl" or "progs/flame_pyre.mdl"
-		or "progs/v_saw.mdl" or "progs/v_xfist.mdl" or "progs/h2stuff/newfire.mdl" or "progs/ropex.mdl";
+		or "progs/h2stuff/newfire.mdl" or "progs/ropex.mdl";
 	internal static string Channel( int index ) => $"pose_{index}";
 
 	protected override ResourceLoader ResolveChild( string name, out ResourceType type )
@@ -19,6 +21,9 @@ partial class AliasModel
 			case ".vmat" when name == "translucent.vmat":
 				type = ResourceType.Material;
 				return new SkinMaterial( 0, translucent: true );
+			case ".vtex" when name == "translucent.vtex":
+				type = ResourceType.Texture;
+				return new SkinTexture( game, file, 0, translucent: true );
 			case ".vmat" when int.TryParse( System.IO.Path.GetFileNameWithoutExtension( name.AsSpan() ), out int skin ) && skin >= 0:
 				type = ResourceType.Material;
 				return new SkinMaterial( skin );
@@ -141,6 +146,11 @@ partial class AliasModel
 			int pose = 0;
 			for ( int sample = 0; sample < intervals; sample++ )
 			{
+				if ( uniform )
+				{
+					samples[sample] = (sample, sample, 0);
+					continue;
+				}
 				float t = sample / clip.FrameRate;
 				while ( pose + 1 < ends.Length && ends[pose] <= t ) pose++;
 				int next = pose + 1 < ends.Length ? pose + 1 : loop ? 0 : pose;

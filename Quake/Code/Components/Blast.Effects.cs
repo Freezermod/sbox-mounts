@@ -1,5 +1,27 @@
 namespace Quake;
 
+// TE_EXPLOSION and TE_EXPLOSION2 have the same light, independent of the sprite or particle lifetime.
+[Hide]
+public sealed class ExplosionLight : PointLight
+{
+	private TimeSince age = 0;
+
+	internal static void Spawn( Vector3 position )
+	{
+		var go = new GameObject( true, "Explosion light" ) { NetworkMode = NetworkMode.Never, WorldPosition = position };
+		var light = go.AddComponent<ExplosionLight>();
+		light.Shadows = false;
+		light.Radius = 350;
+	}
+
+	protected override void OnUpdate()
+	{
+		base.OnUpdate();
+		if ( age >= 0.5f ) GameObject.Destroy();
+		else Radius = 350 - 300 * age;
+	}
+}
+
 internal static partial class Blast
 {
 	private static Sprite dot;
@@ -10,6 +32,7 @@ internal static partial class Blast
 		if ( Application.IsHeadless ) return;
 		MapAudio.PlayLocal( path, position, volume, attenuation: attenuation );
 		if ( !particles ) return;
+		ExplosionLight.Spawn( position );
 		var go = new GameObject( true, "Explosion particles" ) { NetworkMode = NetworkMode.Never, WorldPosition = position };
 		var effect = go.AddComponent<ParticleEffect>();
 		effect.Force = true;

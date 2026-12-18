@@ -1,0 +1,337 @@
+// UnrealMaterial's methods (finalblend.shader), included inside the struct: the surface compiler reads the struct's
+// fields from the .shader's own text.
+
+	// TexRotator and TexOscillator (UnrealTextureRotator, UnrealTextureOscillator)
+	float2 MotionUV( float2 uv, float time )
+	{
+		if ( UVMotion == 0 ) return uv;
+		uv = uv * MotionInput.xy + MotionInput.zw + time * MotionInputScroll;
+		if ( UVMotion == 1 )
+			return UE2RotateUV( uv, UVRotation, UVPivot, time );
+
+		float2 mode = WaveAmplitudeMode.zw;
+		float2 cycle = fmod( time * WaveRatePhase.xy, 1.0 ) + WaveRatePhase.zw * 6.28318530718;
+		float2 wave = sin( cycle * lerp( 6.28318530718, 1.57079632679, step( 2, mode ) ) ) * WaveAmplitudeMode.xy;
+		return uv + wave * lerp( float2( 1, 1 ), uv - WavePivot, step( 1, mode ) );
+	}
+
+	// The fixed-function stages work out their texture coordinates per vertex.
+	public void Vertex( inout WorldVertexInput v, inout Varyings values )
+	{
+		float time = v.Time;
+		float2 uv = v.Uv;
+		if ( any( OuterRotation.xyz != 0 ) )
+			uv = UE2RotateUV( uv, OuterRotation, OuterPivot, time );
+		float2 moved = MotionUV( uv, time );
+		float2 diffuse = MoveOpacity ? uv : moved;
+		float2 opacity = MoveOpacity ? moved : uv;
+		float2 second = uv;
+		if ( !IsEnvironment )
+		{
+			if ( MoveSecondLayer )
+			{
+				second = diffuse;
+				diffuse = uv;
+			}
+			if ( UseSecondRotation )
+				second = UE2RotateUV( uv * SecondInput.xy + SecondInput.zw + time * SecondScroll, SecondRotation, SecondPivot, time );
+		}
+		float2 light = diffuse;
+		if ( MoveIllumination ) diffuse = uv;
+		if ( IsEnvironment )
+		{
+			// The overlay of a combined diffuse input moves with the bitmap; the base layer stays
+			second = diffuse;
+			if ( DiffuseInput == 3 ) diffuse = uv;
+		}
+		float2 placed = diffuse * TexCoordScale + TexCoordOffset + time * TexCoordScrollSpeed;
+		values.Layers = float4( placed, second );
+		values.Inputs = float4( MoveIllumination ? light : placed, opacity * OpacityUV.xy + OpacityUV.zw + time * OpacityScroll );
+		// Lit by its vertex colours: linear before interpolation, as the vertex shader multiplied the tint by it
+		if ( VertexLighting ) values.MeshColor.rgb = SrgbGammaToLinear( values.MeshColor.rgb );
+
+		values.Reflection = 0;
+		if ( IsEnvironment )
+		{
+			if ( BitmapCoordinates )
+				values.Reflection = float3( uv * SpecularUV.xy + SpecularUV.zw + time * SpecularScroll, 0 );
+			else
+				values.Reflection = reflect( normalize( v.Position - v.Camera ), normalize( v.Normal ) );
+		}
+	}
+
+	uint SequenceFrame( uint clock, float4 timing, float time )
+	{
+		// Editor previews without game systems supply only the shader clock.
+		uint frame = clock < UE2FrameClockCount ? UE2TextureFrames[clock] : uint( time * timing.x );
+		frame += uint( timing.w );
+		uint count = uint( timing.y ), loop = uint( timing.z );
+		if ( frame >= count ) frame = loop + (frame - loop) % (count - loop);
+		return frame;
+	}
+
+	float4 ReadBitmap( MaterialTexture2D image, UE2Coord c )
+	{
+		switch ( BitmapAddress & 3 )
+		{
+			case 1: return UE2Read( image, c, UE2ClampU );
+			case 2: return UE2Read( image, c, UE2ClampV );
+			case 3: return UE2Read( image, c, UE2ClampUV );
+			default: return UE2Read( image, c, UE2Wrap );
+		}
+	}
+
+	// The animated bitmap's current frame, through its sRGB view (the slot after the linear one)
+	float4 SampleFrame( UE2Coord c, float time, bool bitmapSampler )
+	{
+		Texture2DArray frames = Bindless::GetTexture2DArray( FramesSlot + 1 );
+		float3 at = float3( c.Uv, SequenceFrame( uint( FrameClock ), FrameTiming, time ) );
+		if ( !bitmapSampler ) return frames.SampleGrad( g_MaterialFiltering, at, c.Dx, c.Dy );
+		switch ( BitmapAddress & 3 )
+		{
+			case 1: return frames.SampleGrad( UE2ClampU, at, c.Dx, c.Dy );
+			case 2: return frames.SampleGrad( UE2ClampV, at, c.Dx, c.Dy );
+			case 3: return frames.SampleGrad( UE2ClampUV, at, c.Dx, c.Dy );
+			default: return frames.SampleGrad( UE2Wrap, at, c.Dx, c.Dy );
+		}
+	}
+
+	// Keep intermediate stages in the fixed-function renderer's gamma color space.
+	float4 StageSample( MaterialTexture2D image, UE2Coord uv, float4 transform, float2 scroll, float time )
+	{
+		float4 texel = UE2Read( image, UE2Move( uv, transform, scroll, time ), g_MaterialFiltering );
+		return float4( SrgbLinearToGamma( texel.rgb ), texel.a );
+	}
+
+	float MaskAt( UE2Coord uv, float time )
+	{
+		return UE2Read( LayerMask, UE2Move( uv, MaskUV, MaskScroll, time ), g_MaterialFiltering ).a;
+	}
+
+	float4 ApplyDetail( float4 diffuse, UE2Coord uv )
+	{
+		// Read half a mip sharper, as the fixed-function stage biased it
+		float2 scale = DetailScale * 0.70710678;
+		float3 detail = UE2Detail.SampleGrad( g_MaterialFiltering, uv.Uv * DetailScale, uv.Dx * scale, uv.Dy * scale ).rgb;
+		// The fixed-function detail stage modulates RGB in gamma space and keeps the preceding alpha.
+		diffuse.rgb = SrgbGammaToLinear( saturate( 2 * SrgbLinearToGamma( diffuse.rgb ) * SrgbLinearToGamma( detail ) ) );
+		return diffuse;
+	}
+
+	float4 ApplyStage( float4 result, MaterialTexture2D image, UE2Coord uv, float4 transform, float4 params, float time )
+	{
+		float4 layer = StageSample( image, uv, transform, params.xy, time );
+		return UE2CombineStage( result, layer, result.a, params.z, params.w, 1 );
+	}
+
+	// A Combiner's two layers, its mask and overlay, and a chain's further stages (Layers 2)
+	float4 CombineLayers( UE2Coord uv, UE2Coord secondUV, float4 vertexColor, int mode, float time )
+	{
+		float4 a;
+		if ( Layers != 0 && AnimatedLayer == 1 )
+		{
+			a = SampleFrame( UE2Move( uv, Layer1UV, LayerScroll.xy, time ), time, true );
+			a.rgb = SrgbLinearToGamma( a.rgb );
+		}
+		else
+			a = StageSample( Color, uv, Layer1UV, LayerScroll.xy, time );
+
+		UE2Coord layer2UV = mode == 7 ? uv : secondUV;
+		float4 b;
+		if ( mode == 4 )
+			b = vertexColor;
+		else if ( Layers != 0 && AnimatedLayer == 2 )
+		{
+			b = SampleFrame( UE2Move( layer2UV, Layer2UV, LayerScroll.zw, time ), time, true );
+			b.rgb = SrgbLinearToGamma( b.rgb );
+		}
+		else
+			b = StageSample( Layer2, layer2UV, Layer2UV, LayerScroll.zw, time );
+
+		float mask = MaskSource == 2 ? vertexColor.a : MaskSource == 1 ? b.a : a.a;
+		if ( mode == 2 ) mask = MaskAt( uv, time );
+		if ( InvertMask ) mask = 1 - mask;
+
+		float4 result = UE2CombineStage( a, b, mask, ColorOperation, AlphaOperation, Modulate );
+		if ( Layers == 2 )
+		{
+			if ( LastStage >= 3 ) result = ApplyStage( result, Stage3, uv, StageUV3, StageParams3, time );
+			if ( LastStage >= 4 ) result = ApplyStage( result, Stage4, uv, StageUV4, StageParams4, time );
+			if ( LastStage >= 5 ) result = ApplyStage( result, Stage5, uv, StageUV5, StageParams5, time );
+			if ( LastStage >= 6 ) result = ApplyStage( result, Stage6, uv, StageUV6, StageParams6, time );
+			if ( LastStage >= 7 ) result = ApplyStage( result, Stage7, uv, StageUV7, StageParams7, time );
+			if ( LastStage >= 8 ) result = ApplyStage( result, Stage8, uv, StageUV8, StageParams8, time );
+		}
+		if ( mode == 1 || mode == 2 || mode == 5 )
+		{
+			if ( SpecularLayer > 0 ) result.rgb = saturate( result.rgb + (SpecularLayer == 1 ? a.rgb : b.rgb) );
+		}
+		if ( mode == 7 )
+		{
+			float4 overlay = StageSample( Overlay, secondUV, OverlayUV, OverlayScroll, time );
+			float alpha = MaskAt( uv, time );
+			result = UE2CombineStage( result, overlay, InvertOverlayMask ? 1 - alpha : alpha, 5, OverlayAlpha, 1 );
+		}
+		return float4( SrgbGammaToLinear( result.rgb ), result.a );
+	}
+
+	float SampleOpacity( UE2Coord uv, float fallback )
+	{
+		if ( UseOpacity ) return UE2Read( Opacity, uv, g_MaterialFiltering ).a;
+		return fallback;
+	}
+
+	// Self-illumination: its colour (the diffuse, or a texture of its own) added by the glow, which takes as much off the
+	// diffuse and specular light
+	void Illuminate( inout SurfaceOutput o, float4 diffuse, UE2Coord lightUV, UE2Coord maskUV, float time )
+	{
+		if ( IlluminationMode == 0 ) return;
+		float glow = IlluminationMode == 2 ? diffuse.a : 1;
+		if ( IlluminationMode == 3 ) glow = UE2Read( IlluminationMask, maskUV, g_MaterialFiltering ).a;
+		if ( IlluminationMode == 4 )
+		{
+			Texture2DArray frames = Bindless::GetTexture2DArray( IlluminationFramesSlot );
+			float3 at = float3( maskUV.Uv, SequenceFrame( uint( IlluminationClock ), IlluminationTiming, time ) );
+			glow = frames.SampleGrad( g_MaterialFiltering, at, maskUV.Dx, maskUV.Dy ).a;
+		}
+		float3 color = diffuse.rgb;
+		if ( IlluminationTexture )
+			color = UE2Read( IlluminationColor, UE2Move( lightUV, IlluminationUV, IlluminationScroll, time ), g_MaterialFiltering ).rgb;
+		o.Emission += color * glow;
+		o.DiffuseScale = 1 - glow;
+		o.SpecularScale = 1 - glow;
+	}
+
+	// The reflection's direction: in camera space as the fixed-function stage generates it, else world space with y flipped
+	float3 EnvironmentDirection( SurfaceInput<Varyings> i, float3 direction )
+	{
+		if ( !CameraSpace ) return direction * float3( 1, -1, 1 );
+		float4 view = mul( i.ProjectionToView, mul( i.WorldToProjection, float4( direction, 0 ) ) );
+		return float3( view.xy, dot( direction, i.CameraDirection ) );
+	}
+
+	float4 SampleEnvironment( SurfaceInput<Varyings> i, bool specular )
+	{
+		float3 reflection = i.Varyings.Reflection;
+		if ( BitmapCoordinates )
+			return Environment.SampleGrad( g_MaterialFiltering, reflection.xy, i.VaryingsDdx.Reflection.xy, i.VaryingsDdy.Reflection.xy );
+		float3 direction = EnvironmentDirection( i, reflection );
+		float3 dx = EnvironmentDirection( i, i.VaryingsDdx.Reflection );
+		float3 dy = EnvironmentDirection( i, i.VaryingsDdy.Reflection );
+		if ( Cube ) return EnvironmentCube.SampleGrad( UE2Cube, direction, dx, dy );
+		// An unbound environment input in a specular stage uses the interpolated vertex colour.
+		if ( specular && VertexSpecular ) return float4( i.VertexTint.rgb * SrgbGammaToLinear( ColorTint ), i.VertexTint.a );
+		return Environment.SampleGrad( g_MaterialFiltering, direction.xy, dx.xy, dy.xy );
+	}
+
+	public void Evaluate( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+	{
+		float time = i.Time;
+		UE2Coord uv = { i.Varyings.Layers.xy, i.VaryingsDdx.Layers.xy, i.VaryingsDdy.Layers.xy };
+		UE2Coord secondUV = { i.Varyings.Layers.zw, i.VaryingsDdx.Layers.zw, i.VaryingsDdy.Layers.zw };
+		UE2Coord lightUV = { i.Varyings.Inputs.xy, i.VaryingsDdx.Inputs.xy, i.VaryingsDdy.Inputs.xy };
+		UE2Coord opacityUV = { i.Varyings.Inputs.zw, i.VaryingsDdx.Inputs.zw, i.VaryingsDdy.Inputs.zw };
+		float4 meshColor = i.Varyings.MeshColor;
+		float3 tint = i.VertexTint.rgb * SrgbGammaToLinear( ColorTint );
+		if ( VertexLighting ) tint *= meshColor.rgb;
+
+		// A matte base: the authored reflection is the environment stage's
+		o.Roughness = 1;
+		o.Metalness = 0;
+		o.Opacity = i.VertexTint.a * (Translucent ? OpacityScale : 1);
+
+		if ( !IsEnvironment )
+		{
+			float4 combined;
+			if ( Layers != 0 )
+				combined = CombineLayers( uv, Combiner == 5 || Combiner == 7 ? secondUV : uv, meshColor, Combiner, time );
+			else if ( Combiner == 6 )
+				combined = ApplyDetail( UE2Read( Color, uv, g_MaterialFiltering ), uv );
+			else if ( AnimatedLayer != 0 )
+				combined = SampleFrame( uv, time, true );
+			else
+				combined = ReadBitmap( Color, uv );
+			o.Albedo = combined.rgb * tint;
+			o.Opacity *= SampleOpacity( opacityUV, VertexOpacity ? meshColor.a : combined.a );
+			Illuminate( o, combined, lightUV, uv, time );
+		}
+		else
+		{
+			int mode = EnvironmentMode;
+			bool specular = mode >= 1 && mode <= 3;
+			float4 env = SampleEnvironment( i, specular );
+			if ( specular && any( EnvironmentTint != 1 ) )
+				env.rgb = SrgbGammaToLinear( saturate( SrgbLinearToGamma( env.rgb ) * EnvironmentTint ) );
+			if ( mode != 0 )
+			{
+				UE2Coord meshUV = { i.Uv, i.UvDdx, i.UvDdy };
+				UE2Coord maskUV = UseDiffuseMaskUV ? uv : meshUV;
+				float4 diffuse;
+				if ( DiffuseInput == 1 )
+					diffuse = SampleFrame( uv, time, false );
+				else if ( DiffuseInput >= 2 && specular )
+				{
+					bool overlay = DiffuseInput == 3;
+					diffuse = CombineLayers( uv, overlay ? secondUV : uv, meshColor.aaaa, overlay ? 7 : 1, time );
+				}
+				else
+					diffuse = UE2Read( Color, uv, g_MaterialFiltering );
+				if ( mode != 6 && UseDetail ) diffuse = ApplyDetail( diffuse, uv );
+
+				if ( mode >= 4 )
+				{
+					diffuse.rgb = SrgbLinearToGamma( diffuse.rgb );
+					env.rgb = SrgbLinearToGamma( env.rgb );
+					float4 a = ReflectSecond ? diffuse : env;
+					float4 b = ReflectSecond ? env : diffuse;
+					float mask = MaskSource == 1 ? b.a : a.a;
+					if ( mode == 5 || (mode == 6 && ColorOperation == 5 && MaskSource == 3) )
+						mask = MaskAt( maskUV, time );
+					diffuse = UE2CombineStage( a, b, InvertMask ? 1 - mask : mask, ColorOperation, AlphaOperation, Modulate );
+					diffuse.rgb = SrgbGammaToLinear( diffuse.rgb );
+					if ( mode == 6 )
+					{
+						env.rgb = diffuse.rgb * UE2Read( SpecularityMask, maskUV, g_MaterialFiltering ).a;
+						diffuse = UE2Read( BaseColor, maskUV, g_MaterialFiltering );
+						if ( UseDetail ) diffuse = ApplyDetail( diffuse, maskUV );
+					}
+				}
+				else if ( mode == 2 )
+					env.rgb *= diffuse.a;
+				else if ( mode == 3 )
+					env.rgb *= UE2Read( SpecularityMask, maskUV, g_MaterialFiltering ).a;
+
+				o.Albedo = diffuse.rgb * tint;
+				if ( specular || mode == 6 ) o.Emission = env.rgb;
+				if ( specular ) Illuminate( o, diffuse, lightUV, uv, time );
+				o.Opacity *= SampleOpacity( opacityUV, diffuse.a );
+			}
+			else
+				o.Albedo = env.rgb * tint;
+		}
+
+		if ( UseBspLightmap )
+		{
+			float3 light = i.Sample( BspLightmap, i.Uv2, UE2Lightmap ).rgb;
+			o.Emission += SrgbGammaToLinear( saturate( 2 * SrgbLinearToGamma( o.Albedo * o.DiffuseScale ) * light ) );
+			// The atlas supplies diffuse ambient lighting. Realtime lights still illuminate the surface.
+			o.AmbientOcclusion = 0;
+		}
+
+		// FinalBlend's alpha test. Opaque materials take the engine's (the AlphaTest state, which their depth pass follows);
+		// blended ones draw only their colour pass, so they cut it here
+		o.AlphaTestReference = AlphaTestReference;
+		if ( AlphaTest && Blending != 0 && o.Opacity <= AlphaTestReference ) o.Coverage = 0;
+	}
+
+	// The frame-buffer blends the surface vocabulary lacks, from the fogged colour: translucent (one, one) as premultiplied
+	// with no alpha; darken (zero, one minus source colour) as multiply by its complement; brighten (one, one minus source
+	// colour) as premultiplied by its brightest channel, exact for grey; invisible as nothing over what's there
+	public float4 Composite( float4 shaded, SurfaceOutput o, SurfaceInput<Varyings> i )
+	{
+		if ( Blending == 4 ) return float4( shaded.rgb, 0 );
+		if ( Blending == 5 ) return float4( 1 - shaded.rgb, shaded.a );
+		if ( Blending == 6 ) return float4( shaded.rgb, saturate( max( shaded.r, max( shaded.g, shaded.b ) ) ) );
+		if ( Blending == 7 ) return 0;
+		return shaded;
+	}

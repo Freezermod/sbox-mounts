@@ -1,0 +1,290 @@
+// Methods of Ns2Emissive1 (emissive1.shader): one per ported surface_shader.
+//
+// Every one writes only Spark's emissive (and opacity) groups, so Spark draws it in its WriteEmissive technique alone:
+// no G-buffer, no depth write, added over the scene by its opacity (SrcAlpha/One). Opacity there is an unclamped
+// additive gain, not coverage. Ports whose blend was One/One fold their opacity into the colour and add at 1.
+// Textures are linear fields: Ns2SrgbToLinear stands in for each texture the old port read as sRGB.
+
+// A layer's uv perturbation in the 2em_*_scroll_refract_tint shaders: a scrolling normal map's xy times normIntensity.
+// "refract" is texture space only; nothing reads the scene behind.
+float2 Emissive1ScrollDistort( SurfaceInput<Varyings> i, float2 uv, float4 coord )
+{
+	float2 duv = uv * coord.rg + i.Time * coord.ba;
+	return Ns2DecodeNormal( Ns2SrgbToLinear( i.Sample( RefractMap, duv, Ns2Wrap ) ) ).xy * NormIntensity;
+}
+
+// The two scrolling, perturbed emissive layers of the 2em_*_scroll_refract_tint shaders: emiss1 is perturbed by
+// norm2Coord's normal layer, emiss2 by normCoord's
+void Emissive1RefractLayers( SurfaceInput<Varyings> i, out float3 emiss1, out float3 emiss2 )
+{
+	float2 uv = i.Uv;
+	emiss1 = Ns2SrgbToLinear( i.Sample( EmissiveMap1, uv * Em1Coord.rg + i.Time * Em1Coord.ba + Emissive1ScrollDistort( i, uv, Norm2Coord ), Ns2Wrap ).rgb );
+	emiss2 = Ns2SrgbToLinear( i.Sample( EmissiveMap2, uv * Em2Coord.rg + i.Time * Em2Coord.ba + Emissive1ScrollDistort( i, uv, NormCoord ), Ns2Wrap ).rgb );
+}
+
+// ns2/cinematics/vfx_materials/2em_1mask_1norm_scroll_refract_tint.surface_shader
+//   emissive = (addBlending == 1 ? emiss1 + emiss2 : emiss1 * emiss2) * mask1.rgb * tint * intensity * emissiveMod;
+//   opacity = mask1.rgb * emissiveMod;
+// 2em_1norm_scroll_refract_tint with a third scrolling layer as a mask. addBlending is compared to exactly 1 here (the
+// sibling lerps by it): anything else multiplies. The float3 opacity truncates to .r. Two-sided, One/One.
+void TwoEmOneMaskOneNormScrollRefractTint( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float3 emiss1, emiss2;
+	Emissive1RefractLayers( i, emiss1, emiss2 );
+	float3 mask1 = Ns2SrgbToLinear( i.Sample( MaskMap, i.Uv * MaskCoord.rg + i.Time * MaskCoord.ba, Ns2Wrap ).rgb );
+
+	float3 layers = lerp( emiss1 * emiss2, emiss1 + emiss2, step( 1.0, AddBlending ) );
+	float3 emissive = layers * mask1 * Tint.rgb * Intensity * EmissiveMod;
+	float opacity = mask1.r * EmissiveMod;
+
+	o.Emission = emissive * opacity;
+	o.Opacity = 1;
+	o.Additive = true;
+}
+
+// ns2/cinematics/vfx_materials/2em_1norm_scroll_refract_tint.surface_shader
+//   emissive = lerp( emiss1 * emiss2, emiss1 + emiss2, addBlending ) * tint * intensity * input.color.rgb;
+// Two emissive sheets whose uvs wobble against each other by their own scrolling normal layer. addBlending is a lerp
+// factor (multiply keeps the overlap, add lets either show; values in between are used). Two-sided, One/One.
+void TwoEmOneNormScrollRefractTint( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float3 emiss1, emiss2;
+	Emissive1RefractLayers( i, emiss1, emiss2 );
+
+	o.Emission = lerp( emiss1 * emiss2, emiss1 + emiss2, AddBlending ) * Tint.rgb * Intensity * i.Varyings.Color.rgb;
+	o.Opacity = 1;
+	o.Additive = true;
+}
+
+// ns2/cinematics/vfx_materials/2em_1norm_scroll_refract_tint_opaque.surface_shader
+// The same with material.albedo = 0, which writes nothing more: still emissive only, additive
+void TwoEmOneNormScrollRefractTintOpaque( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	TwoEmOneNormScrollRefractTint( i, o );
+}
+
+// ns2/cinematics/vfx_materials/2em_scroll_vtxcolor.surface_shader
+//   emissive = (emiss1.rgb * emiss2.rgb) * tint * input.color.rgb;  opacity = input.color.a;
+// Two emissive layers scrolling at their own rates and scales (emNCoord: uv scale xy, scroll zw). Both maps srgb="true":
+// decoded before the multiply; tint stays raw. Two-sided.
+void TwoEmScrollVtxcolor( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float2 uv1 = i.Uv * Em1Coord.xy + i.Time * Em1Coord.zw;
+	float2 uv2 = i.Uv * Em2Coord.xy + i.Time * Em2Coord.zw;
+	float3 emiss1 = Ns2SrgbToLinear( i.Sample( EmissiveMap1, uv1, Ns2Wrap ).rgb );
+	float3 emiss2 = Ns2SrgbToLinear( i.Sample( EmissiveMap2, uv2, Ns2Wrap ).rgb );
+
+	o.Emission = emiss1 * emiss2 * Tint.rgb * i.Varyings.Color.rgb;
+	o.Opacity = i.Varyings.Color.a;
+	o.Additive = true;
+}
+
+// ns2/cinematics/vfx_materials/ambusher.surface_shader
+// A rim glow (stronger at grazing view-space normals) of scrolling noise, faded in and out over the fade times, and
+// faded out within 5 m of the camera. The fade sharpens the noise through a gamma of 1 / fade.
+void Ambusher( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float3 tsNormal = Ns2DecodeNormal( i.Sample( NormalMap, i.Uv, Ns2Wrap ) );
+	float3 vsNormal = normalize( tsNormal.x * Ns2SparkViewVector( normalize( i.TangentU ) ) +
+								 tsNormal.y * Ns2SparkViewVector( normalize( i.TangentV ) ) +
+								 tsNormal.z * Ns2SparkViewVector( normalize( i.Normal ) ) );
+	float rimIntensity = ( 1.0 - saturate( dot( vsNormal, float3( 0, 0, -1 ) ) ) ) * 0.75 + 0.25;
+
+	float fadeInMult = ( 1.0 - saturate( FadeInTime - i.Time ) ) * FadeInInfluence + ( 1.0 - FadeInInfluence );
+	float fadeOutMult = saturate( FadeOutTime - i.Time ) * FadeOutInfluence + ( 1.0 - FadeOutInfluence );
+	float gammaCorrection = 1.0 / ( saturate( fadeInMult * fadeOutMult ) * 0.9999 + 0.0001 );
+
+	float2 offset = i.Time * float2( 1, 1 ) * Speed;
+	float noise = Ns2SrgbToLinear( i.Sample( NoiseMap, i.Uv * NoiseScale + offset, Ns2Wrap ).rgb ).r;
+	float texIntensity = pow( saturate( noise ), gammaCorrection );
+
+	// Spark: length of the view-space position in metres
+	float distance = length( Ns2SparkViewVector( i.Position - i.Camera ) / NS2_METRE );
+	float distIntensity = saturate( ( distance - 3.0 ) / 2.0 );
+	distIntensity = distIntensity * distIntensity;
+
+	o.Emission = Color.rgb * ( texIntensity * rimIntensity * distIntensity );
+	o.Opacity = 1;
+	o.Additive = true;
+}
+
+// ns2/cinematics/vfx_materials/animated_model.surface_shader
+// A flipbook stacked vertically in albedoMap (numFrames rows) at framesPerSecond; emissive is the texel un-premultiplied
+// (rgb / a), added by its alpha. Read raw. Two-sided.
+void AnimatedModel( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float frame = floor( FramesPerSecond * i.Time );
+	float vOffset = ( 1.0 / NumFrames ) * frame;
+	float2 uv = float2( i.Uv.x, i.Uv.y / NumFrames + vOffset );
+	float4 tex = i.Sample( AlbedoMap, uv, Ns2Wrap );
+
+	o.Emission = tex.rgb / tex.a;
+	o.Opacity = tex.a;
+	o.Additive = true;
+}
+
+// ns2/cinematics/vfx_materials/babblers.surface_shader
+//   dots  = tex2D(emissiveMap, uv*5*scaleFactor + time*(-.25, .3));
+//   dots2 = tex2D(emissiveMap, uv*scaleFactor*(6, 9) + time*(.15, .2) + DecodeNormal(refractMap at uv*12 + time*(-.5, 1)).xy * .1);
+//   mask1 = tex2D(maskMap, uv*2*scaleFactor);
+//   emissive = ((dots.rgb + mask1.rgb) * dots2.rgb) * float3(40, 30, 2);  opacity = mask1.a + 0.2;
+// Crawling glow specks: one texture at two scales beating against each other (a speck lights only where both agree),
+// the second jittered. The huge tint lifts a product of 0..1 textures; opacity's +0.2 floor keeps a faint glow.
+void Babblers( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float3 tint = float3( 40.0, 30.0, 2.0 );
+	float2 uv = i.Uv;
+	float t = i.Time;
+	float s = ScaleFactor;
+
+	float2 jitter = Ns2DecodeNormal( Ns2SrgbToLinear( i.Sample( RefractMap, uv * 12.0 + float2( t * -0.5, t * 1.0 ), Ns2Wrap ) ) ).xy * 0.1;
+	float3 dots = Ns2SrgbToLinear( i.Sample( EmissiveMap, uv * 5.0 * s + float2( t * -0.25, t * 0.3 ), Ns2Wrap ).rgb );
+	float3 dots2 = Ns2SrgbToLinear( i.Sample( EmissiveMap, uv * s * float2( 6.0, 9.0 ) + float2( t * 0.15, t * 0.2 ) + jitter, Ns2Wrap ).rgb );
+	float4 mask1 = Ns2SrgbToLinear( i.Sample( MaskMap, uv * 2.0 * s, Ns2Wrap ) );
+
+	o.Emission = ( ( dots + mask1.rgb ) * dots2 ) * tint;
+	o.Opacity = mask1.a + 0.2;
+	o.Additive = true;
+}
+
+// ns2/cinematics/vfx_materials/boneshield.surface_shader
+// Two samples of emissiveMap1 (em1Coord, em2Coord scales) added, under a scrolling mask (uv scaled by maskOpacity and
+// maskCoord), lit only on the shield's front (osPosition.z > 0, ramping in as z^2 * 4). The vertices sit 0.05 m out along
+// the normal (Vertex). Spark's pow( z - 0.001, 2 ) as a square: a negative base would make pow NaN, which the front
+// mask's zero can't cancel.
+void Boneshield( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float3 em = Ns2SrgbToLinear( i.Sample( EmissiveMap1, i.Uv * Em1Coord.rg, Ns2Wrap ).rgb );
+	float3 em2 = Ns2SrgbToLinear( i.Sample( EmissiveMap1, i.Uv * Em2Coord.rg, Ns2Wrap ).rgb );
+	float3 mask = Ns2SrgbToLinear( i.Sample( MaskMap, i.Uv * MaskOpacity * MaskCoord.rg + float2( i.Time * -0.2, i.Time * 0.2 ), Ns2Wrap ).rgb );
+
+	float z = i.Varyings.Emissive1SparkPosition.z - 0.001;
+	float front = saturate( ceil( z ) );
+	float gradient = saturate( z * z * 4 );
+
+	o.Emission = ( ( em + em2 ) * ( front * gradient ) ) * mask * Tint.rgb * EmissiveMod;
+	o.Opacity = mask.r;
+	o.Additive = true;
+}
+
+// ns2/cinematics/vfx_materials/build.surface_shader
+// A scan line scrolling over world height (wsPosition.z in metres) through circuit patterns, tint (2, 5, 5), plus a
+// glowing circuit layer at the silhouette (view-space fresnel ^4) under scrolling noise.
+void Build( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float3 tint = float3( 2, 5, 5 );
+	float height = ( i.Position.yzx / NS2_METRE ).y;
+	float3 scan = Ns2SrgbToLinear( i.Sample( ScanMap, height * float2( 2, 0.25 ) + float2( i.Time * 0.5, i.Time * -0.5 ), Ns2Wrap ).rgb );
+	float3 circuit1 = Ns2SrgbToLinear( i.Sample( GlowcircuitMap, i.Uv * 12, Ns2Wrap ).rgb );
+	float3 circuit2 = Ns2SrgbToLinear( i.Sample( CircuitMap, i.Uv * float2( 5, 4 ), Ns2Wrap ).rgb );
+	float3 noise = Ns2SrgbToLinear( i.Sample( NoiseMap, i.Uv * 0.4 + float2( 0, i.Time * 0.2 ), Ns2Wrap ).rgb );
+	float fresnel = pow( 1 - max( -Ns2SparkViewVector( normalize( i.Normal ) ).z, 0 ), 4 );
+
+	o.Emission = ( circuit2 * scan + scan * 0.05 ) * tint + ( circuit1 * fresnel * noise ) * 2;
+	o.Opacity = 1;
+	o.Additive = true;
+}
+
+// ns2/cinematics/vfx_materials/burning.surface_shader
+// Two scrolling noise layers multiplied, tint (100, 16, 2), added by a third noise plus glow points, strongest facing the
+// camera (view-space fresnel ^13). The vertices sit 0.03 m out along the normal (Vertex).
+void Burning( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float3 tint = float3( 100, 16, 2 );
+	float t = i.Time;
+	float3 ash = Ns2SrgbToLinear( i.Sample( Glowpoints, i.Uv * 9, Ns2Wrap ).rgb );
+	float3 noise = Ns2SrgbToLinear( i.Sample( NoiseMap, i.Uv * 2 + float2( t * 0.35, t * 0.61 ), Ns2Wrap ).rgb );
+	float3 noise2 = Ns2SrgbToLinear( i.Sample( NoiseMap, i.Uv * float2( 3.2, 2.7 ) + float2( t * -0.41, t * 0.73 ), Ns2Wrap ).rgb );
+	float3 noise3 = Ns2SrgbToLinear( i.Sample( NoiseMap, i.Uv * float2( 1.8, 2.1 ) + float2( t * -0.1, t * 0.3 ), Ns2Wrap ).rgb );
+	float fresnel = pow( saturate( -Ns2SparkViewVector( normalize( i.Normal ) ).z ), 13 );
+
+	o.Emission = ( noise * noise2 ) * tint;
+	o.Opacity = ( ( ( noise + noise2 ) * noise3 + ash ) * 2 * fresnel ).r;
+	o.Additive = true;
+}
+
+// ns2/cinematics/vfx_materials/burning_view.surface_shader
+// burning for the view model: finer tiling, and the fresnel only boosts (1 + fresnel * .5). The vertices sit 0.001 m out
+// along the normal (Vertex).
+void BurningView( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float3 tint = float3( 100, 16, 2 );
+	float t = i.Time;
+	float3 ash = Ns2SrgbToLinear( i.Sample( Glowpoints, i.Uv * 12, Ns2Wrap ).rgb );
+	float3 noise = Ns2SrgbToLinear( i.Sample( NoiseMap, i.Uv * 12 + float2( t * 0.35, t * 0.61 ), Ns2Wrap ).rgb );
+	float3 noise2 = Ns2SrgbToLinear( i.Sample( NoiseMap, i.Uv * float2( 8.2, 9.7 ) + float2( t * -0.41, t * 0.73 ), Ns2Wrap ).rgb );
+	float3 noise3 = Ns2SrgbToLinear( i.Sample( NoiseMap, i.Uv * float2( 5.8, 6.1 ) + float2( t * -0.1, t * 0.3 ), Ns2Wrap ).rgb );
+	float fresnel = pow( max( -Ns2SparkViewVector( normalize( i.Normal ) ).z, 0 ), 13 );
+
+	o.Emission = ( noise * noise2 ) * tint;
+	o.Opacity = ( ( ( noise + noise2 ) * noise3 + ash ) * ( 1 + fresnel * 0.5 ) ).r;
+	o.Additive = true;
+}
+
+// ns2/cinematics/vfx_materials/cloaked.surface_shader
+// Two slow noise layers, the first blue-white on up/down-facing normals (wsNormal.z squared), the second a faint blue
+// everywhere, scaled by cloakAmount. Noise read raw.
+void Cloaked( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float3 tint = float3( 0.4, 0.7, 1.0 ) * 0.8;
+	const float3 tint2 = float3( 0.4, 0.4, 1.0 ) * 0.1;
+	float t = i.Time;
+	float normal = pow( abs( normalize( i.Normal.yzx ).y ), 2 );
+	float3 noise = i.Sample( NoiseMap, i.Uv * 2 + float2( t * 0.25, t * 0.41 ) * 0.2, Ns2Wrap ).rgb;
+	float3 noise2 = i.Sample( NoiseMap, i.Uv * 1.5 + float2( t * 0.41, t * 0.25 ) * 0.3, Ns2Wrap ).rgb;
+
+	o.Emission = ( normal * noise * tint + noise2 * tint2 ) * CloakAmount;
+	o.Opacity = 1;
+	o.Additive = true;
+}
+
+// ns2/cinematics/vfx_materials/descent_gravity.surface_shader
+//   emissive = tex.rgb + tex2.rgb * 80 * emissiveMod;
+//   opacity  = tex.rgb * tex3.a * tex3.rgb * mask.rgb * 6 * emissiveMod;
+// ns2_descent's gravity shaft: a fast streaked layer (tex, jittered by a scrolling normal map) over a slow one. Only tex2
+// takes the x80 and the modifier (not a typo). The five-way opacity product is a gain confined to the mask, truncated to
+// .x as Spark does. Two-sided.
+void DescentGravity( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float2 uv = i.Uv;
+	float t = i.Time;
+	float2 jitter = Ns2DecodeNormal( i.Sample( NormalMap, uv * 0.5 + float2( t * -0.1, t * 0.1 ), Ns2Wrap ) ).xy * 0.05;
+	float4 mask = Ns2SrgbToLinear( i.Sample( MaskMap, uv, Ns2Wrap ) );
+	float4 tex3 = Ns2SrgbToLinear( i.Sample( CloudMap, uv * 2.0 + float2( t * -0.1, t * 0.5 ), Ns2Wrap ) );
+	float4 tex2 = Ns2SrgbToLinear( i.Sample( EmissiveMap, uv + float2( t * -0.02, t * -0.24 ), Ns2Wrap ) );
+	float4 tex = Ns2SrgbToLinear( i.Sample( EmissiveMap, uv * 1.5 + float2( t * 0.05, t * -1.0 ) + jitter, Ns2Wrap ) );
+
+	o.Emission = tex.rgb + tex2.rgb * 80.0 * EmissiveMod;
+	o.Opacity = ( tex.rgb * tex3.a * tex3.rgb * mask.rgb * 6.0 * EmissiveMod ).x;
+	o.Additive = true;
+}
+
+// ns2/cinematics/vfx_materials/detected.surface_shader
+// A scan line rushing over world height (wsPosition.z in metres) for 2 s after timeDetected, fading out as it goes, x12.
+void Detected( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float animationDuration = 2;
+	float animationTime = i.Time - TimeDetected;
+	float alpha = 1 - clamp( animationTime / animationDuration, 0, 1 );
+	float height = ( i.Position.yzx / NS2_METRE ).y;
+	float3 scan = Ns2SrgbToLinear( i.Sample( ScanMap, height * float2( 8, 8 ) + float2( animationTime * 1, animationTime * -1 ), Ns2Wrap ).rgb );
+
+	o.Emission = scan * alpha * 12;
+	o.Opacity = 1;
+	o.Additive = true;
+}
+
+// ns2/cinematics/vfx_materials/drips.surface_shader
+//   uvCoord = 1.0 - input.texCoord * 0.5;
+//   dripmask = tex2D( MaskMap, uvCoord + float2( 0, time * 1.125 ) );  emissive = dripmask.rgb * (dripmask.a * 0.1);
+// Water running down a surface. 1 - uv * 0.5 halves the tiling and mirrors it, which puts the drips' wide end at the
+// top. Two-sided, One/One.
+void Drips( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float2 uv = 1.0 - i.Uv * 0.5;
+	float4 dripmask = Ns2SrgbToLinear( i.Sample( MaskMap, uv + float2( 0.0, i.Time * 1.125 ), Ns2Wrap ) );
+
+	o.Emission = dripmask.rgb * ( dripmask.a * 0.1 );
+	o.Opacity = 1;
+	o.Additive = true;
+}

@@ -65,7 +65,7 @@ internal sealed class SourceTexture : IDisposable
 		lock ( frameLock )
 		{
 			ObjectDisposedException.ThrowIf( disposed, this );
-			return linearSprite ??= TextureLoader.CreateTexture( ReadTexture( 0 ), texturePath + ".linear", 0, Sheet, linear: true );
+			return linearSprite ??= CreateTexture( texturePath + ".linear", 0, linear: true );
 		}
 	}
 
@@ -87,12 +87,20 @@ internal sealed class SourceTexture : IDisposable
 			if ( frameTextures.TryGetValue( key, out var texture ) && texture.IsValid )
 				return texture;
 			var name = frame is null ? $"{texturePath[..^5]}.animation.vtex" : $"{texturePath[..^5]}.frame_{frame}.vtex";
-			texture = TextureLoader.CreateTexture( ReadTexture( frame ), name, frame, Sheet );
+			texture = CreateTexture( name, frame );
 			if ( texture is null || !texture.IsValid || texture.IsError )
 				throw new InvalidDataException( $"Texture '{name}' could not be loaded." );
 			frameTextures[key] = texture;
 			return texture;
 		}
+	}
+
+	internal Texture CreateTexture( string name, int? frame, bool linear = false )
+	{
+		if ( frame.HasValue && FaceCount == 1 && Depth == 1 && Sheet is not { Sequences.Length: > 0 } )
+			return metadata.CreateTexture( file, name, frame.Value, linear );
+
+		return TextureLoader.CreateTexture( ReadTexture( frame ), name, frame, Sheet, linear );
 	}
 
 	public VtfFile ReadFrame( int? frame = null )

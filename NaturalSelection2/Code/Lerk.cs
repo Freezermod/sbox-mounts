@@ -166,6 +166,7 @@ public sealed partial class Lerk : AlienLifeform
 	{
 		if ( GameObject.IsDestroyed ) return;
 		base.OnUpdate();
+		if ( !IsValid ) return;
 		UpdateFlightSound();
 		var output = Renderer.Animation.IsValid ? Renderer.Animation.Parameters : null;
 		var aim = flying ? flightDirection : WorldRotation.Forward;

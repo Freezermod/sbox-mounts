@@ -479,32 +479,8 @@ class File
 			var palette = br.ReadBytes( 256 * 3 );
 
 			var masked = (textureData.Flags & LightingFlags.Masked) != 0;
-			if ( masked )
-			{
-				palette[(255 * 3) + 0] = 0;
-				palette[(255 * 3) + 1] = 0;
-				palette[(255 * 3) + 2] = 0;
-			}
-
-			var imageData = new byte[pixelCount * 4];
-			var imageDataSpan = imageData.AsSpan();
-			var paletteSpan = palette.AsSpan();
-
-			for ( var j = 0; j < pixelCount; ++j )
-			{
-				var palIndex = pixelData[j] * 3;
-				var destIndex = j * 4;
-
-				imageDataSpan[destIndex] = paletteSpan[palIndex];
-				imageDataSpan[destIndex + 1] = paletteSpan[palIndex + 1];
-				imageDataSpan[destIndex + 2] = paletteSpan[palIndex + 2];
-				imageDataSpan[destIndex + 3] = (masked && pixelData[j] == 255) ? (byte)0 : (byte)255;
-			}
-
-			var width = textureData.Width;
-			var height = textureData.Height;
-
-			var texture = Texture.Create( width, height ).WithData( imageData );
+			var texture = Texture.Create( textureData.Width, textureData.Height )
+				.WithPixelSource( pixels => Bsp.MipTex.WriteRgba( pixelData, palette, masked, pixels ) );
 			if ( (textureData.Flags & LightingFlags.NoMips) == 0 )
 				texture = texture.WithMips();
 			_textures[i] = texture.Finish();

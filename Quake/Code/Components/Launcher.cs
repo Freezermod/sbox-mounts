@@ -141,7 +141,7 @@ public class LauncherProjectile : Component, Component.ICollisionListener
 
 	protected virtual void ShowExplosion( Vector3 position )
 	{
-		if ( ExplosionSprite is not null ) Blast.Show( ExplosionSprite, position );
+		Blast.Show( ExplosionSprite, position, flash: true );
 	}
 
 	protected void Explode( Vector3 position, IDamageable ignore = null )

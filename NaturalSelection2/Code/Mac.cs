@@ -204,6 +204,7 @@ public sealed class Mac : Ns2Npc, Component.IDamageable
 	{
 		if ( GameObject.IsDestroyed ) return;
 		base.OnUpdate();
+		if ( !IsValid ) return;
 		if ( Health > 0 ) pain?.UpdateSound( flinchEnd );
 		if ( Networking.IsHost )
 		{

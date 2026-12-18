@@ -1,0 +1,356 @@
+// Methods of Ns2Lit5 (lit5.shader): one per ported Spark surface shader, as the old per-shader ports drew them.
+
+// Spark Model: albedo (times albedoScale), normal and specular/gloss maps at uv
+void Lit5Model( SurfaceInput<Varyings> i, inout SurfaceOutput o, float2 uv, float3 albedoScale )
+{
+	float3 albedo = i.Sample( AlbedoMap, uv, Ns2Wrap ).rgb;
+	float4 normal = i.Sample( NormalMap, uv, Ns2Wrap );
+	float4 specularGloss = i.Sample( SpecularMap, uv, Ns2Wrap );
+
+	Ns2SpecularGloss( o, albedo * albedoScale, specularGloss.rgb, specularGloss.a );
+	o.Normal = Ns2NormalToWorld( Ns2DecodeNormal( normal ), i.Normal, i.TangentU, i.TangentV );
+}
+
+// Spark Level: specular = albedo.rgb * (albedo.a * 20), gloss = 20 / 255. Spark's specular G-buffer is R8G8B8A8, so the
+// specular saturates. lit 0 turns albedo and specular black (Level_emissive's switched-off light)
+void Lit5Level( SurfaceInput<Varyings> i, inout SurfaceOutput o, float lit )
+{
+	float4 albedo = i.Sample( AlbedoMap, i.Uv, Ns2Wrap );
+	float4 normal = i.Sample( NormalMap, i.Uv, Ns2Wrap );
+
+	float3 baseColor = albedo.rgb * lit;
+	Ns2SpecularGloss( o, baseColor, saturate( baseColor * ( albedo.a * 20.0 ) ), 20.0 / 255.0 );
+	o.Normal = Ns2NormalToWorld( Ns2DecodeNormal( normal ), i.Normal, i.TangentU, i.TangentV );
+}
+
+// ns2/models/props/unearthed/unearthed_tree_vines.surface_shader
+// Alpha-tested, two-sided foliage with a wind sway in a horizontal circle (a lazy drift, not a flap):
+//     theta = time * swayFrequency * 2 * pi + wsPosition.y * 30;   // height decorrelates each vine's phase
+//     swayIntensity = saturate( (texCoord.y - 0.1) / (0.9 - 0.1) ) * swayAmp;   // pinned at V 0.1, free at 0.9
+//     wsOffset = float3( sin(theta), 0, cos(theta) ) * swayIntensity;
+// Spark is Y-up: in s&box height is z and the offset is (x, y). swayAmp is 0.25 m, in inches. prevWsOffset (Spark's
+// velocity buffer) is dropped. The port reads albedo and emissive as sRGB.
+void UnearthedTreeVinesVertex( inout WorldVertexInput v )
+{
+	float theta = v.Time * SwayFrequency * 2.0 * 3.14159265359 + v.Position.z * 30.0;
+	float swayIntensity = saturate( ( v.Uv.y - 0.1 ) / ( 0.9 - 0.1 ) ) * SwayAmp;
+	v.Position += float3( sin( theta ), cos( theta ), 0.0 ) * swayIntensity;
+}
+
+void UnearthedTreeVines( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float3 albedo = Ns2SrgbToLinear( i.Sample( AlbedoMap, i.Uv, Ns2Wrap ).rgb );
+	float4 specularGloss = i.Sample( SpecularMap, i.Uv, Ns2Wrap );
+
+	Ns2SpecularGloss( o, albedo, specularGloss.rgb, specularGloss.a );
+	o.Normal = Ns2NormalToWorld( Ns2DecodeNormal( i.Sample( NormalMap, i.Uv, Ns2Wrap ) ), i.Normal, i.TangentU, i.TangentV );
+	o.Emission = Ns2SrgbToLinear( i.Sample( EmissiveMap, i.Uv, Ns2Wrap ).rgb ) * EmissiveMod;
+	o.Opacity = i.Sample( OpacityMap, i.Uv, Ns2Wrap ).r;
+}
+
+// ns2/seasonal/halloween2014/models/pumpkin/evilpumpkin.surface_shader
+//     float3 glowmask = tex2D(emissiveMap, texCoord).rgb;
+//     float3 lightng  = tex2D(elecMap, texCoord * 3.67 + float2( time * 2, time * -.05) ).rgb;
+//     float3 lightng2 = tex2D(elecMap, texCoord * 5    + float2( time * 1.37, time * .07) ).rgb;
+//     float flicker   = tex2D(flickerMap, float2(time * cos(flickerSpeed), 0)).r;
+//     material.emissive = ((lightng + lightng2) * 6) * glowmask * input.color.a * flicker;
+// One elecMap at two scales and speeds beats against itself; flickerMap is a 1D candle curve painted into a strip
+// (cos() of the speed makes it a phase: 0 is full speed). emissiveMap and elecMap are sRGB.
+void Evilpumpkin( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float t = i.Time;
+	Lit5Model( i, o, i.Uv, i.VertexTint.rgb );
+
+	float3 glowmask = Ns2SrgbToLinear( i.Sample( EmissiveMap, i.Uv, Ns2Wrap ).rgb );
+	float3 lightng = Ns2SrgbToLinear( i.Sample( ElecMap, i.Uv * 3.67 + float2( t * 2.0, t * -0.05 ), Ns2Wrap ).rgb );
+	float3 lightng2 = Ns2SrgbToLinear( i.Sample( ElecMap, i.Uv * 5.0 + float2( t * 1.37, t * 0.07 ), Ns2Wrap ).rgb );
+	// A coordinate uniform over the draw: its derivatives are zero, so the top mip
+	float flicker = i.SampleLevel( FlickerMap, float2( t * cos( FlickerSpeed ), 0.0 ), 0, Ns2Wrap ).r;
+
+	o.Emission = ( ( lightng + lightng2 ) * 6.0 ) * glowmask * i.Varyings.Color.a * flicker;
+}
+
+// ns2/seasonal/holiday2012/materials/effects/snow_splat.surface_shader
+// Albedo from albedoMap at the Spark object position's xz (planar), metres. The port is opaque: its opacity
+// (saturate( albedoMap.a * 0.4 ) * intensity) only scales an emission of zero, so it's left out.
+void SnowSplat( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	// Spark position = s&box object position.yzx / NS2_METRE, so its xz is .yx
+	float2 texCoord = i.Varyings.ObjectPosition.yx / NS2_METRE;
+	float3 map = i.SampleGrad( AlbedoMap, texCoord, i.VaryingsDdx.ObjectPosition.yx / NS2_METRE, i.VaryingsDdy.ObjectPosition.yx / NS2_METRE, Ns2Wrap ).rgb;
+
+	Ns2SpecularGloss( o, map, 0.0, 0.0 );
+}
+
+// ns2/seasonal/holiday2012/models/lights_xmas.surface_shader
+//     material.emissive = emissive * (floor(sin(time*5))*6 + 7) * emissiveMod;
+// floor(sin) is -1 over the negative half and 0 over the positive: a square wave between 1 and 7, a hard blink every
+// 2*pi/5 s (about 1.26 s) that never turns fully off. emissiveMap is sRGB.
+void LightsXmas( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	Lit5Model( i, o, i.Uv, i.VertexTint.rgb );
+
+	float blink = floor( sin( i.Time * 5.0 ) ) * 6.0 + 7.0;
+	o.Emission = Ns2SrgbToLinear( i.Sample( EmissiveMap, i.Uv, Ns2Wrap ).rgb ) * blink * EmissiveMod;
+}
+
+// ns2/shaders/decal.surface_shader (core/shaders/Decal)
+//     intensity = endTime != 0 ? clamp((endTime - time)/1, 0, 1) : 1;
+//     if (scale != 0) {
+//         smoothEdge = abs(osPosition.y / scale) * 0.5;
+//         texCoord.x = clamp(texCoord.x + smoothEdge, -1, 1);
+//         texCoord.y = clamp(texCoord.y - smoothEdge, -1, 1);
+//         intensity *= clamp(1 - (length(osPosition) / (scale*0.5)) * (abs(osPosition.y) / (scale*0.5)), 0, 1);
+//     }
+//     material.specular = specularGloss.rgb * intensity;  material.gloss = specularGloss.a * intensity;
+//     material.opacity  = tex2D(opacityMap, texCoord).r * intensity;
+// Alpha-tested. The port reads osPosition in s&box units and axes, as here.
+void Ns2Decal( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float3 osPosition = i.Varyings.ObjectPosition;
+	float intensity = 1.0;
+
+	if ( EndTime != 0.0 )
+		intensity = clamp( EndTime - i.Time, 0.0, 1.0 );
+
+	float2 texCoord = i.Uv;
+
+	if ( Scale != 0.0 )
+	{
+		float smoothEdge = abs( osPosition.y / Scale ) * 0.5;
+		texCoord.x = clamp( texCoord.x + smoothEdge, -1.0, 1.0 );
+		texCoord.y = clamp( texCoord.y - smoothEdge, -1.0, 1.0 );
+		intensity *= clamp( 1.0 - ( length( osPosition ) / ( Scale * 0.5 ) ) * ( abs( osPosition.y ) / ( Scale * 0.5 ) ), 0.0, 1.0 );
+	}
+
+	float3 albedo = i.Sample( AlbedoMap, texCoord, Ns2Wrap ).rgb;
+	float4 normal = i.Sample( NormalMap, texCoord, Ns2Wrap );
+	float4 specularGloss = i.Sample( SpecularMap, texCoord, Ns2Wrap );
+
+	Ns2SpecularGloss( o, albedo, specularGloss.rgb * intensity, specularGloss.a * intensity );
+	o.Normal = Ns2NormalToWorld( Ns2DecodeNormal( normal ), i.Normal, i.TangentU, i.TangentV );
+	o.Opacity = i.Sample( OpacityMap, texCoord, Ns2Wrap ).r * intensity;
+}
+
+// ns2/shaders/exominigunview.surface_shader (ExoMinigunView)
+//     float depth      = (osPosition.zzz * 2 - 2.5) * 0.5 - 0.5;
+//     float heatAmount = osPosition.x < 0 ? heatAmountright : heatAmountleft;
+//     float detailNoise = tex2D(noiseMap, texCoord * 10).r * 0.5 + 0.5;
+//     float3 tint = tex2D(heatMap, float2(heatAmount + depth, 0)).rgb * heatAmount * detailNoise;
+//     float3 mask   = tex2D(maskMap, texCoord).rgb;
+//     float3 noise  = tex2D(noiseMap, texCoord * 7 + float2(time * .03, time * -.01)).rgb;
+//     float3 noise2 = tex2D(noiseMap, texCoord * 5 + float2(0, time * .034)).rgb;
+//     float fresnel = pow(1 - max(-vsNormal.z, 0.1), 3);
+//     material.emissive = tex2D(emissiveMap, texCoord).rgb + (fresnel*5 + (noise * noise2 * .2) + .1) * tint * mask;
+// The minigun barrels glowing as they overheat: osPosition.x picks the left or right gun's heat, depth ramps the
+// clamp-addressed heatMap gradient along the barrel, two scrolling noises flicker and a fresnel rim lights them.
+// -vsNormal.z is N.V. osPosition is in metres. noiseMap, maskMap and heatMap are sRGB (the detail noise's .r is read
+// raw), and the port decodes emissiveMap too.
+void Exominigunview( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float detailNoiseAmount = 0.5;
+	float2 uv = i.Uv;
+	float t = i.Time;
+	float3 osPosition = i.Varyings.ObjectPosition / NS2_METRE;
+
+	Lit5Model( i, o, uv, i.VertexTint.rgb );
+
+	float depth = ( osPosition.z * 2.0 - 2.5 ) * 0.5 - 0.5;
+	float heatAmount = osPosition.x < 0.0 ? HeatAmountright : HeatAmountleft;
+
+	float detailNoise = i.Sample( NoiseMap, uv * 10.0, Ns2Wrap ).r * detailNoiseAmount + ( 1.0 - detailNoiseAmount );
+	float3 tint = Ns2SrgbToLinear( i.Sample( HeatMap, float2( heatAmount + depth, 0.0 ), Ns2Clamp ).rgb ) * heatAmount * detailNoise;
+
+	float3 mask = Ns2SrgbToLinear( i.Sample( MaskMap, uv, Ns2Wrap ).rgb );
+	float3 noise = Ns2SrgbToLinear( i.Sample( NoiseMap, uv * 7.0 + float2( t * 0.03, t * -0.01 ), Ns2Wrap ).rgb );
+	float3 noise2 = Ns2SrgbToLinear( i.Sample( NoiseMap, uv * 5.0 + float2( 0.0, t * 0.034 ), Ns2Wrap ).rgb );
+
+	float nDotV = max( dot( normalize( i.Normal ), i.View ), 0.1 );
+	float fresnel = pow( 1.0 - nDotV, 3.0 );
+
+	o.Emission = Ns2SrgbToLinear( i.Sample( EmissiveMap, uv, Ns2Wrap ).rgb )
+		+ ( fresnel * 5.0 + ( noise * noise2 * 0.2 ) + 0.1 ) * tint * mask;
+}
+
+// ns2/shaders/exoscreen.surface_shader
+// The exo's cockpit screen dissolving in and out: param mixes exoMap with two scrolling blendMap layers; where
+// pow( param, 2 ) + (1 - dissolveAmount) <= 1 scanlines glow; closeAmount^4 fades lit albedo/specular into a fake
+// emissive light (N.V and a fixed Blinn highlight in Spark's view space). clip( opacity - 0.5 ), as the port's, is the
+// alpha test here; the opacity < 0.5 branch (0.2, scanline emission) is always cut but shows at A2C edges. Emission is
+// scaled by opacity (ShadeSparkSurface's emission * opacity). emissiveMap is sRGB.
+void Exoscreen( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float2 uv = i.Uv;
+	float t = i.Time;
+	float f = 1.0 - DissolveAmount;
+
+	float blendcir3 = i.Sample( ExoMap, uv, Ns2Wrap ).r;
+	float blendcir = i.Sample( BlendMap, uv * float2( 8.0, 8.0 ) + float2( t * 0.1, t * 0.25 ), Ns2Wrap ).r;
+	float blendcir2 = i.Sample( BlendMap, uv * float2( 0.05, 4.0 ) + float2( t * -0.1, t * 0.15 ), Ns2Wrap ).r;
+	float param = blendcir3 + ( blendcir * blendcir2 ) + 0.1;
+	const float textureSpeed = 2.0;
+	const float destroySpeed = 1.0;
+
+	float4 specularGloss = i.Sample( SpecularMap, uv, Ns2Wrap );
+	float3 albedo = i.Sample( AlbedoMap, uv, Ns2Wrap ).rgb;
+	float3 emissive = Ns2SrgbToLinear( i.Sample( EmissiveMap, uv, Ns2Wrap ).rgb );
+
+	float3 viewNormal = Ns2SparkViewVector( normalize( i.Normal ) );
+	float3 light = max( -viewNormal.z, 0.0 ) * 0.5;
+	float3 specular = pow( saturate( dot( viewNormal, normalize( float3( 0.0, 1.0, -1.0 ) ) ) ), 100.0 ) * specularGloss.rgb;
+	float closeFraction = pow( CloseAmount, 4.0 );
+
+	float3 sparkAlbedo = albedo * ( 1.0 - closeFraction );
+	float3 sparkSpecular = specularGloss.rgb * ( 1.0 - closeFraction );
+	float opacity = 1.0 - pow( abs( param - 1.0 ), destroySpeed );
+	float blend = pow( param, textureSpeed );
+	float3 emission = emissive + ( light * albedo + specular ) * closeFraction;
+
+	if ( blend + f <= 1.0 )
+	{
+		emission += 3.0 * ( ( 1.0 - ( blend + f ) )
+			* i.Sample( ScanlinesMap, uv * float2( 1.0, 70.0 ) + float2( 0.0, t * -0.75 ), Ns2Wrap ).rgb
+			* float3( 2.2, 4.2, 6.0 ) );
+	}
+
+	opacity = opacity + f - 0.5;
+
+	if ( opacity < 0.5 )
+	{
+		opacity = 0.2;
+		sparkAlbedo = 0.0;
+		// Spark position (object position.yzx / NS2_METRE).xy
+		float2 position = i.Varyings.ObjectPosition.yz / NS2_METRE;
+		float2 positionDdx = i.VaryingsDdx.ObjectPosition.yz / NS2_METRE * 50.0;
+		float2 positionDdy = i.VaryingsDdy.ObjectPosition.yz / NS2_METRE * 50.0;
+		float4 scanlines = i.SampleGrad( ScanlinesMap, position * 50.0 + float2( t * 0.02, t * -0.25 ), positionDdx, positionDdy, Ns2Wrap );
+		emission = scanlines.rgb * scanlines.a * 0.1;
+	}
+
+	Ns2SpecularGloss( o, sparkAlbedo, sparkSpecular, specularGloss.a );
+	o.Normal = Ns2NormalToWorld( Ns2DecodeNormal( i.Sample( NormalMap, uv, Ns2Wrap ) ), i.Normal, i.TangentU, i.TangentV );
+	o.Emission = emission * opacity;
+	o.Opacity = opacity;
+}
+
+// ns2/shaders/exoview.surface_shader
+// The exo's view model: closeAmount^4 fades lit albedo/specular into a fake emissive light (lightMap times albedo, plus
+// a fixed Blinn highlight in Spark's view space), and emissiveMap glows by closeAmount * 2. emissiveMap and lightMap are
+// sRGB.
+void Exoview( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float2 uv = i.Uv;
+	float4 specularGloss = i.Sample( SpecularMap, uv, Ns2Wrap );
+	float3 albedo = i.Sample( AlbedoMap, uv, Ns2Wrap ).rgb;
+	float3 emissive = Ns2SrgbToLinear( i.Sample( EmissiveMap, uv, Ns2Wrap ).rgb );
+	float3 light = Ns2SrgbToLinear( i.Sample( LightMap, uv, Ns2Wrap ).rgb );
+
+	float3 specular = pow( saturate( dot( Ns2SparkViewVector( normalize( i.Normal ) ), normalize( float3( 0.0, 1.0, -1.0 ) ) ) ), 100.0 ) * specularGloss.rgb;
+	float closeFraction = pow( CloseAmount, 4.0 );
+
+	Ns2SpecularGloss( o, albedo * ( 1.0 - closeFraction ), specularGloss.rgb * ( 1.0 - closeFraction ), specularGloss.a );
+	o.Normal = Ns2NormalToWorld( Ns2DecodeNormal( i.Sample( NormalMap, uv, Ns2Wrap ) ), i.Normal, i.TangentU, i.TangentV );
+	o.Emission = emissive * CloseAmount * 2.0 + ( light * albedo + specular ) * closeFraction;
+}
+
+// ns2/shaders/exoweapon.surface_shader (ExoWeapon; marine.surface_shader with albedo set once before the branch)
+//     float f = 1 - hiddenAmount;  float param = tex2D(blendMap, texCoord * 2.5).a;
+//     opacity = 1 - abs(param);  blend = param * param;  clip( opacity + f - 1 );
+//     emissive = blend + f > 1 ? emissiveMap : (1 - (blend + f)) * tex2D(overlayMap, texCoord * float2(10, 9)).rgb * float3(2, 3, 6) * 50;
+// The hide dissolve: the clip is the alpha test here (opacity + f - 0.5 against 0.5), and the overlay glows at the
+// dissolving edge. emissiveMap is sRGB, overlayMap raw.
+void Exoweapon( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float2 uv = i.Uv;
+	float f = 1.0 - HiddenAmount;
+	float param = i.Sample( BlendMap, uv * 2.5, Ns2Wrap ).a;
+	float opacity = 1.0 - abs( param );
+	float blend = param * param;
+
+	Lit5Model( i, o, uv, i.VertexTint.rgb );
+	o.Opacity = opacity + f - 0.5;
+
+	if ( blend + f > 1.0 )
+		o.Emission = Ns2SrgbToLinear( i.Sample( EmissiveMap, uv, Ns2Wrap ).rgb );
+	else
+		o.Emission = ( 1.0 - ( blend + f ) ) * i.Sample( OverlayMap, uv * float2( 10.0, 9.0 ), Ns2Wrap ).rgb * float3( 2.0, 3.0, 6.0 ) * 50.0;
+}
+
+// ns2/shaders/infestation.surface_shader
+// Albedo only (no specular, the geometric normal). Its opacity (materialAlbedoMap.a) only scales an emission of zero.
+void Lit5Infestation( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	Ns2SpecularGloss( o, i.Sample( MaterialAlbedoMap, i.Uv, Ns2Wrap ).rgb, 0.0, 0.0 );
+}
+
+// ns2/shaders/level.surface_shader (core/shaders/Level)
+//     float shininess = albedo.a * 20;  float glossiness = 20;
+//     material.albedo = albedo.rgb;  material.specular = albedo.rgb * shininess;  material.gloss = glossiness / 255.0;
+void Level( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	Lit5Level( i, o, 1.0 );
+}
+
+// ns2/shaders/level_alpha.surface_shader (core/shaders/Level_alpha): Level plus opacityMap, alpha-tested
+void LevelAlpha( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	Lit5Level( i, o, 1.0 );
+	o.Opacity = i.Sample( OpacityMap, i.Uv, Ns2Wrap ).r;
+}
+
+// ns2/shaders/level_emissive.surface_shader (core/shaders/Level_emissive)
+//     if (emissiveMod == 0.0) { material.albedo = 0; material.specular = 0; } else { Level's }
+//     material.emissive = tex2D(emissiveMap, texCoord).rgb * emissiveMod;
+// A switched-off light (emissiveMod 0) reads as a black hole, not a lit dark panel. emissiveMap is sRGB.
+void LevelEmissive( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	Lit5Level( i, o, EmissiveMod == 0.0 ? 0.0 : 1.0 );
+	o.Emission = Ns2SrgbToLinear( i.Sample( EmissiveMap, i.Uv, Ns2Wrap ).rgb ) * EmissiveMod;
+}
+
+// ns2/shaders/marinepatch.surface_shader (core/shaders/Marinepatch)
+//     if (patchIndex >= 0) {
+//         row = floor(patchIndex / numColumns);  col = patchIndex - row * numColumns;
+//         uv = ((col + uv.x) / numColumns, (row + uv.y) / numRows);
+//         material.albedo = tex2D(atlas, uv).rgb;  material.opacity = tex2D(opacityMap, uv).r * (1 - hiddenAmount);
+//         material.emissive = tex2D(emissiveMap, uv).rgb;
+//     } else { material.albedo = float3(1,0,0); material.opacity = 0; }
+// The marine's shoulder patch: patchIndex picks a cell of the atlas grid, row-major from the top left; negative is no
+// patch (opacity 0, cut by the alpha test). No specular or gloss, the geometric normal. emissiveMap is sRGB.
+void Marinepatch( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	if ( PatchIndex < 0.0 )
+	{
+		o.Opacity = 0.0;
+		return;
+	}
+
+	float row = floor( PatchIndex / NumColumns );
+	float col = PatchIndex - row * NumColumns;
+	float2 uv = float2( ( col + i.Uv.x ) / NumColumns, ( row + i.Uv.y ) / NumRows );
+
+	Ns2SpecularGloss( o, i.Sample( Atlas, uv, Ns2Wrap ).rgb * i.VertexTint.rgb, 0.0, 0.0 );
+	o.Emission = Ns2SrgbToLinear( i.Sample( EmissiveMap, uv, Ns2Wrap ).rgb );
+	o.Opacity = i.Sample( OpacityMap, uv, Ns2Wrap ).r * ( 1.0 - HiddenAmount );
+}
+
+// ns2/shaders/model.surface_shader (core/shaders/Model)
+//     material.albedo = tex2D(albedoMap).rgb;  material.tsNormal = DecodeNormal( tex2D(normalMap) );
+//     material.specular = specularGloss.rgb;  material.gloss = specularGloss.a;
+void Model( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	Lit5Model( i, o, i.Uv, i.VertexTint.rgb );
+}
+
+// ns2/shaders/model_alpha.surface_shader (core/shaders/Model_alpha): Model plus opacityMap, alpha-tested
+void ModelAlpha( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	Lit5Model( i, o, i.Uv, i.VertexTint.rgb );
+	o.Opacity = i.Sample( OpacityMap, i.Uv, Ns2Wrap ).r;
+}
+
+// ns2/shaders/model_alpha_double.surface_shader: Model_alpha, two-sided (Spark's twoSided is cull none)
+void ModelAlphaDouble( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	ModelAlpha( i, o );
+}

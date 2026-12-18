@@ -105,6 +105,7 @@ internal sealed partial class SourceMaterialBuilder
 		material.SetFeature( "F_TRANSLUCENT", 1 );
 		animation.GetValueOrDefault().Bind( material, texture );
 		texture.Bind( material, "g_tColor" );
+		texture.BindFrames( material, "g_tColor" );
 		transforms.Get( "$basetexturetransform" ).Bind( material, "Base" );
 		return material;
 	}

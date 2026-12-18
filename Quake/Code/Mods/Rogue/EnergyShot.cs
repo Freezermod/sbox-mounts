@@ -25,6 +25,7 @@ public sealed class EnergyShot : Component
 			{ WorldPosition = origin, WorldRotation = Rotation.LookAt( direction ) };
 		go.Tags.Add( "projectile" );
 		go.AddComponent<TrailModelRenderer>().Model = model;
+		if ( plasma ) ProjectileLight.Attach( go, bright: true );
 		var shot = go.AddComponent<EnergyShot>();
 		shot.owner = owner;
 		shot.plasma = plasma;

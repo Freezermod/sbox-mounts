@@ -1,0 +1,251 @@
+// Methods of Ns2Emissive5 (emissive5.shader): one per ported surface_shader.
+//
+// Every one is Spark's WriteEmissive technique: the colour added by its opacity (SRC_ALPHA, ONE), no depth write.
+// Opacity is left unclamped where Spark leaves it so: WriteEmissivePS returns material.opacity as is into an HDR target.
+// The old ports' SampleSrgb decoded with the exact sRGB curve (SrgbGammaToLinear), SrgbRead( True ) textures in hardware,
+// and the rest with Ns2SrgbToLinear; each effect keeps its port's.
+
+// The colour and opacity of an additive emissive effect
+void Emissive5Additive( inout SurfaceOutput o, float3 emission, float opacity )
+{
+	o.Emission = emission;
+	o.Opacity = opacity;
+	o.Additive = true;
+}
+
+// ns2.hlsl's SampleSrgb: colour decoded from sRGB exactly, alpha raw
+float4 Emissive5SampleSrgb( SurfaceInput<Varyings> i, MaterialTexture2D tex, float2 uv )
+{
+	float4 c = i.Sample( tex, uv, Ns2Wrap );
+	return float4( SrgbGammaToLinear( c.rgb ), c.a );
+}
+
+// ns2/models/hologram_two_sided.surface_shader (twoSided)
+//     float flicker = tex2D(flickerMap, float2(time * flickerSpeed, 0)).r;
+//     float4 tex = tex2D(emissiveMap, input.texCoord + time * float2(xScroll, yScroll));
+//     material.emissive = tex.rgb * input.color.rgb * emissiveMod;
+//     material.opacity  = tex.a * input.color.a * flicker * emissiveMod;
+// flickerMap is a 1D flicker envelope scrubbed at flickerSpeed (wrapped; srgb="false"). emissiveMod scales opacity as well
+// as colour, so on an additive surface it applies twice: that is what makes hologram fade-outs fall off faster than linearly.
+void HologramTwoSided( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float flicker = i.SampleLevel( FlickerMap, float2( i.Time * FlickerSpeed, 0.0 ), 0, Ns2Wrap ).r;
+
+	float2 uv = i.Uv + i.Time * float2( XScroll, YScroll );
+	float4 tex = i.Sample( EmissiveMap, uv, Ns2Wrap );
+
+	float4 color = i.Varyings.Color;
+	Emissive5Additive( o, Ns2SrgbToLinear( tex.rgb ) * color.rgb * EmissiveMod, tex.a * color.a * flicker * EmissiveMod );
+}
+
+// ns2/models/marine/armory/health_indicator.surface_shader
+// A red pulse plus a scan line scrolled along world height (metres): the scan map read at ( z * 3 + t, z * 0.6 - t ).
+// circuitMap, glowcircuitMap and noiseMap are declared but never read.
+void HealthIndicator( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float3 tint = float3( 1, 0, 0 );
+	float height = i.Position.z / NS2_METRE;
+	float3 scan = Emissive5SampleSrgb( i, ScanMap, height * float2( 3, 0.6 ) + float2( i.Time, -i.Time ) ).rgb;
+	Emissive5Additive( o, tint * clamp( cos( i.Time * 4 ), 0.01, 1 ) + scan * tint * 10, 1 );
+}
+
+// ns2/models/marine/command_station/command_station_display.surface_shader
+//     if (state == 1) tex = emissiveMap; else if (state == 2) tex = lockedEmissiveMap; else if (state == 3) tex = welcomeEmissiveMap;
+//     if (state == 5) { emissive = 0; opacity = 0; }
+//     else { emissive = tex.rgb * input.color.rgb * (f + 1 + cos(time * 4)); opacity = tex.a * input.color.a; }
+// f = 1 - hiddenAmount. Spark leaves tex uninitialised for other states; zero here, so unknown states are invisible. The pulse
+// swings between about 0 and 2 at hiddenAmount 0 (once every ~1.6 s). timeStateChanged is declared but never read.
+void CommandStationDisplay( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float f = 1.0 - HiddenAmount;
+
+	float4 tex = 0.0;
+	if ( State == 1.0 ) tex = i.Sample( EmissiveMap, i.Uv, Ns2Wrap );
+	else if ( State == 2.0 ) tex = i.Sample( LockedEmissiveMap, i.Uv, Ns2Wrap );
+	else if ( State == 3.0 ) tex = i.Sample( WelcomeEmissiveMap, i.Uv, Ns2Wrap );
+
+	if ( State == 5.0 )
+	{
+		Emissive5Additive( o, 0, 0 );
+		return;
+	}
+
+	float4 color = i.Varyings.Color;
+	Emissive5Additive( o, Ns2SrgbToLinear( tex.rgb ) * color.rgb * ( f + 1.0 + cos( i.Time * 4.0 ) ), tex.a * color.a );
+}
+
+// ns2/models/marine/command_station/command_station_display_atlased.surface_shader
+// command_station_display with its maps atlased: textureIndex picks a cell of numColumns x numRows.
+void CommandStationDisplayAtlased( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float f = 1 - HiddenAmount;
+
+	float2 uv = i.Uv;
+	float row = floor( TextureIndex / NumColumns );
+	float col = TextureIndex - row * NumColumns;
+	uv.x = ( col + uv.x ) / NumColumns;
+	uv.y = ( row + uv.y ) / NumRows;
+
+	float4 tex = 0;
+	if ( State == 1 ) tex = Emissive5SampleSrgb( i, EmissiveMap, uv );
+	else if ( State == 2 ) tex = Emissive5SampleSrgb( i, LockedEmissiveMap, uv );
+	else if ( State == 3 ) tex = Emissive5SampleSrgb( i, WelcomeEmissiveMap, uv );
+
+	if ( State == 5 )
+	{
+		Emissive5Additive( o, 0, 0 );
+		return;
+	}
+
+	float4 color = i.Varyings.Color;
+	Emissive5Additive( o, tex.rgb * color.rgb * ( f + 1 + cos( i.Time * 4 ) ), tex.a * color.a );
+}
+
+// ns2/models/marine/dropship/dropship_fx_thrusters.surface_shader (twoSided)
+// Two scrolling copies of the emissive map multiplied, by a blue tint and the mask. Spark samples a third copy it never uses.
+void DropshipFxThrusters( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float3 tint = float3( 15.1, 18.3, 38.5 );
+	float t = i.Time;
+	float4 texmask = Emissive5SampleSrgb( i, MaskMap, i.Uv );
+	float4 tex = Emissive5SampleSrgb( i, EmissiveMap, i.Uv * float2( 1.95, 1.67 ) + float2( t * 0.03, t * -8 ) );
+	float4 tex2 = Emissive5SampleSrgb( i, EmissiveMap, i.Uv * float2( 1.7, 1.8 ) + float2( 0.5 + t * -0.02, t * -9 ) );
+	Emissive5Additive( o, ( tex.rgb * tex2.rgb ) * tint * texmask.rgb, 1 );
+}
+
+// ns2/models/marine/exosuit/plasma_effect.surface_shader (twoSided)
+// The emissive map distorted by a scrolling normal map (xy * 0.05), times a slower copy, tinted; opacity from the
+// distorted red, the cloud map and elecAmount.
+void PlasmaEffect( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float3 tint = float3( 40, 180, 280 );
+	float t = i.Time;
+	float4 tex3 = Emissive5SampleSrgb( i, CloudMap, i.Uv + float2( t * -0.1, t * 0.5 ) );
+	float4 tex2 = Emissive5SampleSrgb( i, EmissiveMap, i.Uv + float2( t * 0.2, t * 0.24 ) );
+	float2 distort = Ns2DecodeNormal( i.Sample( NormalMap, i.Uv * 2.5 + float2( t * -0.1, t * 0.1 ), Ns2Wrap ) ).xy * 0.05;
+	float4 tex = Emissive5SampleSrgb( i, EmissiveMap, i.Uv * 2.4 + float2( t * 0.25, t * -1.5 ) + distort );
+	Emissive5Additive( o, tex.rgb * tex2.rgb * tint, tex.r * tex3.a * tex3.r * 5 * ElecAmount );
+}
+
+// ns2/models/props/descent/descent_skybox_planet_ring.surface_shader
+// The ring texture tiled 8x along the ring, plus two tilings of the cloud map modulating it.
+void DescentSkyboxPlanetRing( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float t = i.Time;
+	float4 tex = Emissive5SampleSrgb( i, EmissiveMap, i.Uv * float2( 8, 1 ) + float2( t * 0.002, 0 ) );
+	float4 tex2 = Emissive5SampleSrgb( i, CloudMap, i.Uv * float2( 20, 15 ) + float2( t * 0.01, 0 ) );
+	float4 tex3 = Emissive5SampleSrgb( i, CloudMap, i.Uv * float2( 40, 10 ) + float2( t * 0.01, 0 ) );
+	Emissive5Additive( o, tex.rgb + ( tex3.rgb + tex2.rgb ) * tex.rgb * 10, tex.a );
+}
+
+// ns2/models/props/docking/docking_shower_fx_01.surface_shader (twoSided)
+// Blended ONE, ONE (no alpha): additive at opacity 1. Both maps are sRGB (the port read them SrgbRead( True )).
+void DockingShowerFx01( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float3 tint = float3( 1.1, 1.3, 1.5 );
+	float t = i.Time;
+	float3 texmask = SrgbGammaToLinear( i.Sample( MaskMap, i.Uv, Ns2Wrap ).rgb );
+	float3 tex = SrgbGammaToLinear( i.Sample( EmissiveMap, i.Uv * float2( 1.95, 0.67 ) + float2( t * 0.02, t * -0.72 ), Ns2Wrap ).rgb );
+	float3 tex2 = SrgbGammaToLinear( i.Sample( EmissiveMap, i.Uv * float2( 2.7, 0.5 ) + float2( t * -0.1, t * -0.83 ), Ns2Wrap ).rgb );
+	Emissive5Additive( o, ( tex + tex2 ) * tint * texmask, 1.0 );
+}
+
+// ns2/models/props/docking/docking_shower_fx_puddle.surface_shader (twoSided)
+// Three scrolling copies of the emissive map, by a blue tint and the mask. The original never writes opacity: Spark's 1.
+void DockingShowerFxPuddle( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float3 tint = float3( 4.1, 6.3, 8.5 );
+	float t = i.Time;
+	float3 texmask = Ns2SrgbToLinear( i.Sample( MaskMap, i.Uv, Ns2Wrap ).rgb );
+	float3 tex = Ns2SrgbToLinear( i.Sample( EmissiveMap, i.Uv * float2( 5.95, 2.67 ) + float2( t * 0.03, t * -0.25 ), Ns2Wrap ).rgb );
+	float3 tex2 = Ns2SrgbToLinear( i.Sample( EmissiveMap, i.Uv * float2( 4.70, 1.50 ) + float2( t * -0.02, t * -0.36 ), Ns2Wrap ).rgb );
+	float3 tex3 = Ns2SrgbToLinear( i.Sample( EmissiveMap, i.Uv * float2( 3.70, 1.10 ) + float2( t * -0.01, t * -0.15 ), Ns2Wrap ).rgb );
+	Emissive5Additive( o, ( tex + tex2 ) * tex3 * tint * texmask, 1.0 );
+}
+
+// ns2/models/props/origin/origin_lavapool.surface_shader
+// Glow points plus two noise layers, orange. Spark assigns a float3 to material.opacity, which truncates to .x; not
+// saturated, so it is an additive gain. The vertex displacement is commented out in the original.
+void OriginLavapool( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float3 tint = float3( 6.0, 1.0, 0.1 );
+	float t = i.Time;
+	float3 noise = Ns2SrgbToLinear( i.Sample( Glowpoints, i.Uv * float2( 4.0, 4.0 ) + float2( t * 0.007, t * -0.08 ), Ns2Wrap ).rgb );
+	float3 noise2 = Ns2SrgbToLinear( i.Sample( NoiseMap, i.Uv * float2( 2.0, 2.0 ) + float2( t * -0.01, t * -0.05 ), Ns2Wrap ).rgb );
+	float3 noise3 = Ns2SrgbToLinear( i.Sample( NoiseMap, i.Uv * float2( 3.0, 3.0 ) + float2( t * 0.01, t * -0.1 ), Ns2Wrap ).rgb );
+	Emissive5Additive( o, ( noise + ( noise2 * noise3 ) ) * 0.2 * tint, ( noise.x + noise2.x ) * 1.5 );
+}
+
+// ns2/models/props/refinery/docking_generator_01_anim.surface_shader
+// Two scrolling copies of the sRGB emissive map; only the second takes the x3 and the vertex colour.
+void DockingGenerator01Anim( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float t = i.Time;
+	float4 tex = i.Sample( EmissiveMap, i.Uv * float2( 1.0, 2.67 ) + float2( t * -5.0, t * -0.8 ), Ns2Wrap );
+	float4 tex2 = i.Sample( EmissiveMap, i.Uv * float2( 0.7, 1.5 ) + float2( t * 6.37, t * 0.7 ), Ns2Wrap );
+	float4 color = i.Varyings.Color;
+	Emissive5Additive( o, SrgbGammaToLinear( tex.rgb ) + SrgbGammaToLinear( tex2.rgb ) * 3.0 * color.rgb, tex.a * color.a );
+}
+
+// ns2/models/props/tanith/asteroid_belt.surface_shader
+// Emissive times noise, faded out along u by ( 1 - u )^4.
+void AsteroidBelt( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float4 noise = Emissive5SampleSrgb( i, NoiseMap, i.Uv );
+	float gradient = pow( 1 - i.Uv.x, 4 );
+	float4 emissive = Emissive5SampleSrgb( i, EmissiveMap, i.Uv ) * EmissiveStrength;
+	Emissive5Additive( o, emissive.rgb * ( noise.rgb * 1.5 ), saturate( gradient * emissive.a * 1.5 ) * OpacityStrength );
+}
+
+// ns2/models/props/undercity/undercity_fakeatmospherics.surface_shader
+// A vertical gradient band: saturate( v^3 - 0.02 ) * saturate( (1 - v)^3 ), times 4. decals is declared but never read.
+void UndercityFakeatmospherics( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float vup = 1 - i.Uv.y;
+	float vdown = i.Uv.y;
+	float gradient = saturate( vdown * vdown * vdown - 0.02 ) * saturate( vup * vup * vup );
+	Emissive5Additive( o, gradient.rrr * 4, 1 );
+}
+
+// ns2/models/props/unearthed/purplefall.surface_shader
+// Pushed out along the normal by 0.03 m (PurplefallVertex). Ash and noise layers scrolling down, by tint * intensity;
+// opacity from their red sum plus translucency.
+void PurplefallVertex( inout WorldVertexInput v )
+{
+	v.Position += v.Normal * ( NS2_METRE * 0.03 );
+}
+
+void Purplefall( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float t = i.Time;
+	float3 ash = Emissive5SampleSrgb( i, Glowpoints, i.Uv * float2( 0.8, 0.7 ) + float2( t * -0.025, t * -0.35 ) ).rgb;
+	float3 noise = Emissive5SampleSrgb( i, Glowpoints, i.Uv * float2( 0.2, 0.5 ) + float2( t * 0.025, t * -0.25 ) ).rgb;
+	float3 noise2 = Emissive5SampleSrgb( i, NoiseMap, i.Uv * float2( 0.3, 1.3 ) + float2( t * -0.01, t * -0.5 ) ).rgb;
+	float3 noise3 = Emissive5SampleSrgb( i, Glowpoints, i.Uv * float2( 0.6, 2.1 ) + float2( t * -0.02, t * -0.8 ) ).rgb;
+	float3 emission = ( noise * noise2 + ash + noise3 ) * ( Tint.rgb * Intensity );
+	float opacity = ( ( ( noise + noise2 ) + noise3 + ash ) * 2.5 + Translucency ).r;
+	Emissive5Additive( o, emission, opacity );
+}
+
+// ns2/shaders/basic.surface_shader
+// The albedo map as emission, raw (not decoded from sRGB, as the port read it).
+void Basic( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	Emissive5Additive( o, i.Sample( AlbedoMap, i.Uv, Ns2Wrap ).rgb, 1 );
+}
+
+// ns2/shaders/editorselection.surface_shader
+// A flat blue highlight.
+void Editorselection( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	Emissive5Additive( o, float3( 0, 0, 0.25 ), 1 );
+}
+
+// ns2/shaders/emissive.surface_shader
+// The emissive map by the vertex colour; hiddenAmount fades opacity.
+void ShadersEmissive( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float4 tex = i.Sample( EmissiveMap, i.Uv, Ns2Wrap );
+	float4 color = i.Varyings.Color;
+	Emissive5Additive( o, Ns2SrgbToLinear( tex.rgb ) * color.rgb, tex.a * color.a * ( 1.0 - HiddenAmount ) );
+}

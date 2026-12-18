@@ -38,9 +38,9 @@ internal sealed partial class SourceMaterialBuilder
 		material.Set( "g_bSourceAdditive", additive );
 		material.SetFeature( "F_ADDITIVE_BLEND", additive ? 1 : 0 );
 		material.SetFeature( "F_SOURCE_ALPHA_WRITE", writeAlpha ? 1 : 0 );
-		material.SetFeature( "F_SOURCE_IGNORE_Z", parameters.Boolean( "$ignorez" ) ? 1 : 0 );
 		material.SetFeature( "F_RENDER_BACKFACES", parameters.Boolean( "$nocull" ) ? 1 : 0 );
 		color.Bind( material, "g_tColor" );
+		color.BindFrames( material, "g_tColor" );
 		color2.Bind( material, "g_tTexture2" );
 		material.Set( "g_vSourceColorTint", tint );
 		material.Set( "g_flSourceAlpha", alpha );
@@ -53,6 +53,8 @@ internal sealed partial class SourceMaterialBuilder
 			Log.Trace( $"{name}: UnlitTwoTexture does not consume vertex color; only static $color and $color2 modulation is used." );
 		if ( cloakEnabled )
 			Log.Trace( $"{name}: runtime cloaking is not implemented; rendering the inactive UnlitTwoTexture base pass." );
+		if ( parameters.Boolean( "$ignorez" ) )
+			Log.Trace( $"{name}: $ignorez is not supported; UnlitTwoTexture draws depth tested." );
 		foreach ( var key in new[] { "$basetexture2", "$basetexturetransform2", "$cloakfactor", "$cloakcolortint", "$refractamount",
 			"$alphatestreference", "$srgbtint", "$znearer", "$decal", "$wireframe" } )
 		{

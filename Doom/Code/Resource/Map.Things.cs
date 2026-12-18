@@ -10,8 +10,8 @@ namespace Doom;
 /// </summary>
 partial class MapLoader
 {
-	/// <summary>Skill whose things are spawned. Default is Hurt Me Plenty, the game's default.</summary>
-	protected virtual ThingFlags Skill => ThingFlags.Medium;
+	/// <summary>Spawn things for Ultra-Violence by default.</summary>
+	protected virtual ThingFlags Skill => ThingFlags.Hard;
 
 	/// <summary>Whether a thing appears. Default follows vanilla single player: its skill, and not multiplayer-only.</summary>
 	protected virtual bool ShouldSpawn( Thing thing, ThingType type )

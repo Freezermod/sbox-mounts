@@ -1,9 +1,0 @@
-Layer0
-{
-	shader "shaders/ns2/shaders/model_blend.shader"
-
-	AlbedoMap "materials/default/default_color.tga"
-	NormalMap "materials/default/default_normal.tga"
-	SpecularMap "[0.000000 0.000000 0.000000 0.000000]"
-	OpacityMap "[1.000000 1.000000 1.000000 1.000000]"
-}

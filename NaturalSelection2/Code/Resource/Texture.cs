@@ -4,6 +4,6 @@ class DdsTextureLoader( string path ) : ResourceLoader<GameMount>
 {
 	protected override object Load()
 	{
-		return TextureLoader.FromDds( Host.ReadAllBytes( path ) );
+		return TextureLoader.FromDds( Host.FileSystem, path );
 	}
 }

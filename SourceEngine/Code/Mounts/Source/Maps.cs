@@ -96,7 +96,7 @@ public abstract partial class SourceGameMount
 				foreach ( var texture in textures )
 					files.MapDecals.Add( (VmtFile.NormalizePath( texture, ".vmt" ), root) );
 
-				indexed = new BspPakArchive( stream, file.Open, header );
+				indexed = new BspPakArchive( stream, file.Open, header, map.Path );
 				files.Packages.Add( indexed );
 			}
 			catch ( Exception e ) when ( e is IOException or InvalidDataException or NotSupportedException )

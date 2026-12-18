@@ -13,7 +13,7 @@ internal sealed class GoldSrcDecalTextureLoader( Wad wad, string name ) : Resour
 		if ( source is null || !source.HasPixels )
 			throw new InvalidDataException( $"{Path}: invalid GoldSrc decal miptex." );
 		return Texture.Create( source.Width, source.Height, ImageFormat.RGBA8888_LINEAR )
-			.WithData( GoldSrcDecalPixels.Decode( source ) ).WithMips().WithStaticUsage().Finish();
+			.WithPixelSource( pixels => GoldSrcDecalPixels.Decode( source, pixels ) ).WithMips().Finish();
 	}
 }
 

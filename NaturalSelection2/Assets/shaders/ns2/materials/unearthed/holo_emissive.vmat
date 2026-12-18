@@ -1,7 +1,0 @@
-Layer0
-{
-	shader "shaders/ns2/materials/unearthed/holo_emissive.shader"
-
-	EmissiveMap "[0.000000 0.000000 0.000000 0.000000]"
-	g_flScanlineScale "10.000"
-}

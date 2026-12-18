@@ -15,7 +15,7 @@ public abstract partial class GameMount
 		if ( input == MotionInput.SecondRotation )
 		{
 			if ( motion != 1 || material.GetVector4( "g_nUVMotion" ).x != 1 ) return false;
-			material.Set( "g_bSecondRotation", true );
+			material.Set( "UseSecondRotation", true );
 			material.Set( "g_vSecondRotation", source.GetVector4( "g_vUVRotation" ) );
 			material.Set( "g_vSecondPivot", source.GetVector4( "g_vUVPivot" ) );
 			material.Set( "g_vSecondInput", source.GetVector4( "g_vMotionInput" ) );
@@ -86,7 +86,7 @@ public abstract partial class GameMount
 			{
 				string owner = System.IO.Path.GetFileNameWithoutExtension( file );
 				var child = Material.Load( Host.MaterialUri( package, rotation.Material, owner ) );
-				if ( child?.ShaderName != SurfaceShader || child.GetTexture( "g_tColor" ) is not { IsError: false } color ) return null;
+				if ( !IsBlendSurface( child ) || child.GetTexture( "g_tColor" ) is not { IsError: false } color ) return null;
 				var material = child.CreateCopy( Path );
 				material.Set( "g_vOuterRotation", angles );
 				material.Set( "g_vOuterPivot", rotation.PivotTexels / new Vector2( color.Width, color.Height ) );
@@ -109,8 +109,9 @@ public abstract partial class GameMount
 			var source = package.ClassName( input ) == "Combiner" ? Material.Load( Host.MaterialUri( package, input, owner ) )
 				: Host.ReadBitmapInput( package, input, owner, out coords );
 			if ( source?.GetTexture( "g_tColor" ) is not { IsError: false } bitmap ) return null;
-			var material = source.ShaderName == SurfaceShader ? source.CreateCopy( Path ) : Material.Create( Path, SurfaceShader );
-			if ( source.ShaderName != SurfaceShader )
+			bool blendSurface = IsBlendSurface( source );
+			var material = blendSurface ? source.CreateCopy( Path ) : CreateSurface( Path );
+			if ( !blendSurface )
 			{
 				material.Set( "g_tColor", bitmap );
 				SetSurfaceFlags( material, source.GetFeature( "F_TRANSLUCENT" ) != 0 ? FrameBufferBlending.AlphaBlend : FrameBufferBlending.Overwrite,

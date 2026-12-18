@@ -86,6 +86,7 @@ public sealed partial class Skulk : AlienLifeform
 	{
 		if ( GameObject.IsDestroyed ) return;
 		base.OnUpdate();
+		if ( !IsValid ) return;
 		if ( Networking.IsHost && Health > 0 )
 		{
 			if ( xenociding && detonation <= 0 )

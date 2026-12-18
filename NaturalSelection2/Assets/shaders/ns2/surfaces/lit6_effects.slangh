@@ -1,0 +1,316 @@
+// Methods of Ns2Lit6 (lit6.shader): one per ported surface_shader.
+// Spark's material.id (decals, or 1 * highlight for the alien vision pass) has no s&box equivalent and is dropped.
+
+// Model.surface_shader's body, which model_double, viewmodel and weaponview repeat verbatim:
+//     float4 specularGloss = tex2D(specularMap, input.texCoord);
+//     material.albedo   = tex2D(albedoMap, input.texCoord).rgb;
+//     material.tsNormal = DecodeNormal( tex2D(normalMap, input.texCoord) );
+//     material.specular = specularGloss.rgb;
+//     material.gloss    = specularGloss.a;
+void Lit6Model( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float3 albedo = i.Sample( AlbedoMap, i.Uv, Ns2Wrap ).rgb;
+	float4 normal = i.Sample( NormalMap, i.Uv, Ns2Wrap );
+	float4 specularGloss = i.Sample( SpecularMap, i.Uv, Ns2Wrap );
+
+	Ns2SpecularGloss( o, albedo * i.VertexTint.rgb, specularGloss.rgb, specularGloss.a );
+	o.Normal = Ns2NormalToWorld( Ns2DecodeNormal( normal ), i.Normal, i.TangentU, i.TangentV );
+}
+
+// ns2/shaders/model_double.surface_shader
+// Model with <param name="twoSided">true</param> (F_RENDER_BACKFACES): single sided grating, hanging cloth.
+void ModelDouble( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	Lit6Model( i, o );
+}
+
+// ns2/shaders/model_emissive.surface_shader
+//     Model + material.emissive = tex2D(emissiveMap, input.texCoord).rgb * emissiveMod;   (emissiveMap sRGB)
+void ModelEmissive( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	Lit6Model( i, o );
+	o.Emission = Ns2SrgbToLinear( i.Sample( EmissiveMap, i.Uv, Ns2Wrap ).rgb ) * EmissiveMod;
+}
+
+// ns2/shaders/model_emissive_alpha.surface_shader
+//     Model_emissive + material.opacity = tex2D(opacityMap, input.texCoord).r;
+// <param name="alphaTest">true</param>: Deferred.hlsl's clip( material.opacity - 0.5 ), F_ALPHA_TEST here.
+void ModelEmissiveAlpha( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	ModelEmissive( i, o );
+	o.Opacity = i.Sample( OpacityMap, i.Uv, Ns2Wrap ).r;
+}
+
+// ns2/shaders/model_emissive_alpha_powered.surface_shader
+//     material.opacity = tex2D(opacityMap, input.texCoord).r * emissiveMod;
+// Model_emissive_alpha with emissiveMod wired into opacity too: gameplay drives emissiveMod to 0 when a structure loses
+// power, so the alpha test discards the surface entirely rather than leaving a dark unlit shell.
+void ModelEmissiveAlphaPowered( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	ModelEmissive( i, o );
+	o.Opacity = i.Sample( OpacityMap, i.Uv, Ns2Wrap ).r * EmissiveMod;
+}
+
+// ns2/shaders/powernode_emissive.surface_shader   (alphaTest)
+//     float paramQuick(float x, float p) { return pow(x, p); }
+//     float paramSlow (float x, float p) { return 1 - pow(abs(x), p); }
+//     float f = 1 - hiddenAmount;
+//     float param = tex2D(blendMap, input.texCoord * 2.5).a;   textureSpeed = 2, destroySpeed = 1
+//     float opacity = paramSlow(param, destroySpeed);  float blend = paramQuick(param, textureSpeed);
+//     albedo = tex2D(albedoMap, uv).rgb in both branches;
+//     if (blend + f > 1) emissive = tex2D(emissiveMap, uv).rgb * emissiveAmount;
+//     else emissive = (1 - (blend + f)) * tex2D(overlayMap, uv * float2(10, 9)).rgb * float3(2, 3, 6) * 50;
+//     material.opacity = opacity + f - 0.5;  if (material.opacity < 0.5) material.emissive = 0;
+// The power node dissolve: blendMap.a spreads the fade while the circuit overlay flares blue through the band.
+// paramSlow is 1 - pow(abs(x), p), NOT marine's 1 - pow(abs(x - 1), p): don't "fix" it. emissiveMap is sRGB; blendMap
+// and overlayMap aren't, so the overlay flare is written raw. The emissive guard is dead under the alpha test; kept.
+void PowernodeEmissive( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float f = 1.0 - HiddenAmount;
+
+	float param = i.Sample( BlendMap, i.Uv * 2.5, Ns2Wrap ).a;
+	float opacity = 1.0 - abs( param );
+	float blend = param * param;
+
+	float4 normal = i.Sample( NormalMap, i.Uv, Ns2Wrap );
+	float4 specularGloss = i.Sample( SpecularMap, i.Uv, Ns2Wrap );
+	float3 albedo = i.Sample( AlbedoMap, i.Uv, Ns2Wrap ).rgb;
+
+	// Both read outside the branch, so their derivatives are taken in uniform control flow
+	float3 emissiveMap = Ns2SrgbToLinear( i.Sample( EmissiveMap, i.Uv, Ns2Wrap ).rgb );
+	float3 overlay = i.Sample( OverlayMap, i.Uv * float2( 10.0, 9.0 ), Ns2Wrap ).rgb;
+
+	float3 emissive = blend + f > 1.0
+		? emissiveMap * EmissiveAmount
+		: ( 1.0 - ( blend + f ) ) * overlay * float3( 2.0, 3.0, 6.0 ) * 50.0;
+
+	o.Opacity = opacity + f - 0.5;
+	if ( o.Opacity < 0.5 )
+		emissive = 0.0;
+
+	Ns2SpecularGloss( o, albedo * i.VertexTint.rgb, specularGloss.rgb, specularGloss.a );
+	o.Normal = Ns2NormalToWorld( Ns2DecodeNormal( normal ), i.Normal, i.TangentU, i.TangentV );
+	o.Emission = emissive;
+}
+
+// ns2/shaders/shotgunlights_emissive.surface_shader
+//     float mapId = max(textureIndex - 1.0f, 0.0f);
+//     float row = floor(mapId / numColumns);  float col = mapId - row*numColumns;
+//     float2 uvMult = float2(1.0f/numColumns, 1.0f/numRows);  float2 uvOffset = float2(col, row);
+//     float lightIdx = 1 + floor( input.texCoord.x * 3.0 ) + 3.0 * floor( input.texCoord.y * 2 );
+//     texCoord.y = texCoord.y * 0.5;
+//     if ( lightIdx > ammo ) { texCoord.y += 0.5; ...; material.emissive = 0; }
+//     else                   { ...; material.emissive = tex2D(emissiveMap, texCoord).rgb; }
+//     texCoord += uvOffset;  texCoord *= uvMult;  material.albedo = tex2D(albedoMap, texCoord).rgb;
+// The shotgun's shell counter: a 3x2 grid of six lamps; a lamp past the ammo count samples the strip's lower ("off")
+// half and emits nothing. textureIndex places the strip in a numColumns x numRows skin atlas (offset by one: the first
+// two skins predate the lights). normalMap and specularMap uses are commented out in Spark: geometric normal, no specular.
+void ShotgunlightsEmissive( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float mapId = max( TextureIndex - 1.0, 0.0 );
+	float row = floor( mapId / NumColumns );
+	float col = mapId - row * NumColumns;
+	float2 uvMult = float2( 1.0 / NumColumns, 1.0 / NumRows );
+	float2 uvOffset = float2( col, row );
+
+	float lightIdx = 1.0 + floor( i.Uv.x * 3.0 ) + 3.0 * floor( i.Uv.y * 2.0 );
+
+	float2 texCoord = i.Uv;
+	texCoord.y *= 0.5;
+
+	bool lightOff = lightIdx > Ammo;
+	if ( lightOff )
+		texCoord.y += 0.5;
+
+	texCoord = ( texCoord + uvOffset ) * uvMult;
+
+	float3 albedo = i.Sample( AlbedoMap, texCoord, Ns2Wrap ).rgb;
+	float3 emissive = Ns2SrgbToLinear( i.Sample( EmissiveMap, texCoord, Ns2Wrap ).rgb );
+
+	Ns2SpecularGloss( o, albedo * i.VertexTint.rgb, 0.0, 0.0 );
+	o.Emission = lightOff ? 0.0 : emissive;
+}
+
+// ns2/shaders/skulkview.surface_shader
+//     float bloodAmount = saturate(1 - (time - attackTime) * 0.5);   maxBloodAmount = 0.75
+//     float bloodOpacity = tex2D(bloodMap, uv * float2(1.1, 0.5) - float2(0, time * 0.1)).a
+//                        * tex2D(bloodMap, uv * float2(1.8, 1.4) - float2(0, time * 0.5)).a;
+//     if (bloodOpacity > 2 - bloodAmount - maxBloodAmount)
+//         material.albedo = tex2D(bloodMap, uv * float2(2.5, 1.8) - float2(0, time * 0.1)).rgb;
+//     else material.albedo = tex2D(materialAlbedoMap, uv).rgb;
+//     material.tsNormal = DecodeNormal( tex2D(materialNormalMap, uv) );  specular/gloss = materialSpecularMap
+// Blood streaming down the skulk's view after an attack. No vertex tint on the albedo, as Spark.
+void Skulkview( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float speed = 0.5;
+	const float albedoScrollSpeed = 0.1;
+	const float opacityScrollSpeed1 = 0.1;
+	const float opacityScrollSpeed2 = 0.5;
+	const float maxBloodAmount = 0.75;
+
+	float4 specularGloss = i.Sample( MaterialSpecularMap, i.Uv, Ns2Wrap );
+	float bloodAmount = saturate( 1.0 - ( i.Time - AttackTime ) * speed );
+
+	float2 opacityTexCoord1 = i.Uv * float2( 1.1, 0.5 ) - float2( 0.0, i.Time * opacityScrollSpeed1 );
+	float2 opacityTexCoord2 = i.Uv * float2( 1.8, 1.4 ) - float2( 0.0, i.Time * opacityScrollSpeed2 );
+	float bloodOpacity = i.Sample( BloodMap, opacityTexCoord1, Ns2Wrap ).a * i.Sample( BloodMap, opacityTexCoord2, Ns2Wrap ).a;
+
+	// Both read outside the branch, so their derivatives are taken in uniform control flow
+	float2 bloodTexCoord = i.Uv * float2( 2.5, 1.8 ) - float2( 0.0, i.Time * albedoScrollSpeed );
+	float3 blood = i.Sample( BloodMap, bloodTexCoord, Ns2Wrap ).rgb;
+	float3 skin = i.Sample( MaterialAlbedoMap, i.Uv, Ns2Wrap ).rgb;
+	float3 albedo = bloodOpacity > 2.0 - bloodAmount - maxBloodAmount ? blood : skin;
+
+	Ns2SpecularGloss( o, albedo, specularGloss.rgb, specularGloss.a );
+	o.Normal = Ns2NormalToWorld( Ns2DecodeNormal( i.Sample( MaterialNormalMap, i.Uv, Ns2Wrap ) ), i.Normal, i.TangentU, i.TangentV );
+}
+
+// ns2/shaders/skybox.surface_shader   (emissiveMap address="clamp" srgb="true")
+//     float4 tex = tex2D(emissiveMap, input.texCoord);
+//     material.albedo = float3(0, 0, 0);  material.emissive = tex.rgb * input.color.rgb;  material.opacity = tex.a * input.color.a;
+// Writes albedo, so Spark draws it through the opaque WriteDeferred: a black surface that only emits. Opacity lands in
+// the unused G-buffer alpha, so it's pinned to 1. Clamped to stop the sky seams bleeding. input.color is the mesh's colour.
+void Skybox( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float4 tex = i.Sample( EmissiveMap, i.Uv, Ns2Clamp );
+
+	o.Albedo = 0.0;
+	o.Metalness = 0.0;
+	o.Roughness = 1.0;
+	o.Emission = Ns2SrgbToLinear( tex.rgb ) * i.Varyings.Color.rgb;
+}
+
+// ns2/shaders/skybox_dark.surface_shader   (emissiveMap srgb)
+//     float4 tex = tex2D(emissiveMap, input.texCoord);
+//     material.albedo = float3(0, 0, 0);  material.emissive = pow(tex.rgb, 1.5) * input.color.rgb;
+//     material.opacity = tex.a * input.color.a;
+// As the old port: the emission is scaled by that opacity, the surface stays opaque. No spec, gloss 0, geometric normal.
+void SkyboxDark( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float4 tex = Ns2SrgbToLinear( i.Sample( EmissiveMap, i.Uv, Ns2Wrap ) );
+	float opacity = tex.a * i.Varyings.Color.a;
+
+	Ns2SpecularGloss( o, 0.0, 0.0, 0.0 );
+	o.Emission = pow( tex.rgb, 1.5 ) * i.Varyings.Color.rgb * opacity;
+}
+
+// ns2/shaders/skybox_dark_twinkle.surface_shader
+//     float4 tex   = tex2D(emissiveMap, input.texCoord);
+//     float4 noise = tex2D(twinkleMap, input.texCoord + float2(time * 0.2f, time * 0.4f) * twinkleSpeed);
+//     float4 twinkle = (tex.a * noise.a) * 8.0f;
+//     material.albedo = float3(0, 0, 0);  material.emissive = (pow(tex.rgb, 1.5)) * twinkle.a + (pow(tex.rgb, 1.5));
+// Star field: emissiveMap.a masks which texels may sparkle, the scrolling noise's alpha says when; up to 8x on top of the
+// base stars. emissiveMap is sRGB (rgb decoded before the pow), twinkleMap isn't. Black albedo: WriteDeferred, occludes.
+void SkyboxDarkTwinkle( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float4 tex = i.Sample( EmissiveMap, i.Uv, Ns2Wrap );
+	float4 noise = i.Sample( TwinkleMap, i.Uv + float2( i.Time * 0.2, i.Time * 0.4 ) * TwinkleSpeed, Ns2Wrap );
+
+	float twinkle = ( tex.a * noise.a ) * 8.0;
+	float3 stars = pow( Ns2SrgbToLinear( tex.rgb ), 1.5 );
+
+	o.Albedo = 0.0;
+	o.Metalness = 0.0;
+	o.Roughness = 1.0;
+	o.Emission = stars * twinkle + stars;
+}
+
+// ns2/shaders/strobe_grad.surface_shader   (twoSided; every map srgb)
+//     float4 albedo = tex2D(albedoMap, uv);  float shininess = albedo.a * 20;  float glossiness = 20;
+//     float3 mask = tex2D(scrollingMask, uv).rgb;  float2 movement = uv + float2(0, time * -0.75);
+//     material.albedo = albedo.rgb;  material.emissive = tex2D(emissiveMap, movement).rgb * mask;
+//     material.tsNormal = DecodeNormal( tex2D(normalMap, uv) );
+//     material.specular = albedo.rgb * shininess;  material.gloss = glossiness / 255.0;
+// As the old port: every map (the normal map too) is decoded from sRGB, as Spark's srgb="true" samplers read them.
+void StrobeGrad( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float4 albedo = Ns2SrgbToLinear( i.Sample( AlbedoMap, i.Uv, Ns2Wrap ) );
+	float shininess = albedo.a * 20.0;
+	float glossiness = 20.0;
+	float3 mask = Ns2SrgbToLinear( i.Sample( ScrollingMask, i.Uv, Ns2Wrap ).rgb );
+	float2 movement = i.Uv + float2( 0.0, i.Time * -0.75 );
+	float4 normal = Ns2SrgbToLinear( i.Sample( NormalMap, i.Uv, Ns2Wrap ) );
+
+	Ns2SpecularGloss( o, albedo.rgb, albedo.rgb * shininess, glossiness / 255.0 );
+	o.Normal = Ns2NormalToWorld( Ns2DecodeNormal( normal ), i.Normal, i.TangentU, i.TangentV );
+	o.Emission = Ns2SrgbToLinear( i.Sample( EmissiveMap, movement, Ns2Wrap ).rgb ) * mask;
+}
+
+// ns2/shaders/super_emissive.surface_shader   (clip( opacity - 0.5 ): F_ALPHA_TEST)
+//     material.albedo = tex2D(albedoMap, uv).rgb;  material.tsNormal = DecodeNormal( tex2D(normalMap, uv) );
+//     material.emissive = tex2D(emissiveMap, uv).rgb * 1.25;  specular/gloss = specularMap;
+//     material.opacity = tex2D(opacityMap, uv).r;
+// As the old port: maps read raw (no sRGB decode), the emission scaled by the opacity.
+void SuperEmissive( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float4 specularGloss = i.Sample( SpecularMap, i.Uv, Ns2Wrap );
+	float3 albedo = i.Sample( AlbedoMap, i.Uv, Ns2Wrap ).rgb;
+	float4 normal = i.Sample( NormalMap, i.Uv, Ns2Wrap );
+	float3 emission = i.Sample( EmissiveMap, i.Uv, Ns2Wrap ).rgb * 1.25;
+	float opacity = i.Sample( OpacityMap, i.Uv, Ns2Wrap ).r;
+
+	Ns2SpecularGloss( o, albedo, specularGloss.rgb, specularGloss.a );
+	o.Normal = Ns2NormalToWorld( Ns2DecodeNormal( normal ), i.Normal, i.TangentU, i.TangentV );
+	o.Emission = emission * opacity;
+	o.Opacity = opacity;
+}
+
+// ns2/shaders/terrain.surface_shader
+//     float2 texCoords = input.wsPosition.zx * 0.307578125; //39.37 / 128
+//     float4 albedo = tex2D(albedoMap, texCoords);  float shininess = albedo.a * 20;  float glossiness = 20;
+//     material.albedo = albedo.rgb;  material.tsNormal = DecodeNormal( tex2D(normalMap, texCoords) );
+//     material.specular = albedo.rgb * shininess;  material.gloss = glossiness / 255.0;
+// Projected from world space (mesh UVs ignored), repeating every 128 inches. Spark's Y-up .zx is s&box's Z-up .xy (the
+// map loader's axis remap). Specular tracks the diffuse, shininess painted into albedo alpha; gloss a rough 20/255.
+void Terrain( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float2 uv = i.Position.xy * ( 0.307578125 / NS2_METRE );
+
+	float4 albedo = i.Sample( AlbedoMap, uv, Ns2Wrap );
+	float4 normal = i.Sample( NormalMap, uv, Ns2Wrap );
+
+	Ns2SpecularGloss( o, albedo.rgb, albedo.rgb * ( albedo.a * 20.0 ), 20.0 / 255.0 );
+	o.Normal = Ns2NormalToWorld( Ns2DecodeNormal( normal ), i.Normal, i.TangentU, i.TangentV );
+}
+
+// ns2/shaders/viewmodel.surface_shader
+// Model with material.id = 1 * highlight (alien vision) in place of decals.
+void Viewmodel( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	Lit6Model( i, o );
+}
+
+// ns2/shaders/viewmodel_emissive.surface_shader
+//     ViewModel + material.emissive = tex2D(emissiveMap, input.texCoord).rgb;   (no emissiveMod, unlike Model_emissive)
+void ViewmodelEmissive( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	Lit6Model( i, o );
+	o.Emission = Ns2SrgbToLinear( i.Sample( EmissiveMap, i.Uv, Ns2Wrap ).rgb );
+}
+
+// ns2/shaders/weaponview.surface_shader
+// Character for character ViewModel.surface_shader: Spark ships both names so world and view weapons can take different
+// render settings.
+void Weaponview( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	Lit6Model( i, o );
+}
+
+// ns2/shaders/weaponview_emissive.surface_shader
+//     if( darken == 1 ) material.albedo = pow(tex2D(albedoMap, input.texCoord).rgb, 2.2);   // details lost to compression
+//     else              material.albedo = tex2D(albedoMap, input.texCoord).rgb;
+//     + ViewModel's normal/spec/gloss, material.emissive = tex2D(emissiveMap, input.texCoord).rgb;
+// darken's pow 2.2 comes on top of the sRGB decode Ns2SpecularGloss does, as Spark samples the albedo raw.
+void WeaponviewEmissive( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float3 albedo = i.Sample( AlbedoMap, i.Uv, Ns2Wrap ).rgb;
+	float4 normal = i.Sample( NormalMap, i.Uv, Ns2Wrap );
+	float4 specularGloss = i.Sample( SpecularMap, i.Uv, Ns2Wrap );
+
+	if ( Darken == 1.0 )
+		albedo = pow( albedo, 2.2 );
+
+	Ns2SpecularGloss( o, albedo * i.VertexTint.rgb, specularGloss.rgb, specularGloss.a );
+	o.Normal = Ns2NormalToWorld( Ns2DecodeNormal( normal ), i.Normal, i.TangentU, i.TangentV );
+	o.Emission = Ns2SrgbToLinear( i.Sample( EmissiveMap, i.Uv, Ns2Wrap ).rgb );
+}

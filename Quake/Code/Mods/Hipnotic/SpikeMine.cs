@@ -90,7 +90,7 @@ public sealed class SpikeMine : Component, Component.IDamageable
 		health = 0;
 		Blast.Damage( this, GameObject, WorldPosition, 110, this );
 		if ( ExplosionSound is not null ) MapAudio.Play( ExplosionSound, WorldPosition );
-		if ( ExplosionSprite is not null ) Blast.Show( ExplosionSprite, WorldPosition );
+		Blast.Show( ExplosionSprite, WorldPosition, flash: true );
 		if ( Level.IsValid() ) Level.MonsterKilled();
 		this.RunDoo( OnKilled );
 		GameObject.Destroy();

@@ -104,21 +104,18 @@ public abstract partial class GameMount
 					material.Set( "g_flIlluminationMode", 1f );
 				}
 				else if ( (uint)page < atlases.Length && bsp.Lightmaps[page] is { } atlas && !material.IsError
-					&& (material.ShaderName is SurfaceShader or EnvironmentShader || material.ShaderName == WhiteSurface.ShaderName) )
+					&& (IsSurface( material ) && !IsTextureEnvironment( material ) || material.ShaderName == WhiteSurface.ShaderName) )
 				{
 					atlases[page] ??= Texture.Create( atlas.Width, atlas.Height, atlas.Generated is null ? ImageFormat.DXT1 : ImageFormat.RGBA8888 ).WithMips( atlas.Generated is null ? 2 : 1 )
 						.WithData( atlas.ReadPixels( stream ) ).WithStaticUsage().Finish();
 					if ( IsOpaqueBitmap( section, material ) )
 					{
 						var color = material.GetTexture( "g_tColor" );
-						material = Material.Create( $"{RelativePath}/bsp/{group.Key.Section}", "shaders/ue2/lightmapped_world.shader" );
+						material = CreateSurface( $"{RelativePath}/bsp/{group.Key.Section}" );
 						material.Set( "g_tColor", color );
 					}
-					else
-					{
-						material = CopySurfaceMaterial( material );
-						material.Set( "g_bBspLightmap", true );
-					}
+					else material = CopySurfaceMaterial( material );
+					material.Set( "UseBspLightmap", true );
 					material.Set( "g_tBspLightmap", atlases[page] );
 				}
 				var mesh = new Mesh( material );

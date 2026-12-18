@@ -15,11 +15,14 @@ internal abstract class MonsterPrefab( string game, string modelFile, string tit
 		var body = go.AddComponent<Rigidbody>();
 		body.Locking = new() { Roll = true, Pitch = true };
 		body.EnableImpactDamage = false;
+		// Quake starts moving at the requested pace within one 10 Hz think.
+		float acceleration = speed / 0.1f;
 		if ( flight is { } bounds )
 		{
 			var movement = bounds == FlyingLayer.FlyingBounds.WaterOnly ? go.AddComponent<SwimLayer>() : go.AddComponent<FlyingLayer>();
 			movement.Bounds = bounds;
 			movement.RunSpeed = speed;
+			movement.Acceleration = acceleration;
 			movement.HoverHeight = bounds == FlyingLayer.FlyingBounds.WaterOnly ? 0 : height;
 		}
 		else
@@ -27,7 +30,8 @@ internal abstract class MonsterPrefab( string game, string modelFile, string tit
 			var agent = go.AddComponent<NavMeshAgent>();
 			agent.Height = height;
 			agent.Radius = radius;
-			go.AddComponent<NavigationLayer>().RunSpeed = speed;
+			agent.Acceleration = acceleration;
+			go.AddComponent<MonsterNavigation>().RunSpeed = speed;
 		}
 		var eyes = go.AddComponent<SensesLayer>();
 		eyes.SightRange = 2048;
@@ -46,6 +50,9 @@ internal abstract class MonsterPrefab( string game, string modelFile, string tit
 	{
 		monster.DisplayName = monster.GameObject.Name;
 		monster.Health = monster.MaxHealth = health;
+		// HuntTarget starts pursuit on the next 10 Hz think.
+		monster.ReactionTimeRelaxed = monster.ReactionTimeAlert = new Vector2( 0.1f, 0.1f );
+		monster.SpeedVariation = 0;
 		monster.Renderer = renderer;
 		monster.Idle = renderer.Animation.Graph = idle;
 		monster.Run = run;

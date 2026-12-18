@@ -1,43 +1,49 @@
-// Particle strips arrive as world-space line vertices.
-#include "sbox/pass.slangh"
+// Particle strips: world-space line vertices (SceneLineObject's), drawn unlit and unfogged as the texture times the
+// vertex colour, blended by the emitter's draw style.
+import sbox.surface.v1;
 
-Mode( Forward );
-Feature( F_UE2_BLEND, 0..6, "Blending" );
-
-#include "sbox/shared.slangh"
-#define F_UE2_WRITE_DEPTH 0
-#include "blendstate.slangh"
-RenderState( CullMode, NONE );
-
-struct VertexInput
+public struct StripVertex
 {
-	float3 Position : POSITION < Semantic( None ); >;
-	float4 Color : COLOR0 < Semantic( None ); >;
-	float2 UV : TEXCOORD0 < Semantic( None ); >;
-};
-
-struct PixelInput
-{
-	float4 Position : SV_Position;
+	float3 Position : POSITION;
 	float4 Color : COLOR0;
-	float2 UV : TEXCOORD0;
-};
-
-[shader( "vertex" )]
-PixelInput MainVs( VertexInput v )
-{
-	PixelInput o;
-	o.Position = Position3WsToPs( v.Position );
-	o.Color = v.Color;
-	o.UV = v.UV;
-	return o;
+	float2 Uv : TEXCOORD0;
 }
 
-CreateInputTexture2D( TextureColor, Srgb, 8, "", "_color", "Color", Default4( 1, 1, 1, 1 ) );
-Texture2D g_tColor < Channel( RGBA, Box( TextureColor ), Srgb ); OutputFormat( BC7 ); SrgbRead( true ); >;
-
-[shader( "fragment" )]
-float4 MainPs( PixelInput i ) : SV_Target0
+[Features( FeatureSet.None ), TwoSided, NoDepthWrite]
+public struct UnrealStrip : ISurface
 {
-	return g_tColor.Sample( g_sAniso, i.UV ) * i.Color;
+	typealias VertexInput = StripVertex;
+	typealias Varyings = NoVaryings;
+
+	// FinalBlend's FrameBufferBlending, as finalblend.shader draws it
+	[Feature, Range( 0, 7 ), BlendMap( BlendMode.Opaque, BlendMode.Mod2x, BlendMode.Alpha, BlendMode.Premultiplied, BlendMode.Premultiplied, BlendMode.Multiply, BlendMode.Premultiplied, BlendMode.Premultiplied )] int Blending;
+	[Srgb] Texture2D Color;
+
+	public SurfaceVertex BuildVertex( VertexInput v, VertexStageInput s, out Varyings values )
+	{
+		SurfaceVertex o = {};
+		o.Position = v.Position;
+		o.Uv = v.Uv;
+		o.VertexTint = v.Color;
+		values = {};
+		return o;
+	}
+
+	public void Evaluate( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+	{
+		float4 color = i.Sample( Color, i.Uv ) * i.VertexTint;
+		o.Albedo = color.rgb;
+		o.Opacity = color.a;
+		o.Unlit = true;
+		o.Fog = false;
+	}
+
+	public float4 Composite( float4 shaded, SurfaceOutput o, SurfaceInput<Varyings> i )
+	{
+		if ( Blending == 4 ) return float4( shaded.rgb, 0 );
+		if ( Blending == 5 ) return float4( 1 - shaded.rgb, shaded.a );
+		if ( Blending == 6 ) return float4( shaded.rgb, saturate( max( shaded.r, max( shaded.g, shaded.b ) ) ) );
+		if ( Blending == 7 ) return 0;
+		return shaded;
+	}
 }
