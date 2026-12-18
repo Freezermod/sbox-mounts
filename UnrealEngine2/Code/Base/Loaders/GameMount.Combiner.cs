@@ -62,11 +62,11 @@ public abstract partial class GameMount
 			uint rgb = constant.ReadColor();
 			tint = new Vector3( (rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255 ) * ((op.Modulate4X ? 4 : op.Modulate2X ? 2 : 1) / 255f);
 			var environment = BuildEnvironment( reflection, path );
-			return environment?.ShaderName == EnvironmentShader ? environment : null;
+			return IsEnvironment( environment ) ? environment : null;
 		}
 
 		Material BuildEnvironment( int reference, string path ) =>
-			(Host.GetByPath( Host.MaterialUri( Package, reference, Owner ) ) as EnvironmentMaterial)?.Build( path, EnvironmentShader );
+			(Host.GetByPath( Host.MaterialUri( Package, reference, Owner ) ) as EnvironmentMaterial)?.Build( path );
 
 		public int FindLayer( string objectPath )
 		{
@@ -204,7 +204,7 @@ public abstract partial class GameMount
 				if ( vertexMask || single ) return null;
 				int bitmap = reflectSecond ? combine.First : combine.Second;
 				material = BuildEnvironment( reflectSecond ? combine.Second : combine.First, path );
-				if ( material?.ShaderName != EnvironmentShader ) return null;
+				if ( !IsEnvironment( material ) ) return null;
 				material.Set( "g_nEnvironmentMode", maskLayer.HasValue ? 5 : 4 );
 				material.Set( "g_bReflectSecond", reflectSecond );
 				if ( Package.ClassName( bitmap ) is "TexOscillator" or "TexRotator" )
@@ -226,7 +226,7 @@ public abstract partial class GameMount
 			{
 				var second = ReadLayer( combine.Second, owner, allowMotion: !separate, allowAnimation: target is null );
 				if ( ReadLayer( combine.First, owner, allowMotion: !single && !separate, allowAnimation: target is null ) is not { } a || (!single && second is null) ) return null;
-				material = target ?? Material.Create( path, SurfaceShader );
+				material = target ?? CreateSurface( path );
 				if ( target is null ) SetCombiner( material, single ? 4 : maskLayer.HasValue ? 2 : 1 );
 				if ( (a.Motion ?? second?.Motion) is { } motion )
 				{
@@ -240,7 +240,7 @@ public abstract partial class GameMount
 					material.Set( "g_nAnimatedLayer", a.Animation is null ? 2 : 1 );
 					CopyFrameSequence( frames, material );
 				}
-				material.SetFeature( "F_UE2_WRITE_DEPTH", 1 );
+				material.SetFeature( "F_WRITE_DEPTH", 1 );
 				material.Set( "g_tColor", a.Image );
 				if ( second is { } b )
 				{

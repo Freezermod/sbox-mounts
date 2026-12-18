@@ -34,7 +34,7 @@ public sealed class Nail : Component
 		if ( !Networking.IsHost || model is not { IsError: false } ) return;
 		var go = new GameObject( true, "Nail" ) { WorldTransform = transform };
 		go.AddComponent<TrailModelRenderer>().Model = model;
-		if ( impact == ImpactKind.Laser ) go.AddComponent<LaserLight>().Shadows = false;
+		if ( impact == ImpactKind.Laser ) ProjectileLight.Attach( go );
 		var nail = go.AddComponent<Nail>();
 		nail.source = source;
 		nail.weapon = weapon;
@@ -100,15 +100,5 @@ public sealed class Nail : Component
 			ImpactKind.SuperSpike => (0, 20), _ => (0, 10)
 		};
 		Splash.SpikeImpact( hit.EndPosition, Vector3.Zero, modelPath, color, count );
-	}
-}
-
-[Hide]
-public sealed class LaserLight : PointLight
-{
-	protected override void OnUpdate()
-	{
-		base.OnUpdate();
-		if ( !Application.IsHeadless ) Radius = Game.Random.Int( 200, 231 );
 	}
 }

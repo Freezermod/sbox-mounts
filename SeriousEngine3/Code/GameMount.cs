@@ -19,20 +19,29 @@ public abstract partial class GameMount : BaseGameMount
 		return;
 	}
 
-	ZipArchive zip;
+	internal ZipArchive Archive { get; private set; }
 
-	public byte[] GetBytes( string fullName )
+	public byte[] GetBytes( string fullName ) => GetBytes( Archive, fullName );
+
+	internal static byte[] GetBytes( ZipArchive zip, string fullName )
 	{
-		var e = zip.GetEntry( fullName ) ?? throw new FileNotFoundException( $"Entry not found: {fullName}" );
-		var bytes = new byte[ checked((int)e.Length) ];
-		using ( var s = e.Open() ) s.ReadExactly( bytes );
-		return bytes;
+		// Zip entries share the archive stream, including worker reads during shutdown.
+		lock ( zip )
+		{
+			var e = zip.GetEntry( fullName ) ?? throw new FileNotFoundException( $"Entry not found: {fullName}" );
+			var bytes = new byte[checked((int)e.Length)];
+			using var stream = e.Open();
+			stream.ReadExactly( bytes );
+			return bytes;
+		}
 	}
 
 	protected override void Shutdown()
 	{
-		zip?.Dispose();
-		zip = null;
+		if ( Archive is { } zip )
+		{
+			lock ( zip ) zip.Dispose();
+		}
 		base.Shutdown();
 	}
 
@@ -40,9 +49,9 @@ public abstract partial class GameMount : BaseGameMount
 	{
 		if ( _fileSystem is null ) return Task.CompletedTask;
 
-		zip = new ZipArchive( _fileSystem.OpenRead( GroPath ), ZipArchiveMode.Read );
+		Archive = new ZipArchive( _fileSystem.OpenRead( GroPath ), ZipArchiveMode.Read );
 
-		foreach ( var a in zip.Entries )
+		foreach ( var a in Archive.Entries )
 		{
 			var ext = Path.GetExtension( a.Name );
 

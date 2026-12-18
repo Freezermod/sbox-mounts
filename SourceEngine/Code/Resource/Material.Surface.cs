@@ -154,6 +154,7 @@ internal sealed partial class SourceMaterialBuilder
 		material.Set( "g_bSourceAdditive", additive );
 
 		Bind( color, "g_tColor" );
+		color?.BindFrames( material, "g_tColor" );
 		Bind( normal, "g_tNormal", "g_flSourceHasNormal" );
 		Bind( detail, "g_tDetail", "g_flSourceHasDetail" );
 		Bind( selfIllumMask, "g_tSelfIllumMask", "g_flSourceHasSelfIllumMask" );
@@ -173,7 +174,7 @@ internal sealed partial class SourceMaterialBuilder
 		Bind( sphere ? envTexture : null, "g_tEnvSphere", "g_flSourceHasEnvSphere" );
 		Bind( warpFlow, "g_tSourceWarpFlow" );
 		Bind( warpEmission, "g_tSourceWarpEmission" );
-		material.Set( "g_flSourceWarpEmission", warpFlow != null && warpEmission != null );
+		material.Set( "g_flSourceHasWarpEmission", warpFlow != null && warpEmission != null );
 		material.Set( "g_flSourceWarpParam", parameters.Float( "$warpparam" ) );
 		material.Set( "g_vSourceWarpOrigin", parameters.Vector( "$entityorigin", Vector3.Zero ) );
 		material.Set( "g_flSourceWarpEntityOrigin", warp && proxies?.Children.Any( proxy =>

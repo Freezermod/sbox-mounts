@@ -65,7 +65,7 @@ internal sealed partial class DamageRules( Scene scene ) : GameObjectSystem<Dama
 		if ( !Networking.IsHost || !death.Victim.IsValid() ) return;
 		if ( death.Victim.GetComponent<PlayerController>() is { } player )
 		{
-			var match = Scene.GetAllComponents<LevelTransition>().FirstOrDefault( level => level.Deathmatch && level.GetComponentInParent<MapInstance>() is { UseMapFromLaunch: true } );
+			var match = Scene.GetAllComponents<LevelTransition>().FirstOrDefault( level => level.Deathmatch && LevelTransition.MapRoot( level ) is not null );
 			if ( death.Victim.GetComponentInChildren<BaseInventoryComponent>( true ) is { } inventory
 				&& inventory.GetComponent<StockArsenal>( true ) is { Loadout.IsValid: true } arsenal )
 				PlayerBackpack.Drop( arsenal.Loadout, inventory, inventory.ActiveItem as Weapon ?? arsenal.DyingWeapon, death.Victim.WorldPosition );

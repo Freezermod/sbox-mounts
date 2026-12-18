@@ -126,6 +126,7 @@ public sealed partial class Drifter : Ns2Npc, Component.IDamageable
 	{
 		if ( GameObject.IsDestroyed ) return;
 		base.OnUpdate();
+		if ( !IsValid ) return;
 		if ( Networking.IsHost ) UpdateCamouflage( Time.Delta );
 		if ( !Application.IsDedicatedServer )
 		{

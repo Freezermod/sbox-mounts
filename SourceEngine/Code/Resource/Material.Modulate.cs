@@ -32,7 +32,10 @@ internal sealed partial class SourceMaterialBuilder
 		material.SetFeature( "F_RENDER_BACKFACES", parameters.Boolean( "$nocull" ) ? 1 : 0 );
 		material.SetFeature( "F_TRANSLUCENT", 1 );
 		if ( color != null )
+		{
 			color.Bind( material, "g_tColor" );
+			color.BindFrames( material, "g_tColor" );
+		}
 		else
 			material.Set( "g_tColor", Texture.White );
 		material.Set( "g_vSourceColorTint", tint );

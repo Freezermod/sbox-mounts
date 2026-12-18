@@ -14,8 +14,8 @@ internal struct FrameInterpolation
 		var graph = new GraphBuilder().WithSkeleton( clip.Skeleton );
 		int last = System.Math.Max( 1, clip.FrameCount - 1 );
 		var frame = graph.FloatParameter( "frame", 0, last );
-		var previous = graph.FloatParameter( "previousFrame", 0, last );
-		var weight = graph.FloatParameter( "previousWeight", 0, 1 );
+		var previous = stepped ? default : graph.FloatParameter( "previousFrame", 0, last );
+		var weight = stepped ? default : graph.FloatParameter( "previousWeight", 0, 1 );
 		var current = graph.Pose( clip, graph.Divide( frame, last ) );
 		if ( stepped ) return graph.Create( current, path );
 		var from = graph.Pose( clip, graph.Divide( previous, last ) );
@@ -43,11 +43,10 @@ internal struct FrameInterpolation
 		}
 		if ( next != frame )
 		{
-			parameters.TrySet( "previousFrame", (float)frame );
+			blending = parameters.TrySet( "previousFrame", (float)frame );
 			parameters.TrySet( "frame", (float)next );
 			frame = next;
 			changed = 0;
-			blending = true;
 		}
 		if ( !blending ) return;
 		float weight = System.Math.Clamp( 1f - changed * 10f, 0f, 1f );

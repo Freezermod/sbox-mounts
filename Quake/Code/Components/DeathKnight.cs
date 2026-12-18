@@ -40,7 +40,7 @@ public sealed class DeathKnight : Monster
 			if ( !meleeSequence.IsValid() )
 			{
 				var level = Level.IsValid() ? Level : Scene.GetAll<LevelTransition>()
-					.FirstOrDefault( entry => entry.GetComponentInParent<MapInstance>() is { UseMapFromLaunch: true } );
+					.FirstOrDefault( entry => LevelTransition.MapRoot( entry ) is not null );
 				meleeSequence = (level?.GameObject ?? Scene).GetOrAddComponent<DeathKnightMeleeSequence>();
 			}
 			Action = meleeSequence.Next();

@@ -1,9 +1,0 @@
-CreateInputTexture2D( LayerMask, Linear, 8, "", "_mask", "Combiner", Default4( 1, 1, 1, 1 ) );
-Texture2D g_tLayerMask < Channel( RGBA, Box( LayerMask ), Linear ); OutputFormat( BC7 ); SrgbRead( false ); >;
-float4 g_vMaskUV < Default4( 1, 1, 0, 0 ); >;
-float2 g_vMaskScroll < Default2( 0, 0 ); >;
-
-float LayerMask( float2 uv )
-{
-	return Tex2DS( g_tLayerMask, g_sAniso, uv * g_vMaskUV.xy + g_vMaskUV.zw + g_flTime * g_vMaskScroll ).a;
-}

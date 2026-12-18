@@ -20,7 +20,7 @@ internal sealed class StripMaterial( string bitmap, byte drawStyle ) : ResourceL
 			4 => FrameBufferBlending.AlphaModulate,
 			_ => (FrameBufferBlending)drawStyle
 		};
-		material.SetFeature( "F_UE2_BLEND", (int)blend );
+		material.SetFeature( "F_BLENDING", (int)blend );
 		material.Set( "g_tColor", texture );
 		return material;
 	}

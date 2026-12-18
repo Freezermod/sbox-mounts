@@ -1,5 +1,0 @@
-Layer0
-{
-	shader "shaders/ns2/shaders/guiwavynomask.shader"
-	BaseTexture "[1 1 1 1]"
-}

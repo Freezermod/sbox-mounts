@@ -1,0 +1,438 @@
+// Methods of Ns2Lit1 (lit1.shader): one per ported surface_shader, named after it.
+// Texture fields are linear: Ns2SrgbToLinear where Spark's sampler is srgb="true". Albedo and specular go to
+// Ns2SpecularGloss as the raw values Spark's shaders hand its (gamma) deferred targets.
+
+// The two scrolling noise layers of electrified / electrified_view / enzyme / mucousshield. The offset is applied
+// before the scale, so the tiling multiplies the scroll speed too.
+void Lit1ScrollNoise( SurfaceInput<Varyings> i, float2 scale, float2 scale2, out float3 noise, out float3 noise2 )
+{
+	float t = i.Time;
+	noise = i.Sample( NoiseMap, ( i.Uv + float2( t * -0.07, t * 0.1 ) ) * scale, Ns2Wrap ).rgb;
+	noise2 = i.Sample( NoiseMap, ( i.Uv + float2( t * 0.17, t * -0.1 ) ) * scale2, Ns2Wrap ).rgb;
+}
+
+// Spark's fresnel term pow( max( -vsNormal.z, 0 ), p ) of bilebomb and parasited (view-space z of the normal)
+float Lit1FacingFresnel( SurfaceInput<Varyings> i, float power )
+{
+	return pow( max( -Ns2SparkViewVector( normalize( i.Normal ) ).z, 0.0 ), power );
+}
+
+// ns2/cinematics/vfx_materials/alien_frag.surface_shader
+// alphaTest. The alien structure gib dissolve, hive_chunks' family: destroySpeed 2.5, textureSpeed 2 (blend = param^2),
+// threshold 0.4, param from blendMap.a, emissive always written. fadout is Spark's per-instance shaderParam.x, exposed as
+// HiddenAmount (0: fully present). fireglowMap and emissiveMap are sRGB (decoded); albedo/overlay are raw, and the
+// decoded fire is added to the raw albedo (Spark's albedo target is gamma): faithful, if inconsistent. tint (.2, 90, 50)
+// saturates the fireglow to a hard green wherever the map isn't black; intended.
+void AlienFrag( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float3 tint = float3( 0.2, 90.0, 50.0 );
+	float2 uv = i.Uv;
+	float f = 1.0 - HiddenAmount;
+
+	float3 fireGlow = Ns2SrgbToLinear( i.Sample( FireglowMap, uv * 3.0, Ns2Wrap ).rgb ) * tint;
+	float3 fireGlow2 = Ns2SrgbToLinear( i.Sample( FireglowMap, uv * 8.0 + float2( i.Time * -1.0, i.Time ), Ns2Wrap ).rgb ) * tint;
+	float3 fire = fireGlow * fireGlow2;
+
+	float param = i.Sample( BlendMap, uv, Ns2Wrap ).a;
+	float blend = param * param;
+
+	float4 normal = i.Sample( NormalMap, uv, Ns2Wrap );
+	float4 specularGloss = i.Sample( SpecularMap, uv, Ns2Wrap );
+
+	float3 albedo;
+	if ( blend + f > 0.4 )
+		albedo = i.Sample( AlbedoMap, uv, Ns2Wrap ).rgb + fire;
+	else
+		albedo = i.Sample( OverlayMap, uv * 4.0, Ns2Wrap ).rgb + fire;
+
+	o.Opacity = Lit1ParamSlow( param, 2.5 ) + f;
+	Ns2SpecularGloss( o, albedo * i.VertexTint.rgb, specularGloss.rgb, specularGloss.a );
+	o.Emission = Ns2SrgbToLinear( i.Sample( EmissiveMap, uv, Ns2Wrap ).rgb ) * f * GlowIntensity;
+	o.Normal = Ns2NormalToWorld( Ns2DecodeNormal( normal ), i.Normal, i.TangentU, i.TangentV );
+}
+
+// ns2/cinematics/vfx_materials/bilebomb.surface_shader
+// alphaTest. Bile: two scrolling albedo layers times a noise, bubbles glowing at facing angles (fresnel^10). Every map
+// is sRGB (the normal map too). gloss = 100 is as authored; specular is zero.
+void Bilebomb( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float3 tint = float3( 0.4, 0.42, 0.12 );
+	const float3 tint2 = float3( 50.0, 12.0, 1.0 );
+	float2 uv = i.Uv;
+	float t = i.Time;
+
+	float3 bubbles = Ns2SrgbToLinear( i.Sample( EmissiveMap, uv * 8.0, Ns2Wrap ).rgb );
+	float3 noiseNormal = Ns2DecodeNormal( Ns2SrgbToLinear( i.Sample( NormalMap, uv * 6.0 + float2( t * -0.01, t * -0.04 ), Ns2Wrap ) ) );
+	float3 albedo1 = Ns2SrgbToLinear( i.Sample( AlbedoMap, uv * 6.0 + float2( t * 0.02, t * -0.02 ), Ns2Wrap ).rgb );
+	float3 albedo2 = Ns2SrgbToLinear( i.Sample( AlbedoMap, uv * float2( 10.0, 9.0 ) + float2( t * 0.02, t * -0.04 ), Ns2Wrap ).rgb );
+	float fresnel = Lit1FacingFresnel( i, 10.0 );
+	float3 noise = Ns2SrgbToLinear( i.Sample( AlbedoMap, ( uv + float2( 0.0, t * -0.03 ) ) * float2( 1.0, 0.5 ), Ns2Wrap ).rgb );
+	float3 noise2 = Ns2SrgbToLinear( i.Sample( AlbedoMap, uv * 5.0 + float2( 0.0, t * -0.2 ), Ns2Wrap ).rgb );
+
+	float3 emission = bubbles * fresnel * noise2 * tint2;
+	float opacity = ( ( albedo1 + albedo2 ) * noise * 3.0 ).r;
+
+	o.Opacity = opacity;
+	Ns2SpecularGloss( o, ( albedo1 * noise + albedo2 ) * tint, float3( 0.0, 0.0, 0.0 ), 100.0 );
+	o.Normal = Ns2NormalToWorld( noiseNormal, i.Normal, i.TangentU, i.TangentV );
+	o.Emission = emission * opacity;
+}
+
+// ns2/cinematics/vfx_materials/bilebomb_exoview.surface_shader
+// alphaTest. bilebomb for the exosuit's view model: other tiling and scroll, and a shaderMask that fades it towards the
+// bottom of the mesh. sparkPosition is Spark's osPosition in metres (Spark's axes: the mesh's .yzx).
+void BilebombExoview( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float3 tint = float3( 0.4, 0.42, 0.12 );
+	const float3 tint2 = float3( 50.0, 12.0, 1.0 );
+	const float textureScale = 5.0;
+	float2 uv = i.Uv;
+	float t = i.Time;
+	float3 sparkPosition = i.Varyings.Lit1ObjectPosition.yzx / NS2_METRE;
+
+	float3 bubbles = Ns2SrgbToLinear( i.Sample( EmissiveMap, uv * 15.0, Ns2Wrap ).rgb );
+	float3 noiseNormal = Ns2DecodeNormal( Ns2SrgbToLinear( i.Sample( NormalMap, uv * textureScale + float2( t * 0.01, t * 0.04 ), Ns2Wrap ) ) );
+	float3 albedo1 = Ns2SrgbToLinear( i.Sample( AlbedoMap, uv * textureScale + float2( t * 0.02, t * 0.02 ), Ns2Wrap ).rgb );
+	float3 albedo2 = Ns2SrgbToLinear( i.Sample( AlbedoMap, uv * textureScale + float2( t * 0.02, t * 0.04 ), Ns2Wrap ).rgb );
+	float fresnel = Lit1FacingFresnel( i, 10.0 );
+	float3 noise = Ns2SrgbToLinear( i.Sample( AlbedoMap, ( uv * 8.0 + float2( 0.0, t * 0.03 ) ) * float2( 1.0, 0.5 ), Ns2Wrap ).rgb );
+	float3 noise2 = Ns2SrgbToLinear( i.Sample( AlbedoMap, uv * 12.0 + float2( 0.0, t * 0.2 ), Ns2Wrap ).rgb );
+	float3 mask = Ns2SrgbToLinear( i.Sample( ShaderMask, uv * textureScale, Ns2Wrap ).rgb );
+
+	if ( sparkPosition.z <= 0.8 && sparkPosition.y < 0.5 )
+		mask *= saturate( sparkPosition.y * 5.0 );
+
+	float3 emission = bubbles * fresnel * noise2 * tint2 * mask;
+	float opacity = ( ( albedo1 + albedo2 ) * noise * 3.0 * mask ).r;
+
+	o.Opacity = opacity;
+	Ns2SpecularGloss( o, ( albedo1 * noise + albedo2 ) * tint * mask, float3( 0.0, 0.0, 0.0 ), 100.0 * mask.r );
+	o.Normal = Ns2NormalToWorld( noiseNormal, i.Normal, i.TangentU, i.TangentV );
+	o.Emission = emission * opacity;
+}
+
+// ns2/cinematics/vfx_materials/decals/alien_blood.surface_shader
+// alphaTest. A splat decal that shears its uvs and fades towards the edge of its own object-space bounds, so one mesh
+// scales to any splat. osPosition and scale are NS2 metres. endTime is a game-set fade-out timestamp; 0 (nothing sets
+// it) keeps full intensity. emissiveMap is NOT sRGB: the raw glow product goes straight to emission, as in Spark.
+void AlienBlood( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float3 tint = float3( 4.0, 20.0, 1.0 );
+	float3 osPosition = i.Varyings.Lit1ObjectPosition / NS2_METRE;
+
+	float intensity = 1.0;
+	if ( EndTime != 0.0 )
+		intensity = saturate( EndTime - i.Time );
+
+	float2 texCoord = i.Uv;
+	if ( Scale != 0.0 )
+	{
+		float smoothEdge = abs( osPosition.y / Scale ) * 0.5;
+		texCoord.x = clamp( texCoord.x + smoothEdge, -1.0, 1.0 );
+		texCoord.y = clamp( texCoord.y - smoothEdge, -1.0, 1.0 );
+
+		float dist = length( osPosition );
+		intensity *= saturate( 1.0 - ( dist / ( Scale * 0.5 ) ) * ( abs( osPosition.y ) / ( Scale * 0.5 ) ) );
+	}
+
+	float3 albedo = i.Sample( AlbedoMap, texCoord, Ns2Wrap ).rgb;
+	float4 normal = i.Sample( NormalMap, texCoord, Ns2Wrap );
+	float4 specularGloss = i.Sample( SpecularMap, texCoord, Ns2Wrap );
+	float3 glowPoints = i.Sample( EmissiveMap, texCoord * 6.0, Ns2Wrap ).rgb;
+	float3 glowPoints2 = i.Sample( EmissiveMap, texCoord * 2.0 + float2( i.Time * 0.01, i.Time * 0.01 ), Ns2Wrap ).rgb;
+
+	o.Opacity = i.Sample( OpacityMap, texCoord, Ns2Wrap ).r * intensity;
+	Ns2SpecularGloss( o, albedo * i.VertexTint.rgb, specularGloss.rgb * intensity, specularGloss.a * intensity );
+	o.Emission = glowPoints * glowPoints2 * tint;
+	o.Normal = Ns2NormalToWorld( Ns2DecodeNormal( normal ), i.Normal, i.TangentU, i.TangentV );
+}
+
+// ns2/cinematics/vfx_materials/electrified.surface_shader
+// alphaTest. Two churning noise layers; emissive adds a white floor of 1. enzymeTime's t is computed and never read.
+void Electrified( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float3 tint = float3( 1.0, 1.0, 3.0 );
+	float3 noise, noise2;
+	Lit1ScrollNoise( i, float2( 3.0, 3.5 ), float2( 5.0, 5.3 ), noise, noise2 );
+
+	float opacity = noise2.r * noise.r;
+	o.Opacity = opacity;
+	Ns2SpecularGloss( o, ( noise2 * noise ) * tint, float3( 0.0, 0.0, 0.0 ), 0.0 );
+	o.Emission = ( ( noise2 * noise ) * tint + 1.0 ) * opacity;
+}
+
+// ns2/cinematics/vfx_materials/electrified_view.surface_shader
+// alphaTest. electrified for view models: coarser tiling, tint x4, albedo from the layers' sum, opacity doubled.
+void ElectrifiedView( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float3 tint = float3( 1.0, 1.0, 3.0 ) * 4.0;
+	float3 noise, noise2;
+	Lit1ScrollNoise( i, float2( 2.0, 2.5 ), float2( 4.0, 5.3 ), noise, noise2 );
+
+	float opacity = ( noise2.r * noise.r ) * 2.0;
+	o.Opacity = opacity;
+	Ns2SpecularGloss( o, ( noise2 + noise ) * tint, float3( 0.0, 0.0, 0.0 ), 0.0 );
+	o.Emission = ( noise2 * noise ) * tint * opacity;
+}
+
+// ns2/cinematics/vfx_materials/enzyme.surface_shader
+// alphaTest (opacity clips, no blend). The red enzyme film on an infested alien. emissive adds float4(1,0,0,1) to a
+// float3: Spark truncates it to a constant red floor, so the film never goes fully black. No specular or gloss written
+// (zero). enzymeTime's t is computed and never read.
+void Enzyme( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float3 tint = float3( 4.0, 0.0, 0.0 );
+	float3 noise, noise2;
+	Lit1ScrollNoise( i, float2( 3.0, 3.5 ), float2( 5.0, 5.3 ), noise, noise2 );
+	float3 film = noise2 * noise;
+
+	Ns2SpecularGloss( o, film * tint, float3( 0.0, 0.0, 0.0 ), 0.0 );
+	o.Emission = film * tint + float3( 1.0, 0.0, 0.0 );
+	o.Opacity = film.x;
+}
+
+// ns2/cinematics/vfx_materials/ghoststructure.surface_shader
+// The commander's blue ghost preview of a structure. max( -vsNormal.z, 0 ) is N.V, written in world space;
+// wsPosition.y (NS2 height, metres) is s&box's world z / 40. scanMap is read with the height on both axes: horizontal
+// bands rising with height. All four maps are sRGB; the base colour and tint are linear constants.
+void Ghoststructure( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float3 tint = float3( 2.0, 5.0, 5.0 );
+	float2 uv = i.Uv;
+	float t = i.Time;
+	float heightMetres = i.Position.z / NS2_METRE;
+
+	float3 normalWs = normalize( i.Normal );
+	float fresnel = pow( 1.0 - saturate( dot( normalWs, i.View ) ), 4.0 );
+
+	float3 scan = Ns2SrgbToLinear( i.Sample( ScanMap, heightMetres * float2( 2.0, 0.25 ) + float2( t, -t ), Ns2Wrap ).rgb );
+	float3 circuit1 = Ns2SrgbToLinear( i.Sample( GlowcircuitMap, uv * 12.0, Ns2Wrap ).rgb );
+	float3 circuit2 = Ns2SrgbToLinear( i.Sample( CircuitMap, uv * float2( 5.0, 4.0 ), Ns2Wrap ).rgb );
+	float3 noise = Ns2SrgbToLinear( i.Sample( NoiseMap, uv * 0.4 + float2( 0.0, t * 0.52 ), Ns2Wrap ).rgb );
+
+	o.Albedo = 0.0;
+	o.Metalness = 0.0;
+	o.Roughness = 1.0;
+	o.Normal = normalWs;
+	o.Emission = float3( 0.0, 0.03, 0.7 ) + ( circuit2 * scan + scan * 0.05 ) * tint + ( circuit1 * fresnel * noise ) * 2.0;
+}
+
+// ns2/cinematics/vfx_materials/heal_view.surface_shader
+// Green heal shimmer on view models. Not alpha tested: opacity only scales the emission, and grows with the time since
+// healTime (an absolute timestamp nothing sets, so t is the view's time).
+void HealView( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float3 tint = float3( 0.2, 0.4, 0.05 );
+	float t = i.Time - HealTime;
+
+	float3 noise = i.Sample( NoiseMap, i.Uv * float2( 20.0, 20.5 ), Ns2Wrap ).rgb;
+	float3 noise2 = i.Sample( NoiseMap, ( i.Uv + float2( i.Time * 0.004, i.Time * -0.004 ) ) * float2( 4.0, 5.3 ), Ns2Wrap ).rgb;
+
+	float opacity = ( noise2.r * noise.r ) * 20.0 * t;
+	Ns2SpecularGloss( o, ( noise2 + noise ) * tint, float3( 0.0, 0.0, 0.0 ), 0.0 );
+	o.Emission = ( noise2 + noise ) * tint * opacity;
+}
+
+// ns2/cinematics/vfx_materials/hive_chunks.surface_shader
+// alphaTest. The hive's gib dissolve: paramSlow( blendMap.r, 1.5 ), blend = param, threshold 0.5; the overlay branch
+// writes no emissive. destroySpeed/textureSpeed are declared and never read. fireglowMap and emissiveMap are sRGB
+// (decoded), albedo/overlay raw, the decoded fire times the material's tint added to the raw albedo (as Spark).
+void HiveChunks( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float2 uv = i.Uv;
+	float f = 1.0 - HiddenAmount;
+
+	float3 fireGlow = Ns2SrgbToLinear( i.Sample( FireglowMap, uv, Ns2Wrap ).rgb );
+	float3 fireGlow2 = Ns2SrgbToLinear( i.Sample( FireglowMap, uv * float2( 6.0, 1.0 ) + float2( i.Time * 0.01, i.Time * -0.05 ), Ns2Wrap ).rgb );
+	float3 fire = fireGlow * Tint.rgb * fireGlow2 * Tint.rgb;
+
+	float param = i.Sample( BlendMap, uv, Ns2Wrap ).r;
+
+	float4 normal = i.Sample( NormalMap, uv, Ns2Wrap );
+	float4 specularGloss = i.Sample( SpecularMap, uv, Ns2Wrap );
+
+	float3 albedo;
+	float3 emissive;
+	if ( param + f > 0.5 )
+	{
+		albedo = i.Sample( AlbedoMap, uv, Ns2Wrap ).rgb + fire;
+		emissive = Ns2SrgbToLinear( i.Sample( EmissiveMap, uv, Ns2Wrap ).rgb ) * f * GlowIntensity;
+	}
+	else
+	{
+		albedo = i.Sample( OverlayMap, uv * 4.0, Ns2Wrap ).rgb + fire;
+		emissive = 0.0;
+	}
+
+	o.Opacity = Lit1ParamSlow( param, 1.5 ) + f;
+	Ns2SpecularGloss( o, albedo * i.VertexTint.rgb, specularGloss.rgb, specularGloss.a );
+	o.Emission = emissive;
+	o.Normal = Ns2NormalToWorld( Ns2DecodeNormal( normal ), i.Normal, i.TangentU, i.TangentV );
+}
+
+// ns2/cinematics/vfx_materials/hive_frag.surface_shader
+// alphaTest. alien_frag's maths with tint (80, 12, .2) and no emissive: fadout = shaderParam.x (Spark's per-instance
+// parameter, the ShaderParam render attribute here), param from blendMap.a, destroySpeed 2.5, textureSpeed 2.
+void HiveFrag( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float3 tint = float3( 80.0, 12.0, 0.2 );
+	float2 uv = i.Uv;
+	float f = 1.0 - ShaderParam.x;
+
+	float param = i.Sample( BlendMap, uv, Ns2Wrap ).a;
+	float3 fireGlow = Ns2SrgbToLinear( i.Sample( FireglowMap, uv * 3.0, Ns2Wrap ).rgb ) * tint;
+	float3 fireGlow2 = Ns2SrgbToLinear( i.Sample( FireglowMap, uv * 8.0 + float2( i.Time * -1.0, i.Time ), Ns2Wrap ).rgb ) * tint;
+	float4 specularGloss = i.Sample( SpecularMap, uv, Ns2Wrap );
+	float3 normal = Ns2DecodeNormal( i.Sample( NormalMap, uv, Ns2Wrap ) );
+
+	float blend = param * param;
+	float3 albedo;
+	if ( blend + f > 0.4 )
+		albedo = i.Sample( AlbedoMap, uv, Ns2Wrap ).rgb + fireGlow * fireGlow2;
+	else
+		albedo = i.Sample( OverlayMap, uv * 4.0, Ns2Wrap ).rgb + fireGlow * fireGlow2;
+
+	o.Opacity = Lit1ParamSlow( param, 2.5 ) + f;
+	Ns2SpecularGloss( o, albedo, specularGloss.rgb, specularGloss.a );
+	o.Normal = Ns2NormalToWorld( normal, i.Normal, i.TangentU, i.TangentV );
+}
+
+// ns2/cinematics/vfx_materials/material_scroll.surface_shader
+// twoSided. shaders/model with all three maps scrolled together (conveyor belts, steam sheets). material.id = decals
+// drives Spark's decal and wetness passes, which have no equivalent: dropped.
+void MaterialScroll( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float2 uv = i.Uv + float2( i.Time * Speed, i.Time * SpeedY );
+
+	float3 albedo = i.Sample( AlbedoMap, uv, Ns2Wrap ).rgb;
+	float4 normal = i.Sample( NormalMap, uv, Ns2Wrap );
+	float4 specularGloss = i.Sample( SpecularMap, uv, Ns2Wrap );
+
+	Ns2SpecularGloss( o, albedo * i.VertexTint.rgb, specularGloss.rgb, specularGloss.a );
+	o.Normal = Ns2NormalToWorld( Ns2DecodeNormal( normal ), i.Normal, i.TangentU, i.TangentV );
+}
+
+// ns2/cinematics/vfx_materials/minigun_overheat.surface_shader
+// The heat glow on the exosuit minigun barrels. max( -vsNormal.z, 0.1 ) is N.V floored at 0.1 (world space here), so
+// fresnel caps at 0.9^3 and a head-on barrel keeps a base glow. heatingValue is game-driven (0 cold: black). Both maps
+// are sRGB; tint2 is declared and never read.
+void MinigunOverheat( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float3 tint = float3( 2.0, 0.0, 0.0 );
+	float2 uv = i.Uv;
+	float t = i.Time;
+
+	float3 normalWs = normalize( i.Normal );
+	float fresnel = pow( 1.0 - max( dot( normalWs, i.View ), 0.1 ), 3.0 );
+
+	float3 mask = Ns2SrgbToLinear( i.Sample( MaskMap, uv, Ns2Wrap ).rgb );
+	float3 noise = Ns2SrgbToLinear( i.Sample( NoiseMap, uv * 7.0 + float2( t * 0.03, t * -0.01 ), Ns2Wrap ).rgb );
+	float3 noise2 = Ns2SrgbToLinear( i.Sample( NoiseMap, uv * 5.0 + float2( 0.0, t * 0.034 ), Ns2Wrap ).rgb );
+
+	o.Albedo = 0.0;
+	o.Metalness = 0.0;
+	o.Roughness = 1.0;
+	o.Normal = normalWs;
+	o.Emission = ( fresnel * 10.0 + ( noise * noise2 * 0.2 ) + 0.1 ) * tint * mask * HeatingValue;
+}
+
+// ns2/cinematics/vfx_materials/modelMouseFX.surface_shader
+// The commander's mouse-over highlight: a blue rim always on, plus a white flash after startTime that decays faster on
+// camera-facing surfaces. dot( ssDir, vsNormal ) is a dot of two vectors, so world space gives the same (ssDir points
+// away from the camera: -View). startTime unset (0) leaves the decayed flash: the steady rim. distConvergenceFactor is
+// declared and never read.
+void Modelmousefx( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float distFactorAtZero = -10.0;
+	const float distFactorAtOne = -25.0;
+	const float highlightIntensityMin = 0.125;
+
+	float4 normal = i.Sample( NormalMap, i.Uv, Ns2Wrap );
+	float3 normalWs = Ns2NormalToWorld( Ns2DecodeNormal( normal ), i.Normal, i.TangentU, i.TangentV );
+
+	float nrmFactor = dot( -i.View, normalWs ) + 1.0;
+	nrmFactor = saturate( nrmFactor * nrmFactor );
+
+	float nrmConvergenceFactor = ( distFactorAtOne - distFactorAtZero ) * nrmFactor + distFactorAtZero;
+	float adjustedTime = max( 0.0, i.Time - StartTime );
+
+	float flashIntensity = adjustedTime > 0.0 ? pow( 2.0, adjustedTime * nrmConvergenceFactor ) : 0.0;
+	float3 finalFlashColor = FlashColor.rgb * flashIntensity;
+
+	float highlightIntensity = nrmFactor * ( 1.0 - highlightIntensityMin ) + highlightIntensityMin;
+	float3 finalHighlightColor = HighlightColor.rgb * highlightIntensity;
+
+	o.Albedo = 0.0;
+	o.Metalness = 0.0;
+	o.Roughness = 1.0;
+	o.Normal = normalWs;
+	o.Emission = 1.0 - ( ( 1.0 - finalFlashColor ) * ( 1.0 - finalHighlightColor ) );
+}
+
+// ns2/cinematics/vfx_materials/mucousshield.surface_shader
+// alphaTest. electrified's noise in green (tint (0, 3, 0)), no emissive floor. enzymeTime's t is never read.
+void Mucousshield( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float3 tint = float3( 0.0, 3.0, 0.0 );
+	float3 noise, noise2;
+	Lit1ScrollNoise( i, float2( 3.0, 3.5 ), float2( 5.0, 5.3 ), noise, noise2 );
+
+	float opacity = noise2.r * noise.r;
+	o.Opacity = opacity;
+	Ns2SpecularGloss( o, ( noise2 * noise ) * tint, float3( 0.0, 0.0, 0.0 ), 0.0 );
+	o.Emission = ( noise2 * noise ) * tint * opacity;
+}
+
+// ns2/cinematics/vfx_materials/parasited.surface_shader
+// alphaTest. The parasite's crawling bugs: two albedo layers scrolled and warped by a refraction normal map, opacity
+// from their alphas times the facing term. Both maps are sRGB (the alpha isn't). scaleFactor is never read.
+void Parasited( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float2 uv = i.Uv;
+	float t = i.Time;
+
+	float2 warp1 = Ns2DecodeNormal( Ns2SrgbToLinear( i.Sample( RefractMap, uv * 14.0 + float2( t * 3.0, t * 0.1 ), Ns2Wrap ) ) ).xy * 0.15;
+	float4 bab1 = Ns2SrgbToLinear( i.Sample( AlbedoMap, uv * 16.0 + float2( t * 0.15, t * 1.8 ) + warp1, Ns2Wrap ) );
+	float2 warp2 = Ns2DecodeNormal( Ns2SrgbToLinear( i.Sample( RefractMap, uv * 7.0 + float2( t * -5.0, t * 1.0 ), Ns2Wrap ) ) ).xy * 0.1;
+	float4 bab2 = Ns2SrgbToLinear( i.Sample( AlbedoMap, uv * 12.0 + float2( t * -0.15, t * 1.5 ) + warp2, Ns2Wrap ) );
+
+	float fresnel = Lit1FacingFresnel( i, 1.0 );
+
+	o.Opacity = ( bab1.a + bab2.a ) * fresnel;
+	Ns2SpecularGloss( o, bab1.rgb + bab2.rgb, float3( 0.0, 0.0, 0.0 ), 0.0 );
+}
+
+// ns2/cinematics/vfx_materials/RS_Monitorscreen.surface_shader
+// A CRT/LCD monitor: (1) a horizontal tear, psjitter stepping at 15 Hz plus a slow drift, looking noisetex up to warp
+// itself and pick a per-row x offset (abs: tears one way), uvjitter.r dimming the screen during a tear; (2) an LCD
+// subpixel grid (lcdtex x512, x3 for its mostly dark pattern); (3) scanlines, a triangle wave over 64 rows at 1 row/s
+// lifted by scanlineIntensity. (2) fades out 2..4 m, (3) 10..14 m (distanceblend over view distance, metres).
+// NS2's own frac() and an unused worldPos are dropped.
+void RsMonitorscreen( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float ts = 15.0;
+	const float noisemult = 0.65;
+	const float scanlineScale = 1.0 / 64.0;
+	float2 uv = i.Uv;
+	float t = i.Time;
+	float distanceMetres = i.ViewDistance / NS2_METRE;
+
+	float scanlines = saturate( abs( frac( uv.y / scanlineScale + ( 1.0 - t ) ) - 0.5 ) + ScanlineIntensity );
+
+	float2 psjitter = floor( t * ts ) / ts + ( t * 0.028 + float2( -0.005, -0.3 ) );
+	float3 uvjitter = i.Sample( Noisetex, uv * 2.0 + i.SampleLevel( Noisetex, psjitter, 0.0, Ns2Wrap ).rg, Ns2Wrap ).rgb;
+	float2 distortionUV = float2( i.Sample( Noisetex, float2( uv.y, psjitter.x ), Ns2Wrap ).b, 0.0 ) * uvjitter.b * DistortionIntensity;
+
+	float3 screentex = i.Sample( AlbedoMap, uv - abs( distortionUV ), Ns2Wrap ).rgb * saturate( uvjitter.r + noisemult );
+	float3 lcdpattern = i.Sample( Lcdtex, uv * 512.0, Ns2Wrap ).rgb * screentex * 3.0;
+
+	float3 screenblend = lerp( lcdpattern, screentex, Lit1DistanceBlend( 2.0, 2.0, distanceMetres ) );
+	float3 scanlineblend = lerp( screenblend * scanlines, screenblend, Lit1DistanceBlend( 4.0, 10.0, distanceMetres ) );
+
+	float4 normal = i.Sample( NormalMap, uv, Ns2Wrap );
+	float4 specularGloss = i.Sample( SpecularMap, uv, Ns2Wrap );
+
+	Ns2SpecularGloss( o, scanlineblend * AlbedoStrength * EmissiveMod, specularGloss.rgb, specularGloss.a );
+	o.Emission = Ns2SrgbToLinear( saturate( scanlineblend ) ) * EmissiveStrength * EmissiveMod;
+	o.Normal = Ns2NormalToWorld( Ns2DecodeNormal( normal ), i.Normal, i.TangentU, i.TangentV );
+}

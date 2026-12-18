@@ -29,6 +29,7 @@ partial class CoopRobot
 	protected override void OnUpdate()
 	{
 		base.OnUpdate();
+		if ( !IsValid ) return;
 		if ( Networking.IsHost ) UpdateSocial();
 		if ( Application.IsDedicatedServer || !Renderer.IsValid() || !Renderer.SceneModel.IsValid() ) return;
 		var ready = player.Ensure( Renderer, Clips, Idle );

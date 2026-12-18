@@ -68,6 +68,9 @@ public sealed partial class Hostage : BaseNpc, Component.IPressable, Component.I
 	protected override void OnUpdate()
 	{
 		base.OnUpdate();
+
+		if ( !IsValid ) return;
+
 		if ( Networking.IsHost )
 		{
 			if ( Rescued && _disappear <= 0 ) { GameObject.Destroy(); return; }

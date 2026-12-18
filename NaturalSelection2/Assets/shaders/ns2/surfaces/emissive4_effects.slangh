@@ -1,0 +1,397 @@
+// Methods of Ns2Emissive4 (emissive4.shader): one per ported Spark surface shader. Unless noted, Spark's WriteEmissive
+// pass: SrcBlend SRC_ALPHA, DstBlend ONE (Blend 0, Additive), no depth write. Maps Spark declares srgb are decoded with
+// Ns2SrgbToLinear; the rest are read raw.
+
+// The pixel's position from the camera in Spark's view space, in metres
+float3 Emissive4ViewPosition( SurfaceInput<Varyings> i )
+{
+	return Ns2SparkViewVector( i.Position - i.Camera ) / NS2_METRE;
+}
+
+// The geometric normal as Spark has it: not turned to the viewer on a back face
+float3 Emissive4GeometricNormal( SurfaceInput<Varyings> i )
+{
+	return i.FrontFace ? i.Normal : -i.Normal;
+}
+
+// ns2/cinematics/vfx_materials/tanith_energy_barrier.surface_shader (two-sided)
+// Two scrolling reads of EmissiveMap's red, one distorted by a scrolling NormalMap, fading out from 1 m to 4 m in view
+// depth (squared). Spark also reads CloudMap (tex3) but never uses it, so it isn't read here.
+void TanithEnergyBarrier( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float maxDist = 4.0;
+	const float minDist = 1.0;
+	float t = i.Time;
+	float2 uv = i.Uv;
+
+	float distance = Emissive4ViewPosition( i ).z;
+	float hideOpacity = saturate( ( maxDist - distance ) / ( maxDist - minDist ) );
+	hideOpacity = hideOpacity * hideOpacity;
+
+	float4 tex2 = Ns2SrgbToLinear( i.Sample( EmissiveMap, uv * 0.3 + float2( t * -0.2, t * -0.5 ), Ns2Wrap ) );
+	float2 distort = Ns2DecodeNormal( i.Sample( NormalMap, uv * 3 + float2( t * -1, t * 2 ), Ns2Wrap ) ).xy * 0.1;
+	float4 tex = Ns2SrgbToLinear( i.Sample( EmissiveMap, uv * 1.5 + float2( t * 0.5, t * -0.8 ) + distort, Ns2Wrap ) );
+
+	o.Emission = ( tex.r + tex2.r ) * hideOpacity;
+	o.Opacity = ( tex.r + tex2.r ) * hideOpacity;
+	o.Additive = true;
+}
+
+// The umbra shells: two scrolling NoiseMap reads multiplied, tinted, times Intensity and a fresnel that is the normal's
+// view-space y (|vsNormal.y|), so the shell glows where it faces up or down in the view.
+void Emissive4Umbra( SurfaceInput<Varyings> i, inout SurfaceOutput o, float3 tint, float speed, float scale2, float gain )
+{
+	float t = i.Time;
+	float3 noise = i.Sample( NoiseMap, i.Uv * 3 + float2( t * -0.8, t * 0.6 ) * speed, Ns2Wrap ).rgb * gain;
+	float3 noise2 = i.Sample( NoiseMap, i.Uv * scale2 + float2( t * 0.6, t * -0.5 ) * speed, Ns2Wrap ).rgb * gain;
+	float fresnel = abs( Ns2SparkViewVector( normalize( i.Normal ) ).y );
+
+	o.Emission = noise * noise2 * tint * Intensity * fresnel;
+	o.Opacity = 1;
+	o.Additive = true;
+}
+
+// ns2/cinematics/vfx_materials/umbra.surface_shader
+// Vertex: pushed out 0.08 m along the normal. tint (1, 0.35, 0) * 3, speed 0.7
+void Umbra( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	Emissive4Umbra( i, o, float3( 1, 0.35, 0 ) * 3, 0.7, 2, 0.8 );
+}
+
+// ns2/cinematics/vfx_materials/umbra_red.surface_shader
+// umbra in red: tint (1, 0, 0) * 3, pushed out 0.08 m along the normal
+void UmbraRed( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	Emissive4Umbra( i, o, float3( 1, 0, 0 ) * 3, 0.7, 2, 0.8 );
+}
+
+// ns2/cinematics/vfx_materials/umbra_view.surface_shader
+// The first-person umbra: not pushed out, tint (1, 0.35, 0), slower (0.4), the second read at uv * 4, both times 1.2
+void UmbraView( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	Emissive4Umbra( i, o, float3( 1, 0.35, 0 ), 0.4, 4, 1.2 );
+}
+
+// ns2/cinematics/vfx_materials/vortex.surface_shader (two-sided, alphaTest)
+//     float3 bordermask = tex2D( MaskMap, input.texCoord ).rgb;
+//     bubbles/bubbles2/bubbles3 = EmissiveMap at three scales and speeds
+//     float fresnel = pow(max(-input.vsNormal.z, 0), 2);
+//     material.emissive = ((bubbles2 + bubbles) * tint * bordermask) - (bubbles3 * bubbles);
+//     material.opacity  = ((bubbles2 + bubbles) * 5) * bordermask * fresnel;
+// The alien trapped in a vortex bubble. bubbles + bubbles2 tinted blue is the film; bubbles3 * bubbles is SUBTRACTED,
+// deliberately going negative, to carve dark cells into it. The fresnel is N.V un-inverted, so the bubble is brightest
+// through its centre, and opacity is an unclamped additive gain. Spark truncates the float3 opacity to .x, and its
+// alphaTest clips below 0.5: a clip() here, since the class has no alpha test.
+void Vortex( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float3 tint = float3( 0.4, 0.4, 1.0 );
+	float2 uv = i.Uv;
+	float t = i.Time;
+
+	float3 bordermask = Ns2SrgbToLinear( i.Sample( MaskMap, uv, Ns2Wrap ).rgb );
+	float3 bubbles = Ns2SrgbToLinear( i.Sample( EmissiveMap, uv * float2( 2.0, 1.65 ) + float2( t * 0.58, t * 0.43 ), Ns2Wrap ).rgb );
+	float3 bubbles2 = Ns2SrgbToLinear( i.Sample( EmissiveMap, uv * float2( 1.0, 1.23 ) + float2( t * 0.35, t * 0.53 ), Ns2Wrap ).rgb );
+	float3 bubbles3 = Ns2SrgbToLinear( i.Sample( EmissiveMap, uv * float2( 1.0, 2.23 ) + float2( t * 0.17, t * 0.43 ), Ns2Wrap ).rgb );
+
+	float nDotV = saturate( dot( normalize( Emissive4GeometricNormal( i ) ), normalize( i.View ) ) );
+	float fresnel = pow( nDotV, 2.0 );
+
+	float3 emissive = ( ( bubbles2 + bubbles ) * tint * bordermask ) - ( bubbles3 * bubbles );
+	float3 opacity = ( ( bubbles2 + bubbles ) * 5.0 ) * bordermask * fresnel;
+
+	clip( opacity.x - 0.5 );
+
+	o.Emission = emissive;
+	o.Opacity = opacity.x;
+	o.Additive = true;
+}
+
+// ns2/cinematics/vfx_materials/wet.surface_shader
+// A wet patch decal in object space (Spark position, metres): EmissiveMap1 * EmissiveMap2, each scrolled by its
+// Em*Coord (xy scale, zw speed) and distorted by RefractMap (Spark reads it srgb, then decodes it as a normal), times
+// MaskMap (by uv) and Tint, minus DarkenGround * mask, faded towards the edges of a Scale-sized footprint. Spark also
+// computes a smoothEdge-clamped texCoord it never uses.
+void Wet( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float3 p = i.Varyings.Emissive4SparkPosition;
+	float t = i.Time;
+
+	float distance = length( p );
+	float intensity = clamp( 1 - ( distance / ( Scale * 0.5 ) ) * ( abs( p.y ) / ( Scale * 0.5 ) ), 0, 1 );
+
+	float2 refract1 = Ns2DecodeNormal( Ns2SrgbToLinear( i.Sample( RefractMap, p.xy * Norm2Coord.xy + t * Norm2Coord.zw, Ns2Wrap ) ) ).xy;
+	float2 refract2 = Ns2DecodeNormal( Ns2SrgbToLinear( i.Sample( RefractMap, p.xy * NormCoord.xy + t * NormCoord.zw, Ns2Wrap ) ) ).xy;
+	float4 emiss1 = Ns2SrgbToLinear( i.Sample( EmissiveMap1, p.xy * Em1Coord.xy + t * Em1Coord.zw + refract1 * NormIntensity, Ns2Wrap ) );
+	float4 emiss2 = Ns2SrgbToLinear( i.Sample( EmissiveMap2, p.xy * Em2Coord.xy + t * Em2Coord.zw + refract2 * NormIntensity, Ns2Wrap ) );
+	float4 mask1 = Ns2SrgbToLinear( i.Sample( MaskMap, i.Uv * MaskCoord.xy + t * MaskCoord.zw, Ns2Wrap ) );
+
+	o.Emission = ( ( emiss1.rgb * emiss2.rgb ) * mask1.rgb * Tint.rgb - ( mask1.rgb * DarkenGround ) ) * intensity;
+	o.Opacity = mask1.r * intensity;
+	o.Additive = true;
+}
+
+// ns2/emissive.surface_shader
+// The emissive map (srgb) added as it is: SrcBlend ONE, DstBlend ONE, so Additive with opacity 1
+void Emissive( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	o.Emission = Ns2SrgbToLinear( i.Sample( EmissiveMap, i.Uv, Ns2Wrap ).rgb );
+	o.Opacity = 1;
+	o.Additive = true;
+}
+
+// ns2/materials/derelict/derelict_dust.surface_shader
+// EmissiveMap scrolled by (xScroll, yScroll), times the vertex colour and a fast-scrolling NoiseMap; half the alpha
+void DerelictDust( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float t = i.Time;
+	float4 color = i.Varyings.Color;
+	float4 tex = Ns2SrgbToLinear( i.Sample( EmissiveMap, i.Uv + t * float2( XScroll, YScroll ), Ns2Wrap ) );
+	float3 noise = Ns2SrgbToLinear( i.Sample( NoiseMap, i.Uv * float2( 0.2, 0.7 ) + float2( t * 0.5, t * -2.61 ), Ns2Wrap ).rgb );
+
+	o.Emission = tex.rgb * color.rgb * noise;
+	o.Opacity = ( tex.a * color.a ) / 2;
+	o.Additive = true;
+}
+
+// ns2/materials/editor/billboard.surface_shader
+// Alpha-blended (DstBlend INV_SRC_ALPHA: Blend 1): EmissiveMap times the vertex colour
+void Billboard( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float4 tex = Ns2SrgbToLinear( i.Sample( EmissiveMap, i.Uv, Ns2Wrap ) );
+	o.Emission = tex.rgb * i.Varyings.Color.rgb;
+	o.Opacity = tex.a * i.Varyings.Color.a;
+}
+
+// ns2/materials/editor/editor_background.surface_shader
+// A vertical gradient from color1 to color2, gamma 2.2 to linear
+void EditorBackground( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	o.Emission = pow( lerp( Color1.rgb, Color2.rgb, i.Uv.y ), 2.2 );
+	o.Opacity = 1;
+	o.Additive = true;
+}
+
+// ns2/materials/editor/editor_selection.surface_shader
+// The selection colour at a quarter opacity
+void EditorSelection( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	o.Emission = Color.rgb;
+	o.Opacity = 0.25;
+	o.Additive = true;
+}
+
+// ns2/materials/power/powered_decal.surface_shader
+// Power rings rippling out from osOrigin across the floor (object space, Spark position): a sawtooth of
+// (time * 1.5 - radius / 10) with period 5, sharpened by three powers, masked by MaskMap (clamped, around the origin)
+// and a tiled MaskMap2, in blue
+void PoweredDecal( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float waveFreq = 5;
+	const float waveSpeed = 1.5;
+	const float wavePow = 90;
+	const float wavePow2 = 1;
+	const float wavePow3 = 200;
+	const float maskScale = 50;
+	const float maskScale2 = 5;
+	const float3 color = float3( 0, 1, 2 );
+
+	float3 d = OsOrigin.xyz - i.Varyings.Emissive4SparkPosition;
+	float r = length( d.xz ) / 10;
+	float w = 1 - fmod( i.Time * waveSpeed - r, waveFreq ) / waveFreq;
+	float wave = pow( w, wavePow );
+	float wave2 = pow( w, wavePow2 );
+	float wave3 = pow( w, wavePow3 ) * 0.03;
+	float mask = i.Sample( MaskMap, ( d.xz / maskScale ) + 0.5, Ns2Clamp ).r * 2;
+	float mask2 = i.Sample( MaskMap2, ( d.xz / maskScale2 ) + 0.5, Ns2Wrap ).r * 0.2 + 0.1;
+
+	o.Emission = ( wave * mask + wave2 * mask2 * 0.1 + wave3 ) * color;
+	o.Opacity = 1;
+	o.Additive = true;
+}
+
+// ns2/materials/skulk_challenge/guide_line.surface_shader (two-sided)
+// EmissiveMap scrolling along v, faded at the line's end (v < 0, squared), near the camera (1 m to 3 m, squared) and
+// where the line is seen edge-on (|cos| below 0.25)
+void GuideLine( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float scrollSpeed = 1.0;
+	const float normalCosFadeStart = 0.25;
+
+	float endFade = saturate( -i.Uv.y );
+	endFade = endFade * endFade;
+
+	float3 viewPosition = Emissive4ViewPosition( i );
+	float distFade = saturate( length( viewPosition ) * 0.5 - 0.5 );
+	distFade = distFade * distFade;
+
+	float normalFade = abs( dot( normalize( viewPosition ), Ns2SparkViewVector( normalize( i.Normal ) ) ) );
+	normalFade = saturate( normalFade / normalCosFadeStart );
+
+	float3 tex = Ns2SrgbToLinear( i.Sample( EmissiveMap, float2( i.Uv.x, i.Uv.y + i.Time * scrollSpeed ), Ns2Wrap ).rgb );
+	o.Emission = tex * distFade * endFade * normalFade;
+	o.Opacity = 1;
+	o.Additive = true;
+}
+
+// ns2/materials/unearthed/holo_emissive.surface_shader (SrcBlend ONE, DstBlend ONE: Additive, opacity 1)
+//     float Scanlines = saturate(floor(frac(input.wsPosition.y / ScanlineScale + (1-time)) + ScanlineWidth) + 0.7);
+//     material.emissive = tex2D(emissiveMap, input.texCoord).rgb * Scanlines * input.color.rgb;
+// A hologram panel with scanlines rolling up it: a 1.0 / 0.7 square wave (75% duty), not a gradient. The bands follow
+// world height (Spark's y is s&box's z) in metres, so they line up across every surface of the material.
+void HoloEmissive( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float scanlineWidth = 0.75;
+	float phase = i.Position.z / ( ScanlineScale * NS2_METRE ) + ( 1.0 - i.Time );
+	float scanlines = saturate( floor( frac( phase ) + scanlineWidth ) + 0.7 );
+
+	o.Emission = Ns2SrgbToLinear( i.Sample( EmissiveMap, i.Uv, Ns2Wrap ).rgb ) * scanlines * i.Varyings.Color.rgb;
+	o.Opacity = 1;
+	o.Additive = true;
+}
+
+// ns2/models/alien/alien_emissive.surface_shader
+// EmissiveMap times the vertex colour; opacity faded by hiddenAmount (camouflage)
+void AlienEmissive( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float4 tex = Ns2SrgbToLinear( i.Sample( EmissiveMap, i.Uv, Ns2Wrap ) );
+	o.Emission = tex.rgb * i.Varyings.Color.rgb;
+	o.Opacity = tex.a * i.Varyings.Color.a * ( 1 - HiddenAmount );
+	o.Additive = true;
+}
+
+// ns2/models/alien/gorge/web.surface_shader
+// One cell (textureIndex) of a numColumns x numRows atlas in albedoMap, times the vertex colour
+void Web( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float2 uv = i.Uv;
+	float row = floor( TextureIndex / NumColumns );
+	float col = TextureIndex - row * NumColumns;
+	uv.x = ( col + uv.x ) / NumColumns;
+	uv.y = ( row + uv.y ) / NumRows;
+
+	float4 tex = Ns2SrgbToLinear( i.Sample( AlbedoMap, uv, Ns2Wrap ) );
+	o.Emission = tex.rgb * i.Varyings.Color.rgb;
+	o.Opacity = 1;
+	o.Additive = true;
+}
+
+// ns2/models/alien/whip/ball.surface_shader
+// EmissiveMap times the vertex colour; the emission (not the opacity) faded by hiddenAmount
+void Ball( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float4 tex = Ns2SrgbToLinear( i.Sample( EmissiveMap, i.Uv, Ns2Wrap ) );
+	o.Emission = tex.rgb * i.Varyings.Color.rgb * ( 1 - HiddenAmount );
+	o.Opacity = tex.a * i.Varyings.Color.a;
+	o.Additive = true;
+}
+
+// ns2/models/challenge/skulk_challenge/skulk_hologram.surface_shader (two-sided)
+// EmissiveMap (raw) times opacity, faded in from 3 m to 4 m (squared view distance, never below 0.005), and brightest
+// where the normal-mapped normal is edge-on to the view: (1 - |vsNormal.z|)^3 * 5 + 0.125
+void SkulkHologram( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float minDistSq = 9.0;
+	const float maxDistSq = 16.0;
+	const float minDistOpacity = 0.005;
+
+	float3 viewPosition = Emissive4ViewPosition( i );
+	float viewDistOpacity = saturate( ( dot( viewPosition, viewPosition ) - minDistSq ) / ( maxDistSq - minDistSq ) );
+	viewDistOpacity = viewDistOpacity * ( 1.0 - minDistOpacity ) + minDistOpacity;
+
+	float3 tsNormal = Ns2DecodeNormal( i.Sample( NormalMap, i.Uv, Ns2Wrap ) );
+	float3 vsNormal = tsNormal.x * Ns2SparkViewVector( normalize( i.TangentU ) ) +
+					  tsNormal.y * Ns2SparkViewVector( normalize( i.TangentV ) ) +
+					  tsNormal.z * Ns2SparkViewVector( normalize( Emissive4GeometricNormal( i ) ) );
+	float normalMult = saturate( abs( dot( normalize( vsNormal ), float3( 0, 0, 1 ) ) ) );
+	normalMult = 1.0 - normalMult;
+	normalMult = normalMult * normalMult * normalMult;
+	normalMult = normalMult * 5.0 + 0.125;
+
+	float3 tex = i.Sample( EmissiveMap, i.Uv, Ns2Wrap ).rgb;
+	o.Emission = tex * Opacity * viewDistOpacity * normalMult;
+	o.Opacity = 1;
+	o.Additive = true;
+}
+
+// ns2/models/commander_tutorial/big_arrow_broken.surface_shader
+// A broken hologram arrow: screen-space scanlines (two ScanLinesMap reads of the normalized view-space position, one
+// scrolling) screened with GlowMap's edge glow, in tintColor, times fade^2, and flickering between that and a dim
+// grey (half its green) by four flicker spikes at 7, 13, 17 and 23 per 23 s
+void BigArrowBroken( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float scanlinesBlackLevel = 0.25;
+	const float scanlinesScaleFactor = 0.25;
+	const float2 scanlinesSpeed = float2( 0.01, 0.025 );
+	float t = i.Time;
+
+	float2 vsPosition = normalize( Emissive4ViewPosition( i ) ).xy;
+	float edgeGlowFact = i.Sample( GlowMap, i.Uv, Ns2Wrap ).r;
+	float scanlinesFact = edgeGlowFact * ( 1.0 - scanlinesBlackLevel ) + scanlinesBlackLevel;
+	float2 scanlinesCoords = ( vsPosition + t * scanlinesSpeed ) * scanlinesScaleFactor;
+	float2 scanlinesCoords2 = vsPosition * scanlinesScaleFactor * 2;
+	float scanlines1 = i.Sample( ScanLinesMap, scanlinesCoords, Ns2Wrap ).r;
+	float scanlines2 = i.Sample( ScanLinesMap, scanlinesCoords2, Ns2Wrap ).r;
+	float3 scanlines = pow( scanlines1 * scanlines2, 0.5 ) * TintColor.rgb * scanlinesFact;
+	float3 edgeGlow = TintColor.rgb * edgeGlowFact;
+
+	float opacityFactor = Fade * Fade;
+	float fTime = t / 23;
+	float activity = ( Emissive4Flicker( fTime, 7 ) + Emissive4Flicker( fTime, 13 ) + Emissive4Flicker( fTime, 17 ) + Emissive4Flicker( fTime, 23 ) ) * 0.25;
+	float3 lit = opacityFactor * ( 1.0 - ( ( 1.0 - scanlines ) * ( 1.0 - edgeGlow ) ) );
+	float3 notLit = lit.g * 0.5;
+
+	o.Emission = lit * activity + notLit * ( 1.0 - activity );
+	o.Opacity = 1;
+	o.Additive = true;
+}
+
+// ns2/models/commander_tutorial/ghost_building_guide.surface_shader
+// Screen-space scanlines (as big_arrow_broken) in a pulsing green, brighter away from the model's centre axis
+// (object-space xz radius past 0.5 m)
+void GhostBuildingGuide( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float scanlinesScaleFactor = 0.25;
+	const float2 scanlinesSpeed = float2( 0.01, 0.025 );
+	float t = i.Time;
+
+	float outerGlow = saturate( length( i.Varyings.Emissive4SparkPosition.xz ) - 0.5 );
+	outerGlow = outerGlow * 0.5 + 0.5;
+	float3 tintColor = float3( 0, 0.7, 0.1 ) * 0.25 * ( ( sin( t * 4 ) + 1.5 ) / 2.5 );
+
+	float2 vsPosition = normalize( Emissive4ViewPosition( i ) ).xy;
+	float2 scanlinesCoords = ( vsPosition + t * scanlinesSpeed ) * scanlinesScaleFactor;
+	float2 scanlinesCoords2 = vsPosition * scanlinesScaleFactor * 2;
+	float scanlines1 = i.Sample( ScanLinesMap, scanlinesCoords, Ns2Wrap ).r;
+	float scanlines2 = i.Sample( ScanLinesMap, scanlinesCoords2, Ns2Wrap ).r;
+	float3 scanlines = pow( scanlines1 * scanlines2, 0.5 ) * tintColor;
+
+	o.Emission = scanlines * outerGlow;
+	o.Opacity = 1;
+	o.Additive = true;
+}
+
+// ns2/models/dev/dev_axes.surface_shader
+// The object-space direction (Spark axes) as a colour
+void DevAxes( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	o.Emission = normalize( i.Varyings.Emissive4SparkPosition );
+	o.Opacity = 1;
+	o.Additive = true;
+}
+
+// ns2/models/hologram.surface_shader
+//     float flicker = tex2D(flickerMap, float2(time * flickerSpeed, 0)).r;
+//     float4 tex = tex2D(emissiveMap, input.texCoord + time * float2(xScroll, yScroll));
+//     material.emissive = tex.rgb * input.color.rgb;
+//     material.opacity  = tex.a * input.color.a * flicker;
+// flickerMap is srgb="false", so it is read raw, unlike emissiveMap
+void Hologram( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float t = i.Time;
+	float flicker = i.Sample( FlickerMap, float2( t * FlickerSpeed, 0.0 ), Ns2Wrap ).r;
+	float4 tex = i.Sample( EmissiveMap, i.Uv + t * float2( XScroll, YScroll ), Ns2Wrap );
+
+	o.Emission = Ns2SrgbToLinear( tex.rgb ) * i.Varyings.Color.rgb;
+	o.Opacity = tex.a * i.Varyings.Color.a * flicker;
+	o.Additive = true;
+}

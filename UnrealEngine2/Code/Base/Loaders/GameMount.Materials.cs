@@ -11,7 +11,8 @@ public abstract partial class GameMount
 {
 	internal static void SetCombiner( Material material, int mode )
 	{
-		material.SetFeature( "F_UE2_LAYERS", mode switch { 0 or 6 => 0, 3 => 2, _ => 1 } );
+		// An environment material reads its combined diffuse input through EnvironmentMode and DiffuseInput.
+		if ( !IsEnvironment( material ) ) material.Set( "Layers", mode switch { 0 or 6 => 0, 3 => 2, _ => 1 } );
 		material.Set( "g_nCombiner", mode );
 	}
 
@@ -43,12 +44,49 @@ public abstract partial class GameMount
 		? AssetUri( package, "materials", "Engine/DefaultTexture", "vmat" )
 		: MaterialUri( package, slot, owner ) );
 
-	const string EnvironmentShader = "shaders/ue2/environment.shader";
+	// One surface draws every UE2 material: bitmaps, combiners and shaders, and environment maps (IsEnvironment).
 	const string SurfaceShader = "shaders/ue2/finalblend.shader";
+
+	static bool IsSurface( Material material ) => material?.ShaderName == SurfaceShader;
+	static bool IsEnvironment( Material material ) => IsSurface( material ) && material.GetVector4( "IsEnvironment" ).x != 0;
+	// What finalblend.shader drew before environment.shader merged into it
+	static bool IsBlendSurface( Material material ) => IsSurface( material ) && !IsEnvironment( material );
+	// What texenvmap.shader drew: a TexEnvMap alone, whose reflection is its colour
+	static bool IsTextureEnvironment( Material material ) => IsEnvironment( material ) && EnvironmentMode( material ) == 0;
+
+	// Every texture the surface reads, besides Color and EnvironmentCube (an unset cube reads black). A material made in code
+	// reads the error texture for one it doesn't set.
+	static readonly string[] SurfaceTextures =
+	[
+		"g_tLayer2", "g_tLayerMask", "g_tOverlay", "g_tStage3", "g_tStage4", "g_tStage5", "g_tStage6", "g_tStage7", "g_tStage8",
+		"g_tUE2Detail", "g_tIlluminationColor", "g_tIlluminationMask", "g_tOpacity", "g_tBspLightmap", "g_tEnvironment",
+		"g_tBaseColor", "g_tSpecularityMask"
+	];
+
+	static void FillSurfaceTextures( Material material )
+	{
+		foreach ( var name in SurfaceTextures ) material.Set( name, Texture.White );
+	}
+
+	internal static Material CreateSurface( string path, bool environment = false )
+	{
+		var material = Material.Create( path, SurfaceShader );
+		material.Set( "g_tColor", Texture.White );
+		FillSurfaceTextures( material );
+		if ( environment ) material.Set( "IsEnvironment", true );
+		return material;
+	}
+
+	// An animated bitmap's frames: the surface reads the array by its bindless slot. g_tFrames keeps it for copies.
+	static void SetFrames( Material material, Texture frames )
+	{
+		material.Set( "g_tFrames", frames );
+		material.Set( "FramesSlot", frames?.Index ?? 0 );
+	}
 
 	static Material VertexSpecular( string path )
 	{
-		var material = Material.Create( path, EnvironmentShader );
+		var material = CreateSurface( path, environment: true );
 		material.Set( "g_bVertexSpecular", true );
 		return material;
 	}
@@ -57,20 +95,22 @@ public abstract partial class GameMount
 	static Material WhiteSurface => Material.Load( "materials/dev/primary_white.vmat" );
 	static Material CreateLitBitmap( string path ) => WhiteSurface.CreateCopy( path );
 
-	static Material WithVertexLighting( Material source )
+	static Material WithVertexLighting( Material source, string path = null )
 	{
-		if ( source.ShaderName != SurfaceShader && source.ShaderName != WhiteSurface.ShaderName ) return source;
-		var material = CopySurfaceMaterial( source );
+		if ( !IsBlendSurface( source ) && source.ShaderName != WhiteSurface.ShaderName ) return source;
+		var material = CopySurfaceMaterial( source, path );
 		material.Set( "g_bVertexLighting", true );
 		return material;
 	}
 
-	static Material CopySurfaceMaterial( Material source )
+	static Material CopySurfaceMaterial( Material source, string path = null )
 	{
-		var material = source.CreateCopy();
+		var material = source.CreateCopy( path );
 		if ( source.ShaderName == WhiteSurface.ShaderName )
 		{
+			// Color comes with the copy
 			material.Shader = Shader.Load( SurfaceShader );
+			FillSurfaceTextures( material );
 			var blend = source.GetFeature( "F_TRANSLUCENT" ) == 0 ? FrameBufferBlending.Overwrite : FrameBufferBlending.AlphaBlend;
 			SetSurfaceFlags( material, blend, false, source.GetFeature( "F_RENDER_BACKFACES" ) != 0 );
 		}
@@ -79,14 +119,14 @@ public abstract partial class GameMount
 
 	static void CopyFrameSequence( Material source, Material material )
 	{
-		material.Set( "g_tFrames", source.GetTexture( "g_tFrames" ) );
+		SetFrames( material, source.GetTexture( "g_tFrames" ) );
 		material.Set( "g_flFrameClock", source.GetVector4( "g_flFrameClock" ).x );
 		material.Set( "g_vFrameTiming", source.GetVector4( "g_vFrameTiming" ) );
 	}
 
 	static void SetDetail( Material material, Texture texture, float scale )
 	{
-		if ( material.ShaderName == EnvironmentShader ) material.Set( "g_bUseDetail", true );
+		if ( IsEnvironment( material ) ) material.Set( "g_bUseDetail", true );
 		else SetCombiner( material, 6 );
 		material.Set( "g_tUE2Detail", texture );
 		material.Set( "g_flDetailScale", scale );
@@ -95,13 +135,13 @@ public abstract partial class GameMount
 	static void SetSurfaceFlags( Material material, FrameBufferBlending blend, bool masked, bool twoSided )
 	{
 		bool translucent = blend != FrameBufferBlending.Overwrite;
-		if ( material.ShaderName is SurfaceShader or EnvironmentShader )
+		if ( IsSurface( material ) )
 		{
-			material.SetFeature( "F_UE2_WRITE_DEPTH", translucent ? 0 : 1 );
-			material.SetFeature( "F_UE2_BLEND", (int)blend );
-			material.Set( "g_flAlphaRef", masked ? 0.5f : -1f );
+			material.SetFeature( "F_WRITE_DEPTH", translucent ? 0 : 1 );
+			material.SetFeature( "F_BLENDING", (int)blend );
+			if ( masked ) material.Set( "g_flAlphaTestReference", 0.5f );
 		}
-		else material.SetFeature( "F_ALPHA_TEST", masked ? 1 : 0 );
+		material.SetFeature( "F_ALPHA_TEST", masked ? 1 : 0 );
 		material.SetFeature( "F_TRANSLUCENT", translucent ? 1 : 0 );
 		material.SetFeature( "F_RENDER_BACKFACES", twoSided ? 1 : 0 );
 	}
@@ -138,17 +178,13 @@ public abstract partial class GameMount
 			if ( color is not { IsError: false } ) return null;
 			var detailTexture = detail != 0 && package.ClassName( detail ) == "Texture"
 				? Texture.Load( Host.BitmapUri( package, detail, System.IO.Path.GetFileNameWithoutExtension( file ) ) ) : null;
-			var material = !masked && !animated && address == 0 && detailTexture is not { IsError: false } ? CreateLitBitmap( Path ) : Material.Create( Path, SurfaceShader );
+			var material = !masked && !animated && address == 0 && detailTexture is not { IsError: false } ? CreateLitBitmap( Path ) : CreateSurface( Path );
 			if ( detailTexture is { IsError: false } ) SetDetail( material, detailTexture, detailScale );
 			if ( address != 0 )
 			{
+				// Bit 0 clamps u, bit 1 clamps v
 				material.Attributes.Set( "UE2Clamped", true );
-				material.Attributes.Set( "UE2BitmapSampler", new SamplerState
-				{
-					Filter = FilterMode.Anisotropic,
-					AddressModeU = (address & 1) != 0 ? TextureAddressMode.Clamp : TextureAddressMode.Wrap,
-					AddressModeV = (address & 2) != 0 ? TextureAddressMode.Clamp : TextureAddressMode.Wrap
-				} );
+				material.Set( "BitmapAddress", address );
 			}
 			if ( animated )
 			{
@@ -156,7 +192,7 @@ public abstract partial class GameMount
 				var frames = Texture.CreateArray( sequence.Width, sequence.Height, count, PixelFormat( sequence.Format ) )
 					.WithMips( sequence.Levels ).WithData( sequence.Pixels ).WithStaticUsage().Finish();
 				material.Set( "g_nAnimatedLayer", 1 );
-				material.Set( "g_tFrames", frames );
+				SetFrames( material, frames );
 				material.Set( "g_flFrameClock", (float)TextureAnimationFrame.Register( minRate, maxRate ) );
 				material.Set( "g_vFrameTiming", new Vector4( maxRate, count, loop, primeCount ) );
 			}
@@ -257,9 +293,10 @@ public abstract partial class GameMount
 
 	sealed class EnvironmentMaterial( string file, UnrealPackage package, UnrealPackage.Export export ) : ResourceLoader<GameMount>
 	{
-		protected override object Load() => Build( Path, "shaders/ue2/texenvmap.shader" );
+		protected override object Load() => Build( Path );
 
-		public Material Build( string path, string shader, bool specular = false )
+		// EnvironmentMode 0: the reflection alone, as the material's colour
+		public Material Build( string path, bool specular = false )
 		{
 			using var stream = Host.files.OpenRead( file );
 			using var reader = new ExportReader( stream, package, export );
@@ -278,9 +315,8 @@ public abstract partial class GameMount
 			string owner = System.IO.Path.GetFileNameWithoutExtension( file );
 			var texture = Texture.Load( Host.BitmapUri( package, input, owner ) );
 			if ( texture is not { IsError: false } ) return null;
-			var material = Material.Create( path, shader );
-			if ( shader == EnvironmentShader ) material.SetFeature( "F_UE2_WRITE_DEPTH", 1 );
-			material.SetFeature( shader == EnvironmentShader ? "F_UE2_CUBE" : "F_CUBE", type == "Cubemap" ? 1 : 0 );
+			var material = CreateSurface( path, environment: true );
+			material.Set( "Cube", type == "Cubemap" );
 			material.Set( "g_bCameraSpace", space == 1 );
 			material.Set( type == "Cubemap" ? "g_tEnvironmentCube" : "g_tEnvironment", texture );
 			return material;
@@ -308,13 +344,13 @@ public abstract partial class GameMount
 			string owner = System.IO.Path.GetFileNameWithoutExtension( file );
 			var source = Material.Load( Host.MaterialUri( package, blend.Material, owner ) );
 			if ( source?.GetTexture( "g_tColor" ) is not { IsError: false } texture ) return null;
-			var material = blended && source.ShaderName is not (SurfaceShader or EnvironmentShader)
-				? Material.Create( Path, SurfaceShader ) : source.CreateCopy( Path );
-			if ( material.ShaderName is SurfaceShader or EnvironmentShader )
+			var material = blended && !IsSurface( source ) ? CreateSurface( Path ) : source.CreateCopy( Path );
+			// The surface tests alpha blended or not (blended, in its colour pass); the lit bitmap only when opaque
+			bool alphaTest = blend.AlphaTest && (!blended || IsSurface( material ));
+			if ( IsSurface( material ) )
 			{
-				material.SetFeature( "F_UE2_BLEND", (int)blend.Blending );
-				material.SetFeature( "F_UE2_WRITE_DEPTH", blend.ZWrite ? 1 : 0 );
-				material.Set( "g_flAlphaRef", blend.AlphaTest ? blend.AlphaRef / 255f : -1f );
+				material.SetFeature( "F_BLENDING", (int)blend.Blending );
+				material.SetFeature( "F_WRITE_DEPTH", blend.ZWrite ? 1 : 0 );
 				material.Set( "g_tColor", texture );
 				if ( package.ClassName( blend.Material ) is "TexPanner" or "TexScaler" )
 				{
@@ -324,16 +360,16 @@ public abstract partial class GameMount
 				}
 			}
 			material.SetFeature( "F_TRANSLUCENT", blended ? 1 : 0 );
-			material.SetFeature( "F_ALPHA_TEST", !blended && blend.AlphaTest ? 1 : 0 );
+			material.SetFeature( "F_ALPHA_TEST", alphaTest ? 1 : 0 );
 			material.SetFeature( "F_RENDER_BACKFACES", blend.TwoSided ? 1 : 0 );
-			if ( !blended && blend.AlphaTest ) material.Set( "g_flAlphaTestReference", blend.AlphaRef / 255f );
+			if ( alphaTest ) material.Set( "g_flAlphaTestReference", blend.AlphaRef / 255f );
 			return material;
 		}
 	}
 
 	sealed class VertexColorMaterial : ResourceLoader<GameMount>
 	{
-		protected override object Load() => Material.Load( "materials/default/vertex_color.vmat" ).CreateCopy( Path );
+		protected override object Load() => WithVertexLighting( WhiteSurface, Path );
 	}
 
 	sealed class MaterialReference( string file, UnrealPackage package, UnrealPackage.Export export, bool opacityModifier ) : ResourceLoader<GameMount>
@@ -403,8 +439,7 @@ public abstract partial class GameMount
 			int color = shader.Diffuse != 0 ? shader.Diffuse : shader.SelfIllumination;
 			if ( color == 0 && shader.Blending == OutputBlending.Invisible )
 			{
-				var invisible = Material.Create( Path, SurfaceShader );
-				invisible.Set( "g_tColor", Texture.White );
+				var invisible = CreateSurface( Path );
 				SetSurfaceFlags( invisible, FrameBufferBlending.Invisible, false, shader.TwoSided );
 				return invisible;
 			}
@@ -451,7 +486,7 @@ public abstract partial class GameMount
 			if ( material is null || !ApplyIllumination( material, shader, owner, color ) ) return null;
 			if ( vertexOpacity )
 			{
-				if ( material.ShaderName != SurfaceShader ) return null;
+				if ( !IsBlendSurface( material ) ) return null;
 				material.Set( "g_bVertexOpacity", true );
 			}
 			else if ( separateOpacity )
@@ -475,7 +510,7 @@ public abstract partial class GameMount
 				if ( detail is not { IsError: false } ) return null;
 				SetDetail( material, detail, shader.DetailScale );
 			}
-			else if ( material.ShaderName == EnvironmentShader && Combiner( source ) == 6 )
+			else if ( IsEnvironment( material ) && Combiner( source ) == 6 )
 			{
 				SetDetail( material, source.GetTexture( "g_tUE2Detail" ), source.GetVector4( "g_flDetailScale" ).x );
 			}
@@ -488,7 +523,7 @@ public abstract partial class GameMount
 		{
 			if ( shader.SelfIllumination == 0 ) return true;
 			int mode = shader.SelfIlluminationMask == 0 ? 1 : shader.SelfIlluminationMask == color ? 2 : 3;
-			if ( material.ShaderName == EnvironmentShader && shader.Specular == 0 ) return false;
+			if ( IsEnvironment( material ) && shader.Specular == 0 ) return false;
 			if ( mode == 3 )
 			{
 				int reference = shader.SelfIlluminationMask;
@@ -496,7 +531,7 @@ public abstract partial class GameMount
 				if ( AnimatedLayer( bitmap ) == 1 )
 				{
 					mode = 4;
-					material.Set( "g_tIlluminationFrames", bitmap.GetTexture( "g_tFrames" ) );
+					material.Set( "IlluminationFramesSlot", bitmap.GetTexture( "g_tFrames" )?.Index ?? 0 );
 					material.Set( "g_vIlluminationTiming", bitmap.GetVector4( "g_vFrameTiming" ) );
 					material.Set( "g_flIlluminationClock", bitmap.GetVector4( "g_flFrameClock" ).x );
 				}
@@ -526,9 +561,9 @@ public abstract partial class GameMount
 
 		Material BuildColor( UnrealShader shader, string owner, Material source, Texture image, bool separateOpacity )
 		{
-			bool custom = source.ShaderName is SurfaceShader or EnvironmentShader;
+			bool custom = IsSurface( source );
 			bool needsSurface = shader.Detail != 0 || separateOpacity || shader.SelfIllumination != 0 || shader.Blending > OutputBlending.Masked;
-			var material = needsSurface && !custom ? Material.Create( Path, SurfaceShader ) : source.CreateCopy( Path );
+			var material = needsSurface && !custom ? CreateSurface( Path ) : source.CreateCopy( Path );
 			if ( needsSurface && !custom ) material.Set( "g_tColor", image );
 			return material;
 		}
@@ -542,7 +577,7 @@ public abstract partial class GameMount
 			if ( combined && animated ) return null;
 			if ( !combined && input is not ("Texture" or "ConstantColor" or "WetTexture" or "TexOscillator" or "TexRotator" or "TexPanner" or "TexScaler")
 				|| source.Attributes.GetBool( "UE2Clamped" )
-				|| source.ShaderName == SurfaceShader && input != "Texture" && !combined && !animated && source.GetVector4( "g_nUVMotion" ).x == 0
+				|| IsBlendSurface( source ) && input != "Texture" && !combined && !animated && source.GetVector4( "g_nUVMotion" ).x == 0
 					&& Combiner( source ) != 6 ) return null;
 			string specularType = package.ClassName( shader.Specular );
 			int mode = shader.SpecularityMask == 0 ? 1 : shader.SpecularityMask == shader.Diffuse ? 2 : 3;
@@ -560,13 +595,13 @@ public abstract partial class GameMount
 			else if ( specularType == "VertexColor" ) material = VertexSpecular( Path );
 			else if ( specularType == "TexEnvMap" && Host.GetByPath( specularPath ) is EnvironmentMaterial env )
 			{
-				material = env.Build( Path, EnvironmentShader, specular: true );
+				material = env.Build( Path, specular: true );
 				if ( material is null ) return null;
 			}
 			else if ( specularType == "Combiner" )
 			{
 				material = Material.Load( specularPath )?.CreateCopy( Path );
-				if ( material?.ShaderName != EnvironmentShader ) return null;
+				if ( !IsEnvironment( material ) ) return null;
 				if ( EnvironmentMode( material ) is not (4 or 5) || input != "Texture" || animated || shader.SelfIllumination != 0 ) return null;
 				material.Set( "g_nEnvironmentMode", 6 );
 				material.Set( "g_tBaseColor", diffuse );
@@ -578,7 +613,7 @@ public abstract partial class GameMount
 				var specular = Host.ReadBitmapInput( package, shader.Specular, owner, out var coords );
 				if ( specular?.GetTexture( "g_tColor" ) is not { IsError: false } bitmap
 					|| AnimatedLayer( specular ) != 0 || specular.Attributes.GetBool( "UE2Clamped" ) ) return null;
-				material = Material.Create( Path, EnvironmentShader );
+				material = CreateSurface( Path, environment: true );
 				material.Set( "g_tEnvironment", bitmap );
 				material.Set( "g_bBitmapCoordinates", true );
 				material.Set( "g_vSpecularUV", new Vector4( coords.Scale.x, coords.Scale.y, coords.Offset.x, coords.Offset.y ) );
@@ -645,10 +680,10 @@ public abstract partial class GameMount
 			if ( alphaBlend && material.GetFeature( "F_TRANSLUCENT" ) == 0 )
 			{
 				material.SetFeature( "F_TRANSLUCENT", 1 );
-				if ( material.ShaderName is SurfaceShader or EnvironmentShader )
+				if ( IsSurface( material ) )
 				{
-					material.SetFeature( "F_UE2_BLEND", (int)FrameBufferBlending.AlphaBlend );
-					material.SetFeature( "F_UE2_WRITE_DEPTH", 0 );
+					material.SetFeature( "F_BLENDING", (int)FrameBufferBlending.AlphaBlend );
+					material.SetFeature( "F_WRITE_DEPTH", 0 );
 				}
 			}
 			material.Set( "g_flOpacityScale", (color >> 24) / 255f );

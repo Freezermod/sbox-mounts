@@ -138,15 +138,28 @@ public sealed class PowderBlindness : Component
 		if ( _overlay is null )
 		{
 			_overlay = new CommandList( "Make-Up Kit blindness" );
-			var material = Material.Load( "mount://bgt/materials/effects/blinded.vmt.vmat" ).CreateCopy();
-			material.SetFeature( "F_SOURCE_SCREEN_OVERLAY", 1 );
-			material.SetFeature( "F_SOURCE_IGNORE_Z", 1 );
-			_overlay.Blit( material );
+			_overlay.Blit( ScreenOverlay( Material.Load( "mount://bgt/materials/effects/blinded.vmt.vmat" ) ) );
 		}
 		_camera.AddCommandList( _overlay, Stage.AfterPostProcess, 0 );
 	}
 
 	protected override void OnDisabled() => StopEffects();
+
+	// The UnlitTwoTexture material blitted over the screen: unlittwotexture.shader draws in the world, so its overlay form
+	// takes the material's textures, tint and blending
+	static Material ScreenOverlay( Material source )
+	{
+		var material = Material.FromShader( "shaders/source1/unlittwotexture_overlay.shader" );
+		foreach ( var feature in new[] { "F_TRANSLUCENT", "F_ADDITIVE_BLEND", "F_SOURCE_ALPHA_BLEND" } )
+			material.SetFeature( feature, source.GetFeature( feature ) );
+		foreach ( var texture in new[] { "g_tColor", "g_tTexture2" } )
+			material.Set( texture, source.GetTexture( texture ) ?? Texture.White );
+		foreach ( var vector in new[] { "g_vSourceColorTint", "g_vSourceBaseTransformU", "g_vSourceBaseTransformV", "g_vSourceTexture2TransformU",
+			"g_vSourceTexture2TransformV", "g_vSourceBaseScroll", "g_vSourceTexture2Scroll" } )
+			material.Set( vector, (Vector3)source.GetVector4( vector ) );
+		material.Set( "g_flSourceAlpha", source.GetVector4( "g_flSourceAlpha" ).x );
+		return material;
+	}
 
 	void StopEffects()
 	{

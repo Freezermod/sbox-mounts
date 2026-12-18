@@ -1,99 +1,92 @@
-// HEADER: Description = "Source 1 model modulation";
+// Source's Modulate: what's behind it times its texture (twice it with $mod2x), faded towards no change by its alpha.
+import sbox.surface.v1;
 
-#include "sbox/pass.slangh"
+#include "source_surface.slangh"
 
-Mode( Forward );
-Feature( F_RENDER_BACKFACES, 0..1, "Rendering" );
-Feature( F_TRANSLUCENT, 0..1, "Transparency" );
-Feature( F_SOURCE_MOD2X, 0..1, "Source 1" );
-Feature( F_SOURCE_WRITEZ, 0..1, "Source 1" );
-Feature( F_SOURCE_PROXIES, 0..1, "Source 1" );
-Feature( F_SOURCE_TEXTURE_ANIMATION, 0..1, "Source 1" );
-
-#define CUSTOM_MATERIAL_INPUTS
-#define S_UNLIT 1
-#define S_TRANSLUCENT 1
-#include "sbox/shared.slangh"
-
-struct VertexInput
+[VertexLayout( VertexLayout.Common ), Stream( Stream.Color ), Blend( BlendMode.Multiply ), NoDepthWrite]
+public struct Modulate : ISurface
 {
-	#include "sbox/common_vertex_input.slangh"
-	float4 vSourceColor : COLOR0 < Semantic( Color ); >;
-};
+	typealias Varyings = SourceColorVaryings;
 
-struct PixelInput
-{
-	#include "sbox/common_pixel_input.slangh"
-	float4 vSourceColor : COLOR0;
-	nointerpolation float flSourceFrame : TEXCOORD16;
-};
+	[Srgb( false )] Texture2D Color;
+	Texture2D SourceProxyProgram;
 
-#if ( PROGRAM == VFX_PROGRAM_VS )
-#include "sbox/vertex.slangh"
-#include "uv.hlsl"
-#include "alpha.hlsl"
-#include "frames.hlsl"
+	[Feature] bool Translucent;
+	[Feature, Blend( BlendMode.Mod2x )] bool SourceMod2x;
+	[Feature, ParameterKey( "SourceWritez" ), DepthWrite] bool SourceWriteDepth;
+	[Feature, TwoSided] bool RenderBackfaces;
+	[Feature] bool SourceProxies;
 
-float3 g_vSourceColorTint < Default3( 1, 1, 1 ); >;
-float g_flSourceVertexColor < Default( 0 ); >;
-float3 g_vSourceBaseTransformU < Default3( 1, 0, 0 ); >;
-float3 g_vSourceBaseTransformV < Default3( 0, 1, 0 ); >;
-float3 g_vSourceBaseScroll < Default3( 0, 0, 1 ); >;
+	// The texture's sampling (SourceSample), and its frames by bindless slot when it animates
+	int ColorSampling;
+	int SourceColorFrames;
+	[Attribute( "SourceEntityHeat" )] float SourceEntityHeat;
 
-[shader( "vertex" )] PixelInput MainVs( VertexInput v )
-{
-	PixelInput i = ProcessVertex( v );
-	i.flSourceFrame = SourceFrame();
-	i.vTextureCoords.xy = SourceUv( i.vTextureCoords.xy, g_vSourceBaseTransformU, g_vSourceBaseTransformV, g_vSourceBaseScroll, g_vSourceBaseProxyU, g_vSourceBaseProxyV );
-	i.vSourceColor = float4( SourceProxyVector( g_vSourceColorTint, g_vSourceColorTintProxy ), SourceAlpha() )
-		* lerp( float4( 1, 1, 1, 1 ), v.vSourceColor, g_flSourceVertexColor );
-	return FinalizeVertex( i );
-}
-#endif
+	float3 SourceColorTint = 1;
+	float SourceVertexColor;
+	float SourceTextureAlphaPresent = 1;
+	float3 SourceBaseTransformU = float3( 1, 0, 0 );
+	float3 SourceBaseTransformV = float3( 0, 1, 0 );
+	float3 SourceBaseScroll = float3( 0, 0, 1 );
+	bool FogEnabled = true;
 
-#if ( PROGRAM == VFX_PROGRAM_PS )
-#define DEPTH_STATE_ALREADY_SET
-#define BLEND_MODE_ALREADY_SET
-#define CULL_MODE_ALREADY_SET
-#include "sbox/pixel.slangh"
-#include "frames.hlsl"
+	// alpha.hlsl's and frames.hlsl's: a wave with a period (x) waves the alpha; more than one frame (y) animates the texture
+	float SourceAlpha = 1;
+	float4 SourceAlphaSine;
+	float4 SourceTextureAnimation;
 
-BoolAttribute( DoNotCastShadows, true );
-BoolAttribute( renderbackfaces, F_RENDER_BACKFACES != 0 );
-RenderState( DepthEnable, true );
-RenderState( DepthFunc, GREATER_EQUAL );
-RenderState( DepthWriteEnable, F_SOURCE_WRITEZ != 0 );
-RenderState( BlendEnable, true );
-RenderState( SrcBlend, DEST_COLOR );
-RenderState( DstBlend, F_SOURCE_MOD2X ? SRC_COLOR : ZERO );
-RenderState( CullMode, F_RENDER_BACKFACES ? NONE : BACK );
-float g_flSourceFogTarget < Default( 1 ); >;
-// Preserve destination alpha; Source's optional depth-in-alpha is not used here.
-RenderState( ColorWriteEnable0, RGB );
+	float SourceProxyCount;
+	float SourceAlphaProxy = -1;
+	float SourceFrameProxy = -1;
+	float3 SourceColorTintProxy = -1;
+	float3 SourceBaseProxyU = -1;
+	float3 SourceBaseProxyV = -1;
 
-SamplerState g_sSourceWrap < Attribute( "g_tColorSampler" ); Filter( ANISO ); AddressU( WRAP ); AddressV( WRAP ); >;
-CreateInputTexture2D( SourceColor, Linear, 8, "None", "_color", "Source 1", Default4( 1, 1, 1, 1 ) );
-#if S_SOURCE_TEXTURE_ANIMATION
-	Texture2DArray g_tColor < Channel( RGBA, Box( SourceColor ), Linear ); OutputFormat( DXT5 ); SrgbRead( false ); >;
-#else
-	Texture2D g_tColor < Channel( RGBA, Box( SourceColor ), Linear ); OutputFormat( DXT5 ); SrgbRead( false ); >;
-#endif
-TextureAttribute( RepresentativeTexture, g_tColor );
-float g_flSourceTextureAlphaPresent < Default( 1 ); >;
+#define SOURCE_SURFACE_ALPHA 1
+#define SOURCE_SURFACE_FRAMES 1
+#include "source_surface_methods.slangh"
 
-[shader( "pixel" )] float4 MainPs( PixelInput i ) : SV_Target0
-{
-	float4 texel = g_tColor.Sample( g_sSourceWrap, SourceFrameUv( i.vTextureCoords.xy, i.flSourceFrame ) );
-	texel.a = lerp( 1, texel.a, g_flSourceTextureAlphaPresent );
-	float4 result = saturate( texel * i.vSourceColor );
-	// Both Source blend modes mix alpha against half gray.
-	result.rgb = lerp( float3( 0.5, 0.5, 0.5 ), result.rgb, result.a );
-	if ( g_bFogEnabled )
+	// The colour the destination is multiplied by: the texture times the tint, alpha and optionally the vertex colour, with
+	// both blend modes mixing it against half gray by its alpha
+	float4 Modulation( SurfaceInput<Varyings> i )
 	{
-		float3 world = i.vPositionWithOffsetWs.xyz + g_vHighPrecisionLightingOffsetWs.xyz;
-		float visibility = Fog::ModulationTransmittance( world, i.vPositionSs.xy );
-		result.rgb = lerp( g_flSourceFogTarget, result.rgb, saturate( visibility ) );
+		float time = i.Time;
+		float2 uv = SourceUv( i.Uv, SourceBaseTransformU, SourceBaseTransformV, SourceBaseScroll, SourceBaseProxyU, SourceBaseProxyV, time );
+		float4 texel;
+		if ( SourceTextureAnimation.y > 1 )
+			texel = SourceSampleFrames( Bindless::GetTexture2DArray( SourceColorFrames ), float3( uv, FrameOf( time ) ), ColorSampling );
+		else
+			texel = SourceSample( Color, uv, ColorSampling );
+		texel.a = lerp( 1, texel.a, SourceTextureAlphaPresent );
+		float4 modulation = float4( ProxyVector( SourceColorTint, SourceColorTintProxy, time ), AlphaOf( time ) )
+			* lerp( float4( 1, 1, 1, 1 ), i.Varyings.Color, SourceVertexColor );
+		float4 result = saturate( texel * modulation );
+		result.rgb = lerp( float3( 0.5, 0.5, 0.5 ), result.rgb, result.a );
+		return result;
 	}
-	return result;
-}
+
+	public void Evaluate( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+	{
+		float4 result = Modulation( i );
+		o.Albedo = result.rgb;
+		o.Opacity = result.a;
+		o.Unlit = true;
+		o.Fog = false;
+	}
+
+	// Fog fades the modulation towards the colour that leaves what's behind it as it is
+	public float4 Shade<L : ISurfaceLighting>( SurfaceInput<Varyings> i, L lighting, inout SurfaceOutput o )
+	{
+#if PROGRAM != VFX_PROGRAM_VS
+		float4 result = Modulation( i );
+		if ( FogEnabled && lighting.FogEnabled() )
+		{
+			float visibility = Fog::ModulationTransmittance( i.Position, i.ScreenPosition.xy );
+			result.rgb = lerp( SourceMod2x ? 0.5 : 1.0, result.rgb, saturate( visibility ) );
+		}
+		return result;
+#else
+		return 0;
 #endif
+	}
+}

@@ -1,8 +1,0 @@
-Layer0
-{
-	shader "shaders/ns2/shaders/gui/menu/gaussianblurx.shader"
-	BaseTexture "[1 1 1 1]"
-	g_flBlurRadius "0.0"
-	g_flScaleFactorX "1.0"
-	g_flRcpFrameX "1.0"
-}

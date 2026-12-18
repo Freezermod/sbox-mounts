@@ -1,0 +1,501 @@
+// Methods of Ns2Translucent (translucent.shader): the refraction helpers, then one method per ported surface_shader.
+
+//=============================================================================
+// Spark's screen-space refraction (core/renderer/Deferred.hlsl, Refraction.hlsl, Deferred.render_setup), as
+// ns2_refract.hlsl ported it. A surface shader never samples the scene: it writes material.ssDistortion (a normalised
+// screen uv offset) and material.transmissionColor, and the renderer resolves them in three passes:
+//  1. WriteRefractionMap adds ssDistortion * opacity and the refractor's depth into a refraction buffer (no colour, no
+//     depth write);
+//  2. a fullscreen pass warps the already lit scene by it, accepting a warped sample only if what it pulls in lies
+//     BEHIND the refractor (biased so the view model never distorts, the bias fading out with distance);
+//  3. WriteTransmission multiplies the destination by lerp( 1, transmissionColor, opacity ).
+// Over a refractor's own pixels that is warp( scene, ssDistortion * opacity ) * lerp( 1, transmissionColor, opacity ),
+// which TranslucentRefract evaluates against the frame-buffer copy. The depth rejection is the part that must be kept.
+//=============================================================================
+
+float3 TranslucentSampleScene( float2 positionSs )
+{
+#if PROGRAM != VFX_PROGRAM_VS
+	float2 uv = CalculateViewportUv( positionSs ) * g_vFrameBufferCopyInvSizeAndUvScale.zw;
+	return TranslucentFrameBuffer.SampleLevel( TranslucentTrilinearMirror, uv, 0 ).rgb;
+#else
+	return 0;
+#endif
+}
+
+// PerformRefraction's single sample path with its depth test. Spark tunes the bias in metres.
+float3 TranslucentWarpScene( SurfaceInput<Varyings> i, float2 ssDistortion )
+{
+#if PROGRAM != VFX_PROGRAM_VS
+	float2 positionSs = i.ScreenPosition.xy;
+	float2 distortedSs = positionSs + ssDistortion / g_vInvViewportSize;
+
+	float refractorDepth = Depth::Linearize( i.ScreenPosition.z, positionSs );
+	float distortedDepth = Depth::GetLinear( distortedSs );
+
+	const float biasDepth1 = 0.75 * NS2_METRE;
+	const float biasDepth2 = 1.25 * NS2_METRE;
+	const float maxBias = 0.75 * NS2_METRE;
+
+	float bias = saturate( ( distortedDepth - biasDepth2 ) / ( biasDepth1 - biasDepth2 ) ) * maxBias;
+	bool valid = ( distortedDepth - refractorDepth ) >= bias;
+
+	return TranslucentSampleScene( valid ? distortedSs : positionSs );
+#else
+	return 0;
+#endif
+}
+
+float3 TranslucentRefract( SurfaceInput<Varyings> i, float2 ssDistortion, float3 transmissionColor, float opacity )
+{
+	float3 scene = TranslucentWarpScene( i, ssDistortion * opacity );
+	return scene * lerp( float3( 1, 1, 1 ), transmissionColor, opacity );
+}
+
+// Spark scales a tangent-space normal by the view-space tangent/binormal to get a screen offset: here the perturbation is
+// rotated into world then view space, whose x/y are screen right and up (screen v runs down, hence -y). distort and
+// web_distort write that flip by hand; water_refract and the vtxcolor distort family omit it in the original and are
+// ported as authored. Magnitudes stay in the materials' own constants (~0.01), as Spark tuned them.
+float2 TranslucentDistortionToScreen( float3 tsNormal, float3 tangentU, float3 tangentV )
+{
+	float3 vsPerturb = Vector3WsToVs( tsNormal.x * tangentU + tsNormal.y * tangentV );
+	return float2( vsPerturb.x, -vsPerturb.y );
+}
+
+// A refractor's output: it writes no colour or depth of its own in Spark, so it replaces its pixels (Blend Opaque) with
+// the composite, unlit and unfogged as the old ports returned it
+void TranslucentReplace( inout SurfaceOutput o, float3 color )
+{
+	o.Unlit = true;
+	o.Fog = false;
+	o.Albedo = 0;
+	o.Emission = color;
+	o.Opacity = 1;
+}
+
+//=============================================================================
+// ns2.hlsl's Ns2ApplyTranslucentGlass. A <param name="translucent">true</param> surface is not lit by the deferred pass:
+// Deferred.shader_template swaps WriteDeferred for ForwardShadingProbe (one/one), so the composite is
+//     dst = dst * lerp( 1, transmissionColor, opacity ) + emissive * opacity + env( reflect, gloss ) * specular
+// albedo is dead (no diffuse term), opacity only scales the emissive and the transmission lerp, and the surface is
+// ADDITIVE: an alpha blend would turn clear glass into a black pane. Black albedo through the spec/gloss solver leaves only
+// the specular reflection and the emission. Every additive one leaves transmissionColor at 1, so that multiply is dropped.
+//=============================================================================
+void TranslucentGlass( inout SurfaceOutput o, float3 specular, float gloss, float3 emissive, float opacity )
+{
+	Ns2SpecularGloss( o, float3( 0, 0, 0 ), specular, gloss );
+	o.Emission = emissive * opacity;
+	o.Opacity = 1;
+	o.AmbientOcclusion = 1;
+	o.TintMask = 1;
+}
+
+float3 TranslucentNormal( SurfaceInput<Varyings> i, float4 texel )
+{
+	return Ns2NormalToWorld( Ns2DecodeNormal( texel ), i.Normal, i.TangentU, i.TangentV );
+}
+
+// The 2em_1norm_scroll_distort_vtxcolor family: two scrolling emissive layers over a distortion from two crossed samples
+// of one normal map. Vertex colour is three controls, not a tint: R fades emissive 1, G emissive 2, B the refraction.
+// *Coord is (tile U, tile V, scroll U, scroll V); normCoord is (weight 1, weight 2, scroll 1, scroll 2), the first
+// sample tiled 2x scrolling in U, the second 1x scrolling in V. speed scales only the emissive scroll.
+void TranslucentScrollDistort( SurfaceInput<Varyings> i, inout SurfaceOutput o, float speed )
+{
+	float2 uv = i.Uv;
+	float4 color = i.Varyings.Color;
+	float2 offset = float2( i.Time, 0.0 );
+
+	float3 tsNormal =
+		NormCoord.r * Ns2DecodeNormal( i.Sample( NormalMap, uv * 2.0 + offset * NormCoord.b, Ns2Wrap ) ) +
+		NormCoord.g * Ns2DecodeNormal( i.Sample( NormalMap, uv + offset.yx * NormCoord.a, Ns2Wrap ) );
+
+	float2 distortion = TranslucentDistortionToScreen( tsNormal, i.TangentU, i.TangentV ) * ( color.b * NormIntensity );
+
+	float3 emiss1 = Ns2SrgbToLinear( i.Sample( EmissiveMap1, uv * Em1Coord.rg + i.Time * Em1Coord.ba * speed, Ns2Wrap ).rgb );
+	float3 emiss2 = Ns2SrgbToLinear( i.Sample( EmissiveMap2, uv * Em2Coord.rg + i.Time * Em2Coord.ba * speed, Ns2Wrap ).rgb );
+	float3 emissive = ( emiss1 * color.r + emiss2 * color.g ) * Tint.rgb;
+
+	TranslucentReplace( o, TranslucentRefract( i, distortion, TransmissionColor.rgb, 1.0 ) + emissive );
+}
+
+// ns2/cinematics/vfx_materials/2em_1norm_scroll_distort_vtxcolor.surface_shader
+//     tsNormal = normCoord.r * DecodeNormal( tex2D( normalMap, texCoord * 2 + offset * normCoord.b ) )
+//              + normCoord.g * DecodeNormal( tex2D( normalMap, texCoord + offset.yx * normCoord.a ) );
+//     material.emissive = ( emiss1.rgb * color.r + emiss2.rgb * color.g ) * tint;
+//     material.ssDistortion = vsNormal.xy * color.b * normIntensity;
+// No albedo/specular/gloss, so no WriteDeferred: it warps what is behind it and adds its glow.
+void TwoEmOneNormScrollDistortVtxcolor( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	TranslucentScrollDistort( i, o, 1.0 );
+}
+
+// ns2/cinematics/vfx_materials/2em_1norm_scroll_distort_vtxcolor_speed.surface_shader
+// The same with "speed" on both emissive scrolls (not the distortion's).
+void TwoEmOneNormScrollDistortVtxcolorSpeed( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	TranslucentScrollDistort( i, o, Speed );
+}
+
+// ns2/cinematics/vfx_materials/distort.surface_shader
+// A camera-facing wave distortion fading with lateral distance and depth (maxRange, metres); transmission tinted by the
+// vertex colour and darkened at grazing angles, a faint emissive edge. Spark evaluates the binormal expression after a
+// terminating semicolon, so only the tangent term distorts.
+void Distort( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float3 view = i.Position - i.Camera;
+	float3 up = g_vCameraUpDirWs;
+	float3 forward = g_vCameraDirWs;
+	float3 right = cross( forward, up );
+	float2 lateral = float2( dot( right, view ), dot( up, view ) ) / NS2_METRE;
+	float depth = dot( forward, view ) / NS2_METRE;
+	float fade = MaxRange == 0 ? 0 : smoothstep( 1, 0.5, 0.33 * length( lateral ) ) * ( 1 - saturate( ( depth - 2 ) / MaxRange ) );
+	float intensity = 1 - DistortAmount;
+	if ( intensity + fade <= 0 )
+	{
+		TranslucentReplace( o, TranslucentSampleScene( i.ScreenPosition.xy ) );
+		return;
+	}
+
+	float2 tangent = float2( dot( right, i.TangentU ), dot( up, i.TangentU ) );
+	float wave = 0.5 * intensity * cos( 2 * i.Time + 3 * tangent.x );
+	float limit = ( fade + intensity ) * 0.03;
+	float normalX = Ns2DecodeNormal( i.Sample( NormalMap, i.Uv, Ns2Wrap ) ).x;
+	float2 distortion = clamp( tangent * wave, -limit, limit ) * normalX;
+	float z = dot( normalize( i.Normal ), forward );
+	float fresnel = pow( saturate( -z ), 1.5 * ( 1.8 - intensity ) );
+	float3 transmission = max( 0.25, 1 - fade * 0.8 - 1.4 * intensity * fresnel ) * i.Varyings.Color.rgb;
+	float3 glow = saturate( i.Sample( EmissiveMap, i.Uv, Ns2Wrap ).rgb );
+	float edge = -0.84 * z;
+	float3 emission = max( 0, fade - 0.4 ) * ( glow * 0.5 + 0.01 * edge * edge * edge );
+	TranslucentReplace( o, TranslucentRefract( i, distortion, transmission, 1 ) + emission );
+}
+
+// ns2/cinematics/vfx_materials/refract_normal.surface_shader
+//     material.transmissionColor = float3(1,1,1) * input.color.rgb;
+//     material.ssDistortion = DecodeNormal( tex2D(normalMap, texCoord) ).xy * 1 * input.color.a * tex2D(normalMap, texCoord).a;
+// Refraction only, driven by vertex colour (RGB tints, A fades), masked by the normal map's alpha. No 0.01 scale: the
+// raw decoded normal bends far harder than glass_refract.
+void RefractNormal( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float4 color = i.Varyings.Color;
+	float4 normal = i.Sample( NormalMap, i.Uv, Ns2Wrap );
+	float3 tsNormal = Ns2DecodeNormal( normal ) * color.a * normal.a;
+	float2 distortion = TranslucentDistortionToScreen( tsNormal, i.TangentU, i.TangentV );
+	TranslucentReplace( o, TranslucentRefract( i, distortion, color.rgb, 1.0 ) );
+}
+
+// Spark: saturate( ( length( vsPos ) - offset / 3.5 ) / range ), range and offset in metres
+float TranslucentDistanceBlend( float range, float offset, float distance )
+{
+	return saturate( ( distance - ( ( offset * NS2_METRE ) / 3.5 ) ) / ( range * NS2_METRE ) );
+}
+
+// ns2/cinematics/vfx_materials/rs_forcefield.surface_shader
+// RuneStorm's forcefield: emissive AND ssDistortion. laserSetup slices WORLD height (Spark's wsPosition.y, Y-up, so z
+// here) into bands every laserDistance metres, keeping the top 10% of each V; laserGradient fades them out across U;
+// lerp( laserColor, 10, laserSetup * 10 ) blows each line's core out to white. Noise pans and jitters for the glow and
+// the distortion. Fidelity notes: scanlines is computed and never used in the original (omitted); the float3 written to
+// the float2 ssDistortion drops its trailing 1, so it bends ten times harder in x than y; noisetex is linear.
+void RsForcefield( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float2 uv = i.Uv;
+	float t = i.Time;
+	const float3 laserCenterGlow = float3( 10.0, 10.0, 10.0 );
+
+	float laserDistance = LaserDistance * NS2_METRE;
+	float laserSetup = saturate( ( abs( frac( i.Position.z / laserDistance ) - 0.5 ) * 2.0 ) - 0.9 );
+	float laserGradient = saturate( lerp( 0.1, 1.0, pow( 1.0 - ( abs( frac( uv.r ) - 0.5 ) * 2.0 ), 3.0 ) ) );
+	float3 laserGrid = saturate( laserSetup * laserGradient ) * lerp( LaserColor.rgb, laserCenterGlow, laserSetup * 10.0 ) * 10.0;
+
+	float2 pan1 = uv + ( t * float2( 0.2, 0.056 ) );
+	float2 pan2 = uv + ( t * float2( -0.105, -0.124 ) );
+	float2 pjitter = lerp( pan2, pan1, floor( i.Sample( Noisetex, pan1, Ns2Wrap ).rg + NoiseMidpoint ) );
+
+	float2 distortionUV = i.Sample( Noisetex, pjitter, Ns2Wrap ).rg * 0.1 - ( uv * NoiseScale );
+
+	float noise1 = i.Sample( Noisetex, distortionUV + ( t * float2( -0.1, 0.1 ) ), Ns2Wrap ).r;
+	float noise2 = saturate( i.Sample( Noisetex, distortionUV * 1.5 + ( t * float2( 0.05, -0.0754 ) ), Ns2Wrap ).r - noise1 ) + ( noise1 * 0.2 );
+
+	float3 noiseVis = ( noise2 * NoiseColor.rgb ) + laserGrid;
+
+	// distanceblend takes the full length of vsPosition: a radial distance from the camera
+	float blend = TranslucentDistanceBlend( lerp( 1.0, 4.0, noise2 ), lerp( 3.0, 4.0, noise2 ), length( i.Position - i.Camera ) );
+	float3 emissive = lerp( noiseVis, laserGrid, blend ) * GlowCorrection.rgb;
+
+	float2 ssDistortion = float2( noise2, noise2 * 0.1 ) * DistortionIntensity;
+
+	// No transmissionColor or opacity written: both stay 1
+	TranslucentReplace( o, TranslucentRefract( i, ssDistortion, float3( 1.0, 1.0, 1.0 ), 1.0 ) + emissive );
+}
+
+// ns2/cinematics/vfx_materials/window_rain.surface_shader
+//     tsNormal = DecodeNormal( tex2D( normalMap, texCoord * norm1Coord.rg + offset1 ) )
+//              - DecodeNormal( tex2D( normalMap, texCoord * norm2Coord.rg + offset2 ) );
+//     material.emissive = ( ( emiss1.rgb * color.r ) * ( emiss2.rgb * color.g ) ) * tint;
+// The main menu's rain on glass. The two normal samples are SUBTRACTED (flat areas cancel, rivulets cross), the two
+// emissive layers MULTIPLIED (sparse glints). The old port read the normal map as sRGB; kept.
+void WindowRain( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float2 uv = i.Uv;
+	float4 color = i.Varyings.Color;
+
+	float3 tsNormal =
+		Ns2DecodeNormal( Ns2SrgbToLinear( i.Sample( NormalMap, uv * Norm1Coord.rg + Norm1Coord.ba * i.Time, Ns2Wrap ) ) ) -
+		Ns2DecodeNormal( Ns2SrgbToLinear( i.Sample( NormalMap, uv * Norm2Coord.rg + Norm2Coord.ba * i.Time, Ns2Wrap ) ) );
+
+	float2 distortion = TranslucentDistortionToScreen( tsNormal, i.TangentU, i.TangentV ) * ( color.b * NormIntensity );
+
+	float3 emiss1 = Ns2SrgbToLinear( i.Sample( EmissiveMap1, uv * Em1Coord.rg + i.Time * Em1Coord.ba, Ns2Wrap ).rgb );
+	float3 emiss2 = Ns2SrgbToLinear( i.Sample( EmissiveMap2, uv * Em2Coord.rg + i.Time * Em2Coord.ba, Ns2Wrap ).rgb );
+	float3 emissive = ( emiss1 * color.r ) * ( emiss2 * color.g ) * Tint.rgb;
+
+	TranslucentReplace( o, TranslucentRefract( i, distortion, TransmissionColor.rgb, 1.0 ) + emissive );
+}
+
+// ns2/materials/ayumi/ayumi_ice01.surface_shader
+//     material.specular = 6 * tex2D(emissiveMap, texCoord).rgb;  material.gloss = 0.075;
+//     material.emissive = tex2D(emissiveMap, texCoord).rgb;      material.opacity = tex2D(opacityMap, texCoord).r;
+// Translucent (additive glass). One texture is the emissive and, times six, the specular: anything brighter than ~0.17
+// clamps to a mirror. The albedo it writes is dead.
+void AyumiIce01( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float3 emissive = SrgbGammaToLinear( i.Sample( EmissiveMap, i.Uv, Ns2Wrap ).rgb );
+	float opacity = i.Sample( OpacityMap, i.Uv, Ns2Wrap ).r;
+
+	TranslucentGlass( o, emissive * SpecularScale, Gloss, emissive, opacity );
+	o.Normal = TranslucentNormal( i, i.Sample( NormalMap, i.Uv, Ns2Wrap ) );
+	o.Additive = true;
+}
+
+// ns2/materials/biodome/biodome_glass.surface_shader
+//     material.specular = float3(2, 2, 2); material.gloss = 0.25; material.emissive = float3(0.001, 0.001, 0.001);
+// Translucent (additive glass), all constants: a flat pane reflecting at twice intensity (specular 2 clamps to a mirror
+// metal); the tiny emissive keeps it visible in an unlit room. Black albedo is an unused output.
+void BiodomeGlass( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	TranslucentGlass( o, Specular.rgb, Gloss, Emissive.rgb, 1.0 );
+	o.Additive = true;
+}
+
+// ns2/materials/biodome/biodome_glass_lowgloss.surface_shader
+// biodome_glass with specular 0.2 (stays dielectric) and gloss 0.05: a dusty pane.
+void BiodomeGlassLowgloss( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	BiodomeGlass( i, o );
+}
+
+// ns2/materials/unearthed/name_decals.surface_shader
+//     float shininess = (albedo.b + .2) * .3;
+//     material.albedo = albedo.r * decalColor; material.specular = albedo.g * shininess; material.gloss = 20 / 255.0;
+//     material.opacity = albedo.g;
+// A mask-packed decal: R is ink tinted by decalColor (float4 truncated to rgb), G coverage and specular, B shininess.
+// alphaTest false: a real alpha blend.
+void NameDecals( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float3 albedo = i.Sample( AlbedoMap, i.Uv, Ns2Wrap ).rgb;
+	float shininess = ( albedo.b + 0.2 ) * 0.3;
+
+	Ns2SpecularGloss( o, albedo.r * DecalColor.rgb, saturate( albedo.g * shininess ), 20.0 / 255.0 );
+	o.Opacity = albedo.g;
+	o.AmbientOcclusion = 1.0;
+	o.TintMask = 1.0;
+	o.Normal = TranslucentNormal( i, i.Sample( NormalMap, i.Uv, Ns2Wrap ) );
+}
+
+// ns2/models/alien/gorge/web_distort.surface_shader
+//     float visibility = saturate( ( length( vsPosition ) - fullVisDist ) / ( noVisDist - fullVisDist ) );
+//     if ( visibility > 0 )
+//         material.ssDistortion = vsNormal.xy * float2(1, -1) * (1 - visibility) * tex2D(opacityMap, texCoord).r * distortionIntensity;
+// Gorge webs seen by the enemy: refraction is the only tool, so distance is how much the web bends light. Distortion only
+// inside the distance transition (distances in metres).
+void WebDistort( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float dist = length( i.Position - i.Camera ) / NS2_METRE;
+	float visibility = saturate( ( dist - FullVisDist ) / ( NoVisDist - FullVisDist ) );
+	if ( visibility <= 0 || visibility >= 1 )
+	{
+		TranslucentReplace( o, TranslucentSampleScene( i.ScreenPosition.xy ) );
+		return;
+	}
+
+	float3 tsNormal = Ns2DecodeNormal( i.Sample( NormalMap, i.Uv, Ns2Wrap ) );
+	float3 vsPerturb = Vector3WsToVs( tsNormal.x * i.TangentU + tsNormal.y * i.TangentV + tsNormal.z * i.Normal );
+	float opacity = i.Sample( OpacityMap, i.Uv, Ns2Wrap ).r;
+	float2 distortion = float2( vsPerturb.x, -vsPerturb.y ) * ( 1.0 - visibility ) * opacity * DistortionIntensity;
+	TranslucentReplace( o, TranslucentRefract( i, distortion, float3( 1.0, 1.0, 1.0 ), 1.0 ) );
+}
+
+// ns2/models/props/derelict/derelict_glass.surface_shader
+//     material.specular = float3(0.5, 0.5, 0.5); material.gloss = 0.1;
+//     material.emissive = tex2D(emissiveMap, texCoord).rgb; material.opacity = tex2D(opacityMap, texCoord).r;
+// Translucent (additive glass). The opacity map only scales the emissive ("where the glass glows"): transmissionColor is
+// never set, so the transmission multiply stays 1.
+void DerelictGlass( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float3 emissive = SrgbGammaToLinear( i.Sample( EmissiveMap, i.Uv, Ns2Wrap ).rgb );
+	float opacity = i.Sample( OpacityMap, i.Uv, Ns2Wrap ).r;
+
+	TranslucentGlass( o, Specular.rgb, Gloss, emissive, opacity );
+	o.Normal = TranslucentNormal( i, i.Sample( NormalMap, i.Uv, Ns2Wrap ) );
+	o.Additive = true;
+}
+
+// ns2/models/props/refinery/refinery_glass_greasy.surface_shader
+//     material.specular = 200 * tex2D(emissiveMap, texCoord).rgb; material.gloss = 10.075;
+// ayumi_ice01 with the dials up: anything not black clamps to a mirror, and the out-of-range gloss gives a razor-sharp
+// reflection: a smeared mirror wherever the emissive map is non-zero.
+void RefineryGlassGreasy( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	AyumiIce01( i, o );
+}
+
+// ns2/models/props/tanith/tanith_glass_greasy.surface_shader
+// Byte for byte refinery_glass_greasy.
+void TanithGlassGreasy( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	RefineryGlassGreasy( i, o );
+}
+
+// ns2/models/props/unearthed/model_translucent.surface_shader
+//     float opacity = 1 - tex2D(opacityMap, texCoord).r;
+//     material.wsOffset = input.wsNormal * -0.0015;
+//     material.specular = specularGloss.rgb; material.gloss = specularGloss.a;
+//     material.emissive = tex2D(emissiveMap, texCoord).rgb * emissiveMod; material.opacity = opacity;
+//     material.transmissionColor = transmissionColor;
+//     material.ssDistortion = DecodeNormal( tex2D(normalMap, texCoord) ).xy * lerp( 0.04, 0, 1 - tex2D(opacityMap, texCoord).g );
+// Translucent, refracting and displaced (the Vertex hook). Opacity is ONE MINUS red (a hole mask); the distortion is
+// 0.04 * green, a separate bend mask; wsOffset sinks the shell inside its opaque partner. Albedo is dead (translucent),
+// so only the specular, the emissive and the refracted scene remain; material.id (decals) has no analogue.
+void ModelTranslucent( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float2 opacityMap = i.Sample( OpacityMap, i.Uv, Ns2Wrap ).rg;
+	float opacity = 1.0 - opacityMap.r;
+	float4 specularGloss = i.Sample( SpecularMap, i.Uv, Ns2Wrap );
+	float3 emissive = Ns2SrgbToLinear( i.Sample( EmissiveMap, i.Uv, Ns2Wrap ).rgb ) * EmissiveMod;
+
+	TranslucentGlass( o, specularGloss.rgb, specularGloss.a, emissive, opacity );
+
+	float3 tsNormal = Ns2DecodeNormal( i.Sample( NormalMap, i.Uv, Ns2Wrap ) );
+	o.Normal = Ns2NormalToWorld( tsNormal, i.Normal, i.TangentU, i.TangentV );
+
+	float2 distortion = tsNormal.xy * ( 0.04 * opacityMap.g );
+	o.Emission += TranslucentRefract( i, distortion, TransmissionColor.rgb, opacity );
+}
+
+// ns2/models/props/unearthed/unearthed_hologram.surface_shader
+//     ColorsectionWhite = floor(UV.r + 0.88) * floor(1 - UV.g + 0.6); ColorsectionRed = floor(UV.r + 0.745) * floor(UV.g + 0.38);
+//     Color = lerp( lerp( HoloColor, TextColor, white ), DangerColor, red );
+//     Scanlines = saturate( floor( frac( wsPosition.y / ScanlineScale + (1-time) ) + 0.75 ) + 0.7 );
+//     material.emissive = Color; material.transmissionColor = tex2D(AlphaTexture, UV).rgb * Scanlines * 3;
+//     material.opacity = tex2D(AlphaTexture, UV).rgb * Scanlines * Opacity;
+// A warning hologram: three colours carved out by UV region, a 75/25 square-wave scanline (1.0 / 0.7) on world height
+// (metres). Composited dst * lerp( 1, transmissionColor, opacity ) + emissive * opacity: transmission goes up to 3, so
+// it BRIGHTENS what's behind; that multiply needs the scene, so it is evaluated here. opacity truncates to .x.
+void UnearthedHologram( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float3 dangerColor = float3( 1.0, 0.0, 0.0 );
+	const float3 textColor = float3( 1.0, 1.0, 1.0 );
+	const float3 holoColor = float3( 0.0, 0.5, 1.0 );
+	const float2 uvSectionRed = float2( 0.745, 0.38 );
+	const float2 uvSectionWhite = float2( 0.88, 0.6 );
+	const float intensity = 3.0;
+
+	float2 uv = i.Uv;
+	float sectionWhite = floor( uv.r + uvSectionWhite.r ) * floor( 1.0 - uv.g + uvSectionWhite.g );
+	float sectionRed = floor( uv.r + uvSectionRed.r ) * floor( uv.g + uvSectionRed.g );
+	float3 color = lerp( lerp( holoColor, textColor, sectionWhite ), dangerColor, sectionRed );
+
+	float phase = i.Position.z / ( ScanlineScale * NS2_METRE ) + ( 1.0 - i.Time );
+	float scanlines = saturate( floor( frac( phase ) + 0.75 ) + 0.7 );
+
+	float3 alpha = Ns2SrgbToLinear( i.Sample( AlphaTexture, uv, Ns2Wrap ).rgb ) * scanlines;
+	float3 transmissionColor = alpha * intensity;
+	float opacity = ( alpha * Opacity ).x;
+
+	float3 scene = TranslucentWarpScene( i, float2( 0.0, 0.0 ) );
+	TranslucentReplace( o, scene * lerp( float3( 1.0, 1.0, 1.0 ), transmissionColor, opacity ) + color * opacity );
+}
+
+// ns2/seasonal/halloween2014/models/webs/webs.surface_shader
+// Byte for byte derelict_glass: an additive, reflection-only surface that never occludes.
+void Webs( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	DerelictGlass( i, o );
+}
+
+// ns2/shaders/biodome_glass_double.surface_shader
+// biodome_glass, twoSided.
+void BiodomeGlassDouble( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	BiodomeGlass( i, o );
+}
+
+// ns2/shaders/exoshield_hexagon_kindatomuch.surface_shader
+// Lit glass whose specular and gloss rise with the fresnel term, over a scene refracted along the view-space normal and
+// tinted by the vertex colour (darkened by a constant, brightened by the fresnel and 16x the opacity map), at opacity 0.5.
+void ExoshieldHexagonKindatomuch( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float3 normal = normalize( i.Normal );
+	float3 view = normalize( i.Camera - i.Position );
+	float fresnel = pow( 1 - saturate( dot( view, normal ) ), 3 );
+	float3 transmission = i.Varyings.Color.rgb * ( 1 + fresnel - 1.5 * float3( 0.60, 0.45, 0.42 ) );
+	transmission += 16 * i.Sample( OpacityMap, i.Uv, Ns2Wrap ).rgb;
+	float2 distortion = Vector3WsToVs( normal ).xy * float2( -0.0004, 0.0004 );
+
+	TranslucentGlass( o, ( 7 * fresnel + 0.15 ).xxx, 2 * fresnel + 1.75, float3( 0, 0, 0 ), 0.5 );
+	o.Normal = normal;
+	o.Emission += TranslucentRefract( i, distortion, transmission, 0.5 );
+}
+
+// ns2/shaders/exoshield_hexagon_nice.surface_shader
+// Refraction only: transmission is one minus the albedo map, the distortion the normal map's xy * 0.03.
+void ExoshieldHexagonNice( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float3 transmission = 1 - i.Sample( AlbedoMap, i.Uv, Ns2Wrap ).rgb;
+	float2 distortion = Ns2DecodeNormal( i.Sample( NormalMap, i.Uv, Ns2Wrap ) ).xy * 0.03;
+	TranslucentReplace( o, TranslucentRefract( i, distortion, transmission, 1 ) );
+}
+
+// ns2/shaders/glass_refract.surface_shader
+//     material.transmissionColor = transmissionColor;
+//     material.ssDistortion = DecodeNormal( tex2D(normalMap, texCoord) ).xy * 0.01;
+// The whole shader: refraction and transmission only. 0.01 is in normalised screen uv.
+void GlassRefract( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float3 tsNormal = Ns2DecodeNormal( i.Sample( NormalMap, i.Uv, Ns2Wrap ) ) * DistortionScale;
+	float2 distortion = TranslucentDistortionToScreen( tsNormal, i.TangentU, i.TangentV );
+	TranslucentReplace( o, TranslucentRefract( i, distortion, TransmissionColor.rgb, 1.0 ) );
+}
+
+// core/shaders/Model_blend.surface_shader
+//     material.albedoBlend = albedo; material.tsNormalBlend = normal; material.specularBlend = specularGloss.rgb;
+//     material.glossBlend = specularGloss.a; material.opacity = tex2D(opacityMap, texCoord).r;
+// Spark's WriteBlending blends these INTO the G-buffer before lighting (a decal-style pass). With no G-buffer to blend
+// into, it is shaded normally and alpha-blended over what is behind; depth writes are off as in WriteBlending.
+void ModelBlend( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float3 albedo = i.Sample( AlbedoMap, i.Uv, Ns2Wrap ).rgb;
+	float4 specularGloss = i.Sample( SpecularMap, i.Uv, Ns2Wrap );
+
+	Ns2SpecularGloss( o, albedo * i.VertexTint.rgb, specularGloss.rgb, specularGloss.a );
+	o.Opacity = i.Sample( OpacityMap, i.Uv, Ns2Wrap ).r;
+	o.AmbientOcclusion = 1.0;
+	o.TintMask = 1.0;
+	o.Normal = TranslucentNormal( i, i.Sample( NormalMap, i.Uv, Ns2Wrap ) );
+}
+
+// ns2/shaders/water_refract.surface_shader
+//     tsNormal = scale1 * DecodeNormal( tex2D(normalMap, texCoord * 2 + offset * speed1) )
+//              + scale2 * DecodeNormal( tex2D(normalMap, texCoord + offset.yx * speed2) );
+//     material.ssDistortion = vsNormal.xy; material.transmissionColor = transmissionColor;
+// Two crossing samples of one normal map (2x scrolling in U, 1x in V): cheap moving water, unlit.
+void WaterRefract( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float2 uv = i.Uv;
+	float2 offset = float2( i.Time, 0.0 );
+	float3 tsNormal =
+		Scale1 * Ns2DecodeNormal( i.Sample( NormalMap, uv * 2.0 + offset * Speed1, Ns2Wrap ) ) +
+		Scale2 * Ns2DecodeNormal( i.Sample( NormalMap, uv + offset.yx * Speed2, Ns2Wrap ) );
+	float2 distortion = TranslucentDistortionToScreen( tsNormal, i.TangentU, i.TangentV );
+	TranslucentReplace( o, TranslucentRefract( i, distortion, TransmissionColor.rgb, 1.0 ) );
+}

@@ -18,15 +18,15 @@ public partial class MaterialLoader( string filePath ) : ResourceLoader<GameMoun
 		}
 	}
 
-	private static Material ModelMaterial => field ??= Material.Load( "shaders/ns2/shaders/model.vmat" );
-
 	internal string SurfaceName => field ??= SurfaceLoader.Normalize( Find( Properties, "surface" ).String );
 
 	protected override object Load()
 	{
 		var properties = Properties;
 		var shader = Find( properties, "shader" ).String;
-		var material = SelectShader( shader ).CreateCopy( Path );
+		// Spark's default surface shader draws materials naming none, or one without a port
+		if ( !Ns2Surfaces.TryGet( shader, out var binding ) ) Ns2Surfaces.TryGet( "shaders/model", out binding );
+		var material = Ns2Surfaces.Create( Path, binding );
 
 		material.Attributes.Set( "PhysicsSurfaceProperties", SurfaceLoader.PathFor( SurfaceName ) );
 		ApplyShaderDefaults( material, shader, properties );
@@ -54,17 +54,6 @@ public partial class MaterialLoader( string filePath ) : ResourceLoader<GameMoun
 		}
 
 		return material;
-	}
-
-	private static Material SelectShader( string shader )
-	{
-		if ( string.IsNullOrEmpty( shader ) || !shader.EndsWith( ".surface_shader", StringComparison.OrdinalIgnoreCase ) )
-			return ModelMaterial;
-
-		var path = $"shaders/ns2/{shader[..^".surface_shader".Length].ToLowerInvariant()}.vmat";
-
-		var material = Material.Load( path );
-		return material is { IsError: false } ? material : ModelMaterial;
 	}
 
 	private void ApplyTexture( Material material, Property property )

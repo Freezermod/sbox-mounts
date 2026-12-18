@@ -17,7 +17,7 @@ public sealed class RuneProgress : Component
 
 	protected override void OnAwake()
 	{
-		if ( Networking.IsHost && GetComponentInParent<MapInstance>() is { UseMapFromLaunch: true } )
+		if ( Networking.IsHost && LevelTransition.MapRoot( this ) is not null )
 		{
 			var arrival = LaunchArguments.GameSettings?.GetValueOrDefault( CarrySetting ) ?? Arrival;
 			(Collected, lastPickup) = ReadArrival( arrival, LaunchArguments.Map );

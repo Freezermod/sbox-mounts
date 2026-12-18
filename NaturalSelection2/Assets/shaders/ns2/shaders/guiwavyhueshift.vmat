@@ -1,7 +1,0 @@
-Layer0
-{
-	shader "shaders/ns2/shaders/guiwavyhueshift.shader"
-	BaseTexture "[1 1 1 1]"
-	g_flTimeOffset "0.0"
-	g_flHueOffset "0.0"
-}

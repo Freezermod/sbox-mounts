@@ -323,7 +323,7 @@ public sealed class NpcGrenade : Component
 	void Light()
 	{
 		var renderer = GetComponent<SkinnedModelRenderer>();
-		if ( !renderer.Model.IsValid() || renderer.Model.IsError )
+		if ( !renderer.IsValid() || !renderer.Model.IsValid() || renderer.Model.IsError )
 			return;
 
 		_lit = true;

@@ -381,6 +381,7 @@ public class CreatureNpc : BaseNpc, Component.IPressable
 	protected override void OnUpdate()
 	{
 		base.OnUpdate();
+		if ( !IsValid ) return;
 
 		if ( !Renderer.IsValid() || !Renderer.Model.IsValid() )
 			return;

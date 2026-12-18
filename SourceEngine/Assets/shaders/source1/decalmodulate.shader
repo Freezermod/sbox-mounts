@@ -1,88 +1,70 @@
-// HEADER: Description = "Source 1 decal modulation";
+// Source's DecalModulate: what's behind it times twice its texture, pulled off the surface it lies on.
+import sbox.surface.v1;
 
-#include "sbox/pass.slangh"
+#include "source_surface.slangh"
 
-Mode( Forward );
-#include "sbox/common_features.slangh"
-Feature( F_TRANSLUCENT, 0..1, "Transparency" );
-Feature( F_SOURCE_PROXIES, 0..1, "Source 1" );
-Feature( F_SOURCE_TEXTURE_ANIMATION, 0..1, "Source 1" );
-
-#define CUSTOM_MATERIAL_INPUTS
-#define S_UNLIT 1
-#define S_TRANSLUCENT 1
-#include "sbox/shared.slangh"
-
-struct VertexInput
+[VertexLayout( VertexLayout.Common ), Blend( BlendMode.Mod2x ), NoDepthWrite, DepthBias( 250, 0.5 )]
+public struct DecalModulate : ISurface
 {
-	#include "sbox/common_vertex_input.slangh"
-};
+	[Srgb( false )] Texture2D Color;
+	Texture2D SourceProxyProgram;
 
-struct PixelInput
-{
-	#include "sbox/common_pixel_input.slangh"
-	nointerpolation float flSourceFrame : TEXCOORD16;
-};
+	[Feature] bool Translucent;
+	[Feature] bool SourceProxies;
 
-#if ( PROGRAM == VFX_PROGRAM_VS )
-#include "sbox/vertex.slangh"
-#include "uv.hlsl"
+	// The texture's sampling (SourceSample), and its frames by bindless slot when it animates
+	int ColorSampling;
+	int SourceColorFrames;
+	[Attribute( "SourceEntityHeat" )] float SourceEntityHeat;
 
-#include "frames.hlsl"
+	float3 SourceBaseTransformU = float3( 1, 0, 0 );
+	float3 SourceBaseTransformV = float3( 0, 1, 0 );
+	float3 SourceBaseScroll = float3( 0, 0, 1 );
+	bool FogEnabled = true;
 
-float3 g_vSourceBaseTransformU < Default3( 1, 0, 0 ); >;
-float3 g_vSourceBaseTransformV < Default3( 0, 1, 0 ); >;
-float3 g_vSourceBaseScroll < Default3( 0, 0, 1 ); >;
+	// frames.hlsl's: more than one frame (y) animates the texture
+	float4 SourceTextureAnimation;
 
-[shader( "vertex" )] PixelInput MainVs( VertexInput v )
-{
-	PixelInput i = ProcessVertex( v );
-	i.flSourceFrame = SourceFrame();
-	i.vTextureCoords.xy = SourceUv( i.vTextureCoords.xy, g_vSourceBaseTransformU, g_vSourceBaseTransformV, g_vSourceBaseScroll, g_vSourceBaseProxyU, g_vSourceBaseProxyV );
-	return FinalizeVertex( i );
-}
-#endif
+	float SourceProxyCount;
+	float SourceFrameProxy = -1;
+	float3 SourceBaseProxyU = -1;
+	float3 SourceBaseProxyV = -1;
 
-#if ( PROGRAM == VFX_PROGRAM_PS )
-#define DEPTH_STATE_ALREADY_SET
-#define BLEND_MODE_ALREADY_SET
-#include "sbox/pixel.slangh"
-#include "frames.hlsl"
+#define SOURCE_SURFACE_FRAMES 1
+#include "source_surface_methods.slangh"
 
-BoolAttribute( DoNotCastShadows, true );
-RenderState( DepthEnable, true );
-RenderState( DepthFunc, GREATER_EQUAL );
-RenderState( DepthWriteEnable, false );
-RenderState( BlendEnable, true );
-RenderState( SrcBlend, DEST_COLOR );
-RenderState( DstBlend, SRC_COLOR );
-RenderState( DepthBias, 250 );
-RenderState( SlopeScaleDepthBias, 0.5 );
-RenderState( DepthBiasClamp, 0.0005 );
-
-// Preserve destination alpha; Source's optional depth-in-alpha is not used here.
-RenderState( ColorWriteEnable0, RGB );
-
-SamplerState g_sSourceWrap < Attribute( "g_tColorSampler" ); Filter( ANISO ); AddressU( WRAP ); AddressV( WRAP ); >;
-CreateInputTexture2D( SourceColor, Linear, 8, "None", "_color", "Source 1", Default4( 1, 1, 1, 1 ) );
-#if S_SOURCE_TEXTURE_ANIMATION
-	Texture2DArray g_tColor < Channel( RGBA, Box( SourceColor ), Linear ); OutputFormat( DXT5 ); SrgbRead( false ); >;
-#else
-	Texture2D g_tColor < Channel( RGBA, Box( SourceColor ), Linear ); OutputFormat( DXT5 ); SrgbRead( false ); >;
-#endif
-TextureAttribute( RepresentativeTexture, g_tColor );
-
-
-[shader( "pixel" )] float4 MainPs( PixelInput i ) : SV_Target0
-{
-	float4 texel = g_tColor.Sample( g_sSourceWrap, SourceFrameUv( i.vTextureCoords.xy, i.flSourceFrame ) );
-	if ( texel.a <= 0 ) discard;
-	if ( g_bFogEnabled )
+	float4 Texel( SurfaceInput i )
 	{
-		float3 world = i.vPositionWithOffsetWs.xyz + g_vHighPrecisionLightingOffsetWs.xyz;
-		float visibility = Fog::ModulationTransmittance( world, i.vPositionSs.xy );
-		texel.rgb = lerp( texel.rgb, 0.5, pow( saturate( 1 - visibility ), 0.4 ) );
+		float time = i.Time;
+		float2 uv = SourceUv( i.Uv, SourceBaseTransformU, SourceBaseTransformV, SourceBaseScroll, SourceBaseProxyU, SourceBaseProxyV, time );
+		if ( SourceTextureAnimation.y > 1 )
+			return SourceSampleFrames( Bindless::GetTexture2DArray( SourceColorFrames ), float3( uv, FrameOf( time ) ), ColorSampling );
+		return SourceSample( Color, uv, ColorSampling );
 	}
-	return texel;
-}
+
+	public void Evaluate( SurfaceInput i, inout SurfaceOutput o )
+	{
+		float4 texel = Texel( i );
+		o.Albedo = texel.rgb;
+		o.Opacity = texel.a;
+		o.Unlit = true;
+		o.Fog = false;
+	}
+
+	// Nothing where the texture has no alpha; fog fades it towards half gray, which leaves what's behind it as it is
+	public float4 Shade<L : ISurfaceLighting>( SurfaceInput i, L lighting, inout SurfaceOutput o )
+	{
+#if PROGRAM != VFX_PROGRAM_VS
+		float4 texel = Texel( i );
+		if ( texel.a <= 0 ) discard;
+		if ( FogEnabled && lighting.FogEnabled() )
+		{
+			float visibility = Fog::ModulationTransmittance( i.Position, i.ScreenPosition.xy );
+			texel.rgb = lerp( texel.rgb, 0.5, pow( saturate( 1 - visibility ), 0.4 ) );
+		}
+		return texel;
+#else
+		return 0;
 #endif
+	}
+}

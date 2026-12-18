@@ -5,7 +5,7 @@ namespace Overgrowth;
 
 public class DdsTextureLoader( string filePath ) : ResourceLoader<GameMount>
 {
-	protected override object Load() => TextureLoader.FromDds( Host.FileSystem.ReadAllBytes( filePath ).ToArray() );
+	protected override object Load() => TextureLoader.FromDds( Host.FileSystem, filePath );
 }
 
 public class ImageTextureLoader( string filePath ) : ResourceLoader<GameMount>

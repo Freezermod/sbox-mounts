@@ -40,7 +40,8 @@ internal sealed partial class SourceMaterialBuilder
 		return true;
 	}
 
-	private sealed record SurfaceTexture( Texture Texture, VtfHeader Header )
+	/// <param name="FirstFrame">An animated texture's first frame, where <paramref name="Texture"/> holds its frames.</param>
+	private sealed record SurfaceTexture( Texture Texture, VtfHeader Header, Texture FirstFrame = null )
 	{
 		public bool HasAlpha => (Header.Flags & (VtfFlags.ONEBITALPHA | VtfFlags.EIGHTBITALPHA)) != 0
 			|| Header.HiResFormat == VtfFormat.DXT1_ONEBITALPHA;
@@ -67,10 +68,33 @@ internal sealed partial class SourceMaterialBuilder
 				: (flags & axis) != 0 ? TextureAddressMode.Clamp : TextureAddressMode.Wrap;
 		}
 
+		// The sampler as the surfaces pick it (SourceSample in generic_surface.slangh): bit 0 clamps u, bit 1 clamps v, bit 2
+		// samples the nearest texel. A border reads as a clamp.
+		internal int Sampling( bool clamp = false )
+		{
+			var sampler = Sampler( clamp );
+			return (sampler.AddressModeU != TextureAddressMode.Wrap ? 1 : 0)
+				| (sampler.AddressModeV != TextureAddressMode.Wrap ? 2 : 0)
+				| (sampler.Filter == FilterMode.Point ? 4 : 0);
+		}
+
 		public void Bind( Material material, string input, bool clamp = false )
 		{
 			material.Set( input, Texture );
 			material.Attributes.Set( $"{input}Sampler", Sampler( clamp ) );
+			if ( input.StartsWith( "g_t", System.StringComparison.Ordinal ) )
+				material.Set( $"g_n{input[3..]}Sampling", Sampling( clamp ) );
+		}
+
+		/// <summary>
+		/// For a surface, which can't declare a texture array: an animated texture's first frame as the input, and its frames by
+		/// their bindless slot (<c>g_tColor</c>'s in <c>g_nSourceColorFrames</c>). A still texture is left as <see cref="Bind"/> set it.
+		/// </summary>
+		public void BindFrames( Material material, string input )
+		{
+			if ( FirstFrame is null ) return;
+			material.Set( input, FirstFrame );
+			material.Set( $"g_nSource{input[3..]}Frames", Texture.Index );
 		}
 	}
 
@@ -131,9 +155,10 @@ internal sealed partial class SourceMaterialBuilder
 		var selectedFrame = animation?.StaticFrame ?? (animation.HasValue ? 0 : frame);
 		if ( animation?.StaticFrame is not null && (selectedFrame < 0 || selectedFrame >= source.Header.Frames) )
 			selectedFrame = 0;
-		var texture = animation is { FrameRate: > 0 } ? source.GetAnimationFrames() : source.GetFrame( selectedFrame );
+		var animated = animation is { FrameRate: > 0 };
+		var texture = animated ? source.GetAnimationFrames() : source.GetFrame( selectedFrame );
 		if ( texture == null || !texture.IsValid || texture.IsError )
 			throw new InvalidDataException( $"{FullPath}: texture '{path}' frame {frame} could not be loaded." );
-		return new SurfaceTexture( texture, source.Header );
+		return new SurfaceTexture( texture, source.Header, animated && source.Header.Frames > 1 ? source.GetFrame( 0 ) : null );
 	}
 }

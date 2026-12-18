@@ -13,33 +13,26 @@ internal sealed partial class TextureLoader
 		}
 	}
 
+	internal static (ImageFormat Format, bool Convert, bool Decompress) OutputFormat( VtfFormat source, bool linear, bool mipmappedCube = false )
+	{
+		var (format, convert) = GetImageFormat( source );
+		// Mipmapped cubes need a renderable format. Linear DXT needs an explicit linear output.
+		bool decompress = (linear || mipmappedCube) && source is VtfFormat.DXT1 or VtfFormat.DXT1_ONEBITALPHA or VtfFormat.DXT3 or VtfFormat.DXT5;
+		if ( decompress ) format = ImageFormat.RGBA8888;
+		if ( linear && format == ImageFormat.RGBA8888 ) format = ImageFormat.RGBA8888_LINEAR;
+		if ( linear && format == ImageFormat.BGRA8888 ) format = ImageFormat.BGRA8888_LINEAR;
+		return (format, convert || decompress, decompress);
+	}
+
 	private static TexturePixels ReadTextureData( VtfFile vtf, int? frame, bool linear )
 	{
 		var width = vtf.Header.Width;
 		var height = vtf.Header.Height;
 		var sourceFormat = vtf.Header.HiResFormat;
-		var (format, needsConversion) = GetImageFormat( sourceFormat );
-		if ( format == ImageFormat.None )
-			return new( format, null, 0, 0 );
-
 		var mipCount = vtf.GetTextureMipmapCount();
 		var isCube = vtf.FaceCount > 1;
-		var compressed = sourceFormat is VtfFormat.DXT1 or VtfFormat.DXT1_ONEBITALPHA
-			or VtfFormat.DXT3 or VtfFormat.DXT5;
-		// FindOrCreateTexture2 incorrectly adds render-target flags to multi-mip cubes.
-		// DXT cannot be a render target; decoding also preserves sub-4x4 authored mips.
-		var decompress = compressed && (linear || (isCube && mipCount > 1));
-		if ( decompress )
-		{
-			format = ImageFormat.RGBA8888;
-			needsConversion = true;
-		}
-
-		if ( linear )
-		{
-			if ( format == ImageFormat.RGBA8888 ) format = ImageFormat.RGBA8888_LINEAR;
-			if ( format == ImageFormat.BGRA8888 ) format = ImageFormat.BGRA8888_LINEAR;
-		}
+		var (format, needsConversion, decompress) = OutputFormat( sourceFormat, linear, isCube && mipCount > 1 );
+		if ( format == ImageFormat.None ) return new( format, null, 0, 0 );
 
 		var faceCount = isCube ? 6 : 1;
 		var imageCount = faceCount * (frame.HasValue ? 1 : vtf.FrameCount);

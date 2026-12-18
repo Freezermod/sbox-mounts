@@ -30,6 +30,7 @@ public sealed class Enforcer : Monster
 		Action = Activity.Attack;
 		AttackTime = 0;
 		finish = 1.4f;
+		if ( Movement is MonsterNavigation nav ) nav.HoldMovement( finish );
 		shots = 0;
 	}
 

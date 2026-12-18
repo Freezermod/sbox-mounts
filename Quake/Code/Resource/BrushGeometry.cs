@@ -59,48 +59,42 @@ internal sealed partial class BrushGeometry( GameMount host, string pakDir, stri
 		if ( faceUvs is not null ) PadBrushTextures( file, faceUvs );
 		if ( world.IsValid() ) AddLightProbes( world, file, litData );
 
-		var decoded = new Color32[textureCount][];
-		var masks = new byte[textureCount][];
-
-		Sandbox.Utility.Parallel.For( 0, textureCount, i =>
-		{
-			var (name, w, h, textureIndices) = textures[i];
-			if ( IsSkyTexture( name ) ) return;
-			var pixelCount = w * h;
-			var textureData = new Color32[pixelCount];
-			byte[] maskData = null;
-			bool cutout = name.StartsWith( '{' );
-
-			for ( int j = 0; j < pixelCount; ++j )
-			{
-				var index = textureIndices[j];
-				if ( cutout && index == 255 )
-					continue;
-
-				textureData[j] = palette[index];
-
-				if ( index >= 224 )
-				{
-					maskData ??= new byte[pixelCount];
-					maskData[j] = 255;
-				}
-			}
-
-			decoded[i] = textureData;
-			masks[i] = maskData;
-		} );
-
 		var sequences = Enumerable.Range( 0, textureCount ).Where( i => textures[i].Name.Length > 2 && textures[i].Name[0] == '+' )
 			.GroupBy( i => (char.IsAsciiDigit( textures[i].Name[1] ), textures[i].Name[2..].ToUpperInvariant()) );
 		Textures = new Texture[textureCount];
 		FullbrightTextures = new Texture[textureCount];
-		void Upload( int index, Color32[] color, byte[] mask, int frames )
+		void Upload( int index, int[] frames )
 		{
-			var (_, w, h, _) = textures[index];
-			int mips = (int)Math.Log2( Math.Max( 1, Math.Min( w, h ) ) ) + 1;
-			Textures[index] = Texture.Create( w, h * frames, ImageFormat.RGBA8888 ).WithData( color ).WithMips( mips ).Finish();
-			FullbrightTextures[index] = mask is null ? Texture.Black : Texture.Create( w, h * frames, ImageFormat.A8 ).WithData( mask ).WithMips( mips ).Finish();
+			var (name, w, h, _) = textures[index];
+			var indices = frames.Select( i => textures[i].Pixels ).ToArray();
+			(Textures[index], FullbrightTextures[index]) = Create( indices, palette, name, w, h );
 		}
+
+		static (Texture, Texture) Create( byte[][] indices, Color32[] palette, string name, int w, int h )
+		{
+			bool cutout = name.StartsWith( '{' );
+			// Stop before filtering across animation frames.
+			int mips = (int)Math.Log2( Math.Max( 1, Math.Min( w, h ) ) ) + 1;
+			if ( indices.Length > 1 )
+				mips = Math.Min( mips, 1 + System.Numerics.BitOperations.TrailingZeroCount( (uint)h ) );
+			var color = Texture.Create( w, h * indices.Length )
+				.WithPixelSource( pixels =>
+				{
+					for ( int i = 0; i < indices.Length; ++i )
+						TextureLoader.WriteRgba( indices[i], palette, pixels[(i * w * h * 4)..], cutout: cutout );
+				} ).WithMips( mips ).Finish();
+
+			bool Fullbright( byte value ) => value >= 224 && !(cutout && value == 255);
+			var mask = !indices.Any( frame => frame.AsSpan().IndexOfAnyInRange( (byte)224, cutout ? (byte)254 : (byte)255 ) >= 0 ) ? Texture.Black :
+				Texture.Create( w, h * indices.Length, ImageFormat.A8 ).WithPixelSource( pixels =>
+				{
+					int i = 0;
+					foreach ( var frame in indices )
+						foreach ( var value in frame ) pixels[i++] = Fullbright( value ) ? (byte)255 : (byte)0;
+				} ).WithMips( mips ).Finish();
+			return (color, mask);
+		}
+
 		foreach ( var sequence in sequences )
 		{
 			var ordered = sequence.OrderBy( i => char.ToUpperInvariant( textures[i].Name[1] ) ).ToArray();
@@ -109,17 +103,8 @@ internal sealed partial class BrushGeometry( GameMount host, string pakDir, stri
 			char start = sequence.Key.Item1 ? '0' : 'A';
 			if ( ordered.Length is < 2 or > 10 || ordered.Where( (i, n) =>
 				char.ToUpperInvariant( textures[i].Name[1] ) != start + n || textures[i].Width != width || textures[i].Height != height ).Any() ) continue;
-			if ( (long)height * ordered.Length > 16384 || (long)decoded[first].Length * ordered.Length * 4 > Array.MaxLength ) continue;
-			int pixels = width * height;
-			var color = new Color32[pixels * ordered.Length];
-			var mask = ordered.Any( i => masks[i] is not null ) ? new byte[pixels * ordered.Length] : null;
-			for ( int n = 0; n < ordered.Length; n++ )
-			{
-				int i = ordered[n];
-				decoded[i].CopyTo( color, n * pixels );
-				masks[i]?.CopyTo( mask, n * pixels );
-			}
-			Upload( first, color, mask, ordered.Length );
+			if ( (long)height * ordered.Length > 16384 || (long)width * height * ordered.Length * 4 > Array.MaxLength ) continue;
+			Upload( first, ordered );
 			foreach ( var i in ordered )
 			{
 				Textures[i] = Textures[first];
@@ -135,7 +120,7 @@ internal sealed partial class BrushGeometry( GameMount host, string pakDir, stri
 				if ( !hasSkybox ) _skyLayers[i] = CreateSkyLayers( pixels, palette, w, h );
 				continue;
 			}
-			if ( Textures[i] is null ) Upload( i, decoded[i], masks[i], 1 );
+			if ( Textures[i] is null ) Upload( i, [i] );
 			if ( name.StartsWith( "+a", StringComparison.OrdinalIgnoreCase ) ) alternateFrames[name[2..]] = i;
 		}
 
@@ -150,6 +135,7 @@ internal sealed partial class BrushGeometry( GameMount host, string pakDir, stri
 
 		var name = file.Textures[texIndex].Name;
 		material = Material.Create( $"{name}_{texIndex}_{page}", "shaders/quake/generic.shader" );
+		if ( name.StartsWith( '{' ) ) material.SetFeature( "F_ALPHA_TEST", 1 );
 		material.Set( "Color", Textures[texIndex] );
 		material.Set( "Fullbright", FullbrightTextures[texIndex] );
 		if ( frameCounts.TryGetValue( texIndex, out var count ) ) material.Set( "g_flFrames", (float)count );

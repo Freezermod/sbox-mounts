@@ -24,6 +24,7 @@ public sealed class Vore : Monster
 		Action = Activity.Cast;
 		release = 0.8f;
 		finish = 1.1f;
+		if ( Movement is MonsterNavigation nav ) nav.HoldMovement( finish );
 	}
 
 	protected override void OnUpdate()

@@ -185,6 +185,7 @@ public sealed class Value
 	public int CSyncedSLONG;
 	public List<Value> Elements;
 	public byte[] BulkBytes;
+	internal int BulkOffset;
 	public float[] BulkFloats;
 	public int[] BulkInts;
 	public List<uint> Container;
@@ -541,7 +542,7 @@ public sealed class ValueReader
 		var count = checked((int)r.U32());
 
 		if ( ResolvesToPrimitive( elementType, "UBYTE" ) )
-			return new Value { Kind = kind, BulkBytes = r.Bytes( count ) };
+			return new Value { Kind = kind, BulkOffset = r.Position, BulkBytes = r.Bytes( count ) };
 
 		if ( ResolvesToPrimitive( elementType, "FLOAT" ) )
 		{
