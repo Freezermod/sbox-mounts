@@ -1,8 +1,8 @@
 {
-  "Title": "Unity",
+  "Title": "Phasmophobia",
   "Type": "mount",
   "Org": "local",
-  "Ident": "unity",
+  "Ident": "phasmophobia",
   "Schema": 1,
   "PackageReferences": [],
   "Mounts": []
