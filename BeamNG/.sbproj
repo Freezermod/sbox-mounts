@@ -1,0 +1,9 @@
+{
+  "Title": "BeamNG.drive",
+  "Type": "mount",
+  "Org": "local",
+  "Ident": "beamng",
+  "Schema": 1,
+  "PackageReferences": [],
+  "Mounts": []
+}
