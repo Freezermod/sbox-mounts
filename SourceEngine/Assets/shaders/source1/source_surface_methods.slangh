@@ -1,0 +1,94 @@
+// The methods every Source 1 surface shares, included inside its struct: the proxy program (proxies.hlsl) and texture
+// transforms (uv.hlsl), and with SOURCE_SURFACE_ALPHA and SOURCE_SURFACE_FRAMES defined, the material's alpha
+// (alpha.hlsl) and animated frame (frames.hlsl). The struct declares the fields they read: SourceProxies,
+// SourceProxyCount, SourceProxyProgram and SourceEntityHeat; SourceAlpha, SourceAlphaProxy and SourceAlphaSine;
+// SourceTextureAnimation and SourceFrameProxy.
+	// proxies.hlsl
+	void EvaluateProxies( float time )
+	{
+		if ( s_SourceProxiesEvaluated ) return;
+		s_SourceProxiesEvaluated = true;
+		[loop]
+		for ( int index = 0; index < (int)SourceProxyCount && index < 128; ++index )
+		{
+			float4 instruction = SourceProxyProgram.Load( int3( 0, index, 0 ) );
+			int operation = (int)instruction.x;
+			bool operands = operation > 1 && operation < 19;
+			float a = operands ? s_SourceProxyValues[(int)instruction.y] : 0;
+			float b = operands ? s_SourceProxyValues[(int)instruction.z] : 0;
+			float c = operands ? s_SourceProxyValues[(int)instruction.w] : 0;
+			float value = 0;
+			switch ( operation )
+			{
+				case 0: value = instruction.y; break;
+				case 1: value = time; break;
+				case 2: value = a + b; break;
+				case 3: value = a - b; break;
+				case 4: value = a * b; break;
+				case 5: value = b == 0 ? a : a / b; break;
+				case 6: value = abs( a ); break;
+				case 7: value = a - trunc( a ); break;
+				case 8: value = trunc( a ); break;
+				case 9: value = sin( a ); break;
+				case 10: value = cos( a ); break;
+				case 11: value = min( a, b ); break;
+				case 12: value = max( a, b ); break;
+				case 13: value = a <= b ? 1 : 0; break;
+				case 14: value = a != 0 ? b : c; break;
+				case 15: value = exp( a ); break;
+				case 16: value = pow( a, b ); break;
+				case 17: value = a / b; break;
+				case 18: value = fmod( a, b ); break;
+				case 19: value = SourceEntityHeat; break;
+			}
+			s_SourceProxyValues[index] = value;
+		}
+	}
+
+	float ProxyScalar( float value, float index, float time )
+	{
+		if ( SourceProxies && index >= 0 )
+		{
+			EvaluateProxies( time );
+			return s_SourceProxyValues[(int)index];
+		}
+		return value;
+	}
+
+	float3 ProxyVector( float3 value, float3 indices, float time )
+	{
+		return float3( ProxyScalar( value.x, indices.x, time ), ProxyScalar( value.y, indices.y, time ), ProxyScalar( value.z, indices.z, time ) );
+	}
+
+	// uv.hlsl
+	float2 SourceUv( float2 uv, float3 rowU, float3 rowV, float3 scroll, float3 proxyU, float3 proxyV, float time )
+	{
+		rowU = ProxyVector( rowU, proxyU, time );
+		rowV = ProxyVector( rowV, proxyV, time );
+		float3 coordinate = float3( uv, 1 );
+		float2 offset = scroll.xy * time;
+		offset += offset < 0 ? 1 - trunc( offset ) : 0;
+		return float2( dot( coordinate, rowU ), dot( coordinate, rowV ) ) + frac( offset ) * scroll.z;
+	}
+
+#if SOURCE_SURFACE_ALPHA
+	// alpha.hlsl (the .shader took it per vertex; it's the same for every vertex)
+	float AlphaOf( float time )
+	{
+		if ( SourceAlphaSine.x > 0 )
+		{
+			float phase = fmod( time - SourceAlphaSine.y, SourceAlphaSine.x ) / SourceAlphaSine.x;
+			float wave = sin( phase * 6.283185307179586 ) * 0.5 + 0.5;
+			return saturate( (SourceAlphaSine.w - SourceAlphaSine.z) * wave + SourceAlphaSine.z );
+		}
+		return saturate( ProxyScalar( SourceAlpha, SourceAlphaProxy, time ) );
+	}
+#endif
+
+#if SOURCE_SURFACE_FRAMES
+	// frames.hlsl
+	float FrameOf( float time )
+	{
+		return ProxyScalar( fmod( floor( max( time, 0 ) * SourceTextureAnimation.x ), SourceTextureAnimation.y ), SourceFrameProxy, time );
+	}
+#endif

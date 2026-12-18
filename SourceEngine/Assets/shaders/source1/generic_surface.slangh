@@ -1,0 +1,128 @@
+// Source's generic shaders (LightmappedGeneric, VertexLitGeneric, UnlitGeneric and their relatives) as surfaces. Each
+// .shader defines what it fixes at compile time (SOURCE_* below) and includes this at the top, then declares its struct
+// with the fields its code reads and includes generic_surface_body.slangh, the struct's methods, inside it (a surface's
+// fields and their attributes are read from its own text). What were static combos are features read by uniform
+// branches, so a shader's materials draw with one variant. Shade lights the surface as Source does: baked lightmaps or
+// static prop lighting with only the dynamic lights on top, Source's phong lobe and envmaps, fog and water fog.
+#include "sbox/engine.slangh"
+#include "sbox/classes/bindless.slangh"
+#include "source_surface.slangh"
+#include "envmap.hlsl"
+#include "source_detail.hlsl"
+
+// The pixel shader's classic material (sbox/pixel_material.slangh): Material where this module is imported, ClassicMaterial in
+// GPU-driven passes, which include it after sbox/surface_passes.slangh has renamed it
+// (pixel programs only: the vertex program has neither)
+#if PROGRAM != VFX_PROGRAM_VS
+#ifdef SURFACE_GPU_DRIVEN
+typealias SourceClassicMaterial = ClassicMaterial;
+#else
+typealias SourceClassicMaterial = Material;
+#endif
+#endif
+
+#ifndef SOURCE_VORTWARP
+	#define SOURCE_VORTWARP 0
+#endif
+#ifndef SOURCE_TRANSITION
+	#define SOURCE_TRANSITION 0
+#endif
+#ifndef SOURCE_UNLIT
+	#define SOURCE_UNLIT 0
+#endif
+#ifndef SOURCE_MONITOR
+	#define SOURCE_MONITOR 0
+#endif
+#ifndef SOURCE_WORLD_TWO_TEXTURE
+	#define SOURCE_WORLD_TWO_TEXTURE 0
+#endif
+#ifndef SOURCE_CLOAK
+	#define SOURCE_CLOAK 0
+#endif
+#ifndef SOURCE_MODEL_LIGHTING
+	#define SOURCE_MODEL_LIGHTING 0
+#endif
+#ifndef SOURCE_DECAL
+	#define SOURCE_DECAL 0
+#endif
+
+float SourceMask( int mode, float4 color, float normalAlpha )
+{
+	if ( mode == 1 ) return color.a;
+	if ( mode == 2 ) return normalAlpha;
+	if ( mode == 3 ) return dot( color.rgb, float3( 0.299, 0.587, 0.114 ) );
+	return 1;
+}
+
+float3 SourceRadiosityWeights( float3 normal )
+{
+	float3 weights = saturate( float3(
+		dot( normal, float3( 0.81649661064147949, 0, 0.57735025882720947 ) ),
+		dot( normal, float3( -0.40824821591377258, 0.70710676908493042, 0.57735025882720947 ) ),
+		dot( normal, float3( -0.40824821591377258, -0.70710676908493042, 0.57735025882720947 ) ) ) );
+	return SOURCE_WORLD_TWO_TEXTURE ? weights : weights * weights;
+}
+
+// map/prop_lighting.hlsl
+float3 SourcePropLocalLight( float3 worldPosition, float3 normal, float4 position, float4 color, float4 direction, float4 attenuation )
+{
+	if ( position.w < 0 )
+		return 0;
+	if ( position.w == 3 )
+		return color.rgb * max( 0, dot( normal, -direction.xyz ) );
+	float3 delta = position.xyz - worldPosition;
+	float squared = dot( delta, delta );
+	float distance = sqrt( squared );
+	float3 toLight = delta / max( distance, 0.000001 );
+	float diffuse = max( 0, dot( normal, toLight ) );
+	float falloff = position.w == 0 ? rcp( max( squared, 0.000001 ) )
+		: rcp( max( attenuation.x + attenuation.y * distance + attenuation.z * squared, 0.000001 ) );
+	float coneDot = -dot( toLight, direction.xyz );
+	if ( position.w == 0 )
+		diffuse *= coneDot > 0 ? 1 : 0;
+	else if ( position.w == 2 )
+	{
+		float cone = coneDot >= direction.w ? 1
+			: coneDot <= attenuation.w ? 0
+			: pow( saturate( (coneDot - attenuation.w) / (direction.w - attenuation.w) ), color.w );
+		diffuse *= cone;
+	}
+	return color.rgb * (diffuse * falloff);
+}
+
+// lighting.hlsl: only the dynamic lights, since the lightmap or the prop's baked lighting holds the map's
+void SourceBakedDynamicLighting( inout LightingTerms_t lighting, const CombinerInput combiner )
+{
+	lighting.vDiffuse = 0;
+	lighting.vSpecular = 0;
+	lighting.vTransmissive = 0;
+	float3 receiverNormal = ComputeShadowReceiverNormal( combiner.vPositionWs );
+	ClusterRange range = Cluster::Query( ClusterItemType_Light, combiner.vPositionSs );
+	[loop]
+	for ( uint index = 0; index < range.Count; index++ )
+		ComputeDirectLightingForLight( combiner, receiverNormal,
+			DynamicLightConstantByIndex( Cluster::LoadItem( range, index ) ),
+			lighting.vDiffuse, lighting.vSpecular, lighting.vTransmissive );
+}
+
+public struct SourceGenericVaryings
+{
+	public float4 Color : COLOR0;
+	public float4 Blend : TEXCOORD4;
+	public float3 PropLighting : TEXCOORD5;
+}
+
+// What the surface reads before it lights: the textures, the vertex colour and the opacity (generic_ps.hlsl to the alpha test)
+struct SourceRead
+{
+	float2 BaseUv;
+	float4 BaseColor;
+	float4 Color;
+	float4 NormalTexel;
+	float3 Normal;           // tangent space
+	float3 LightmapNormal;
+	bool LightmapSsBump;
+	float3 DetailEmission;
+	float3 LightmapDetail;
+	float Opacity;
+}

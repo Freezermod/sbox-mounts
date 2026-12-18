@@ -68,24 +68,28 @@ internal sealed class SpriteFile
 		}
 	}
 
-	internal byte[] DecodePixels( Frame frame )
+	internal Action<Span<byte>> PixelSource( Frame frame )
 	{
-		var indices = frame.Indices;
-		var pixels = new byte[checked(indices.Length * 4)];
+		var colors = palette;
+		var format = TextureFormat;
+		return pixels => DecodePixels( frame.Indices, colors, format, pixels );
+	}
+
+	static void DecodePixels( byte[] indices, byte[] palette, int format, Span<byte> pixels )
+	{
 		for ( var pixel = 0; pixel < indices.Length; pixel++ )
 		{
 			var index = indices[pixel];
-			var color = TextureFormat == 2 ? 255 : index;
+			var color = format == 2 ? 255 : index;
 			pixels[pixel * 4] = palette[color * 3];
 			pixels[pixel * 4 + 1] = palette[color * 3 + 1];
 			pixels[pixel * 4 + 2] = palette[color * 3 + 2];
-			pixels[pixel * 4 + 3] = TextureFormat switch
+			pixels[pixel * 4 + 3] = format switch
 			{
 				2 => index,
 				3 when index == 255 => 0,
 				_ => 255
 			};
 		}
-		return pixels;
 	}
 }

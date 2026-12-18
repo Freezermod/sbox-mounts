@@ -71,9 +71,9 @@ internal sealed class Md5Model( string pakDir, string fileName ) : ResourceLoade
 				bones.AddBone( bone.Name, bind, bone.Parent?.Name );
 			}
 			var skeleton = bones.Create( $"{parent.Path}/skeleton.skel" );
-			var clip = new ClipBuilder { Skeleton = skeleton, FrameRate = 10 };
+			var clip = new ClipBuilder { Skeleton = skeleton, FrameRate = 10, DisableInterpolation = true };
 			foreach ( var frame in frames ) clip.AddFrame( frame );
-			return FrameInterpolation.BuildGraph( clip.Create( $"{parent.Path}/frames.anim" ), Path );
+			return FrameInterpolation.BuildGraph( clip.Create( $"{parent.Path}/frames.anim" ), Path, stepped: true );
 		}
 	}
 

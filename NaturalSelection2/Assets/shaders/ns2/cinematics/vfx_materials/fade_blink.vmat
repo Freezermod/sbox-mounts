@@ -1,6 +1,0 @@
-Layer0
-{
-	shader "shaders/ns2/cinematics/vfx_materials/fade_blink.shader"
-	NoiseMap "[1 1 1 1]"
-	g_flBlinkAmount "0.0"
-}

@@ -1,54 +1,46 @@
-// HEADER: Description = "Source alpha-tested cable";
-#include "sbox/pass.slangh"
-Mode( Forward );
-Mode( Depth, S_MODE_DEPTH );
-#include "sbox/shared.slangh"
+// Source's alpha-tested cables, drawn by a LineRenderer: its vertices are already in world space.
+import sbox.surface.v1;
 
-struct VertexInput
-{
-	float3 position : POSITION < Semantic( None ); >;
-	float3 normal : NORMAL < Semantic( None ); >;
-	float4 color : COLOR0 < Semantic( None ); >;
-	float2 uv : TEXCOORD0 < Semantic( None ); >;
-};
+#include "sbox/system.slangh"
+#include "sbox/view.slangh"
+#include "sbox/classes/bindless.slangh"
 
-struct PixelInput
+public struct CableVertex
 {
-	#include "sbox/common_pixel_input.slangh"
-};
-
-[shader( "vertex" )] PixelInput MainVs( VertexInput v )
-{
-	PixelInput i;
-	i.vPositionPs = Position3WsToPs( v.position );
-	i.vPositionWs = v.position - g_vHighPrecisionLightingOffsetWs.xyz;
-	i.vNormalWs = v.normal;
-	i.vTextureCoords = float4( v.uv, v.uv );
-	i.vVertexColor = v.color;
-	return i;
+	float3 Position : POSITION;
+	float3 Normal : NORMAL;
+	float4 Color : COLOR0;
+	float2 Uv : TEXCOORD0;
 }
 
-#if PROGRAM == VFX_PROGRAM_PS
-#include "sbox/pixel.slangh"
-CreateInputTexture2D( TextureColor, Srgb, 8, "", "_color", "Material", Default4( 1, 1, 1, 1 ) );
-Texture2D g_tColor < Channel( RGBA, Box( TextureColor ), Srgb ); SrgbRead( true ); OutputFormat( BC7 ); >;
-float AlphaReference < Default( 0.7 ); >;
-int SamplerIndex < Attribute( "SamplerIndex" ); >;
-RenderState( CullMode, NONE );
-RenderState( DepthWriteEnable, true );
-
-[shader( "pixel" )] float4 MainPs( PixelInput i ) : SV_Target0
+[Features( FeatureSet.None ), AlphaTest, TwoSided]
+public struct CableCutout : ISurface
 {
-	float4 texel = g_tColor.Sample( Bindless::GetSampler( SamplerIndex ), i.vTextureCoords.xy );
-	clip( texel.a * i.vVertexColor.a - AlphaReference );
-#if S_MODE_DEPTH
-	return DepthNormals::Output( normalize( i.vNormalWs ), 1, 1 );
-#else
-	Material m = Material::Init( i.vPositionWithOffsetWs.xyz, i.vPositionSs );
-	m.Albedo = texel.rgb * SrgbGammaToLinear( i.vVertexColor.rgb );
-	m.Normal = m.GeometricNormal = normalize( i.vNormalWs );
-	m.Roughness = 1;
-	return ShadingModelStandard::Shade( m );
-#endif
+	typealias VertexInput = CableVertex;
+	typealias Varyings = NoVaryings;
+
+	[Srgb, Opacity] Texture2D Color;
+	float AlphaReference = 0.7;
+	// The LineRenderer's sampler, by bindless slot
+	[Attribute( "SamplerIndex" )] int SamplerIndex;
+
+	public SurfaceVertex BuildVertex( VertexInput v, VertexStageInput s, out Varyings values )
+	{
+		values = {};
+		SurfaceVertex o = {};
+		o.Position = v.Position;
+		o.Normal = v.Normal;
+		o.Uv = v.Uv;
+		o.VertexTint = v.Color;
+		return o;
+	}
+
+	public void Evaluate( SurfaceInput i, inout SurfaceOutput o )
+	{
+		float4 texel = i.Sample( Color, i.Uv, Bindless::GetSampler( SamplerIndex ) );
+		o.Albedo = texel.rgb * SrgbGammaToLinear( i.VertexTint.rgb );
+		o.Opacity = texel.a * i.VertexTint.a;
+		o.AlphaTestReference = AlphaReference;
+		o.Roughness = 1;
+	}
 }
-#endif

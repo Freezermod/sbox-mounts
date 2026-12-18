@@ -1,0 +1,62 @@
+// What every Source 1 surface shares at module level: the samplers a texture's VTF flags pick, and the proxy program's
+// values. A surface includes this at the top and source_surface_methods.slangh inside its struct.
+#ifndef SOURCE_SURFACE_SLANGH
+#define SOURCE_SURFACE_SLANGH
+#include "sbox/engine.slangh"
+#include "sbox/classes/bindless.slangh"
+
+// A texture's sampling (SurfaceTexture.Sampling, from its VTF flags): bit 0 clamps u, bit 1 clamps v, bit 2 point samples
+SamplerState SourceWrap < Filter( ANISOTROPIC ); MaxAniso( 8 ); AddressU( WRAP ); AddressV( WRAP ); >;
+SamplerState SourceClampU < Filter( ANISOTROPIC ); MaxAniso( 8 ); AddressU( CLAMP ); AddressV( WRAP ); >;
+SamplerState SourceClampV < Filter( ANISOTROPIC ); MaxAniso( 8 ); AddressU( WRAP ); AddressV( CLAMP ); >;
+SamplerState SourceClampUV < Filter( ANISOTROPIC ); MaxAniso( 8 ); AddressU( CLAMP ); AddressV( CLAMP ); >;
+SamplerState SourcePointWrap < Filter( POINT ); AddressU( WRAP ); AddressV( WRAP ); >;
+SamplerState SourcePointClampU < Filter( POINT ); AddressU( CLAMP ); AddressV( WRAP ); >;
+SamplerState SourcePointClampV < Filter( POINT ); AddressU( WRAP ); AddressV( CLAMP ); >;
+SamplerState SourcePointClampUV < Filter( POINT ); AddressU( CLAMP ); AddressV( CLAMP ); >;
+SamplerState SourceCubeSampler < Filter( TRILINEAR ); AddressU( CLAMP ); AddressV( CLAMP ); AddressW( CLAMP ); >;
+SamplerState SourceBilinearClamp < Filter( BILINEAR ); AddressU( CLAMP ); AddressV( CLAMP ); >;
+SamplerState SourceTrilinearClamp < Filter( TRILINEAR ); AddressU( CLAMP ); AddressV( CLAMP ); >;
+SamplerState SourceBilinearWrap < Filter( BILINEAR ); AddressU( WRAP ); AddressV( WRAP ); >;
+
+float4 SourceSample( MaterialTexture2D image, float2 uv, int sampling )
+{
+	switch ( sampling & 7 )
+	{
+		case 1: return image.Sample( SourceClampU, uv );
+		case 2: return image.Sample( SourceClampV, uv );
+		case 3: return image.Sample( SourceClampUV, uv );
+		case 4: return image.Sample( SourcePointWrap, uv );
+		case 5: return image.Sample( SourcePointClampU, uv );
+		case 6: return image.Sample( SourcePointClampV, uv );
+		case 7: return image.Sample( SourcePointClampUV, uv );
+		default: return image.Sample( SourceWrap, uv );
+	}
+}
+
+float4 SourceSampleFrames( Texture2DArray image, float3 uv, int sampling )
+{
+	switch ( sampling & 7 )
+	{
+		case 1: return image.Sample( SourceClampU, uv );
+		case 2: return image.Sample( SourceClampV, uv );
+		case 3: return image.Sample( SourceClampUV, uv );
+		case 4: return image.Sample( SourcePointWrap, uv );
+		case 5: return image.Sample( SourcePointClampU, uv );
+		case 6: return image.Sample( SourcePointClampV, uv );
+		case 7: return image.Sample( SourcePointClampUV, uv );
+		default: return image.Sample( SourceWrap, uv );
+	}
+}
+
+// The material's proxy program (proxies.hlsl), run once a pixel
+static float s_SourceProxyValues[128];
+static bool s_SourceProxiesEvaluated = false;
+
+// The mesh's vertex colour, for the surfaces that read it
+public struct SourceColorVaryings
+{
+	public float4 Color : COLOR0;
+}
+
+#endif

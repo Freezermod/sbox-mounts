@@ -7,7 +7,7 @@ internal sealed partial class TextureLoader( string filename ) : ResourceLoader<
 	protected override object Load()
 	{
 		var source = Host.GetSourceTexture( filename );
-		var texture = CreateTexture( source.ReadTexture( 0 ), Path, 0, source.Sheet );
+		var texture = source.CreateTexture( Path, 0 );
 		if ( texture is null || !texture.IsValid || texture.IsError )
 			throw new InvalidDataException( $"Texture '{filename}' could not be loaded." );
 		return texture;

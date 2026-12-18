@@ -29,7 +29,7 @@ public sealed class CampaignLoadout : Component
 
 	protected override void OnStart()
 	{
-		if ( !Networking.IsHost || GetComponentInParent<MapInstance>() is not { UseMapFromLaunch: true } ) return;
+		if ( !Networking.IsHost || LevelTransition.MapRoot( this ) is null ) return;
 		var json = LaunchArguments.GameSettings?.GetValueOrDefault( Setting ) ?? Arrival;
 		LaunchArguments.GameSettings?.Remove( Setting );
 		Arrival = "";
@@ -101,7 +101,7 @@ public sealed class CampaignLoadout : Component
 	{
 		if ( !Networking.IsHost || nextCheck > 0 ) return;
 		nextCheck = 0.25f;
-		if ( GetComponentInParent<MapInstance>() is not { UseMapFromLaunch: true, IsLoaded: true } ) return;
+		if ( LevelTransition.MapRoot( this, requireLoaded: true ) is null ) return;
 		if ( CoopSpawns.IsValid() ) CoopSpawns.Refresh();
 		equipped.RemoveWhere( inventory => !inventory.IsValid() );
 		foreach ( var player in Scene.GetAllComponents<PlayerController>() )

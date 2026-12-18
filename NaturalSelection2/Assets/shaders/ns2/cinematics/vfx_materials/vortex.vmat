@@ -1,7 +1,0 @@
-Layer0
-{
-	shader "shaders/ns2/cinematics/vfx_materials/vortex.shader"
-
-	EmissiveMap "[0.000000 0.000000 0.000000 0.000000]"
-	MaskMap "[0.000000 0.000000 0.000000 0.000000]"
-}

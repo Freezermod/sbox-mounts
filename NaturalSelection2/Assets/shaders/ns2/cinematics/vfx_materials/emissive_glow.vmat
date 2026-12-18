@@ -1,6 +1,0 @@
-Layer0
-{
-	shader "shaders/ns2/cinematics/vfx_materials/emissive_glow.shader"
-
-	EmissiveMap "[0.000000 0.000000 0.000000 0.000000]"
-}

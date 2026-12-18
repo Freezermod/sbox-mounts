@@ -1,5 +1,0 @@
-Layer0
-{
-	shader "shaders/ns2/shaders/basic.shader"
-	AlbedoMap "[1 1 1 1]"
-}

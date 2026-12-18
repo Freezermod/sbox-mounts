@@ -1,0 +1,103 @@
+// What Little Kitty, Big City's surfaces do with the parameters they share. They include it in their structs.
+
+static const float3 OutlineColor = float3( 0.2076, 0.0558, 0.1537 );
+
+float2 TextureUv( SurfaceInput i )
+{
+	return i.Uv * TexCoordTransform.xy + TexCoordTransform.zw;
+}
+
+// Textures without texture coordinates are laid over the world on three planes, one for each axis.
+static float4 SampleWorld( SurfaceInput i, MaterialTexture2D map, float scale, float3 offset = 0 )
+{
+	// The game's world is in metres with Y up.
+	float3 position = (float3( i.Position.yz, -i.Position.x ) / 39.37 + float3( 0, 0, 1 ) + offset) * scale;
+	float3 normal = float3( -i.Normal.y, i.Normal.z, i.Normal.x );
+	float3 weights = abs( normal );
+	weights /= weights.x + weights.y + weights.z;
+	weights *= step( 0.05, weights );
+	weights /= weights.x + weights.y + weights.z;
+	float4 x = i.Sample( map, float2( position.z * (normal.x < 0 ? -1 : 1), position.y ) );
+	float4 y = i.Sample( map, float2( position.x * (normal.y < 0 ? -1 : 1), position.z ) );
+	float4 z = i.Sample( map, float2( position.x * (normal.z < 0 ? -1 : 1), position.y ) );
+	return x * weights.x + y * weights.y + z * weights.z;
+}
+
+float3 TintColor( SurfaceInput i, float3 color )
+{
+	if ( OverlayAmount != 0 )
+	{
+		float3 scroll = float3( 1, 0.9, 1 ) * OverlayScroll * i.Time / 20;
+		color = lerp( color, SampleWorld( i, Overlay, OverlayScale, scroll ).rgb * OverlayAmount, 0.1 );
+	}
+	return color * MainColor * i.VertexTint.rgb;
+}
+
+float3 LightToon<L : ISurfaceLighting>( SurfaceInput i, L lighting, SurfaceOutput o )
+{
+	float3 diffuse = Ambient.a > 0 ? Ambient.rgb + AmbientUp * o.Normal.z : AmbientLight::From( i.Position, i.ScreenPosition, o.Normal );
+	float3 specular = 0;
+	float facing = 1;
+
+	uint sunIndex = Light::Count( i.ScreenPosition );
+	uint count = Light::CountAll( i.ScreenPosition );
+	for ( uint n = 0; n < count; n++ )
+	{
+		Light light = Light::From( i.Position, i.ScreenPosition, n, 0, i.Normal );
+		float angle = dot( o.Normal, light.Direction );
+		if ( n < sunIndex )
+		{
+			diffuse += light.Color * light.Attenuation * light.Visibility * saturate( angle );
+			continue;
+		}
+
+		// Sunlight wraps around, and fades to the material's own shadow colour.
+		float wrapped = angle * 0.5 + 0.5;
+		float lit = lerp( 1, wrapped * lerp( 1, light.Visibility, wrapped * ShadowIntensity ), ShadowIntensity );
+		diffuse += lerp( ShadowColor, light.Color, lit ) * (HighlightColor + 0.2);
+
+		float gloss = pow( saturate( dot( o.Normal, normalize( i.View + light.Direction ) ) ), exp2( 17 * Glossiness - 2 ) );
+		gloss = smoothstep( 0, 1, saturate( (saturate( angle ) * gloss - 0.1) / max( 0.9 * GlossSoftness, 0.0001 ) ) );
+		specular += gloss * GlossIntensity * GlossColor * light.Color;
+		facing = angle;
+	}
+	if ( GlossIntensity != 0 ) specular *= i.Sample( GlossMask, TextureUv( i ) ).r;
+
+	if ( any( RimColor != 0 ) )
+	{
+		float rim = pow( 1 - saturate( dot( i.View, o.Normal ) ), 1 - RimUnfill );
+		rim = smoothstep( 0, 1, saturate( (rim - 1.71) / (-1.41 * RimSoftness - 0.01) ) );
+		specular = max( specular, rim * RimColor * facing );
+	}
+
+	float3 result = o.Albedo * diffuse + max( specular, 0 );
+	if ( Reflection != 0 )
+	{
+		// Roughness that gives the same mip of the environment as the game uses.
+		float level = ReflectionRoughness * (1.7 - 0.7 * ReflectionRoughness) * 6 / 8;
+		result += lighting.Environment( o.Normal, level * level ) * i.Sample( ReflectionMask, TextureUv( i ) ).r * Reflection;
+	}
+	return result;
+}
+
+float3 Saturate( float3 color )
+{
+	return lerp( dot( color, float3( 0.2125, 0.7154, 0.0721 ) ).xxx, color, Saturation );
+}
+
+// Edges are where one neighbour of a pixel is many times further away than the opposite one.
+float3 DrawOutline( SurfaceInput i, float3 color )
+{
+	if ( !Outline ) return color;
+
+	// A pixel on both sides of the edge, at the resolution of the game's own screenshots.
+	float width = max( round( i.ViewportSize.y / 1080 ), 1 );
+	float2 pixel = clamp( i.ScreenPosition.xy, width + 0.5, i.ViewportSize - width - 0.5 );
+	if ( Depth::GetNormalized( pixel ) <= 0 ) return color;
+
+	float3 center = Depth::GetWorldPosition( pixel );
+	float2 before = float2( distance( center, Depth::GetWorldPosition( pixel - float2( width, 0 ) ) ), distance( center, Depth::GetWorldPosition( pixel - float2( 0, width ) ) ) );
+	float2 after = float2( distance( center, Depth::GetWorldPosition( pixel + float2( width, 0 ) ) ), distance( center, Depth::GetWorldPosition( pixel + float2( 0, width ) ) ) );
+	float2 ratio = max( before, after ) / max( min( before, after ), 0.0001 );
+	return lerp( color, OutlineColor, smoothstep( 0, 1, saturate( (ratio.x + ratio.y) * 0.0707 - 0.3333 ) ) * 0.8 );
+}

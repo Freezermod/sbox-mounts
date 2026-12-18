@@ -1,0 +1,323 @@
+// Methods of Ns2Emissive3 (emissive3.shader): one per ported surface_shader, plus its Vertex part where it moves vertices.
+//
+// All of these are Spark's WriteEmissive technique alone (no albedo, so no G-buffer pass): WriteEmissivePS returns
+// float4( material.emissive, material.opacity ) unclamped, blended src_alpha/one into an fp16 HDR target. So opacity is an
+// additive gain, not a coverage value, and is never saturated here (lava runs it to x10). The few ported with
+// SrcBlend ONE / DstBlend ONE (nanoshield, sprinklers) are the same blend with opacity 1.
+
+// Spark's material.wsOffset = wsNormal * metres, in inches
+void Emissive3Push( inout WorldVertexInput v, float metres )
+{
+	v.Position += v.Normal * ( metres * NS2_METRE );
+}
+
+void Emissive3Additive( inout SurfaceOutput o, float3 emission, float opacity )
+{
+	o.Emission = emission;
+	o.Opacity = opacity;
+	o.Additive = true;
+}
+
+// pow( x, 2 ) and pow( x, 6 ) of a sine: Spark's compiler expands integer powers to multiplies, which keep the sign; a
+// pow of a negative base is undefined on SPIR-V
+float Emissive3Square( float x )
+{
+	return x * x;
+}
+
+float Emissive3Pow6( float x )
+{
+	float x2 = x * x;
+	return x2 * x2 * x2;
+}
+
+// marine_highlight / placement_valid: the normal map's normal in Spark's view space against the view ray,
+//     float f = 1 - saturate( dot( vsView, -vsNormal ) );
+float Emissive3Rim( SurfaceInput<Varyings> i )
+{
+	float3 tsNormal = Ns2DecodeNormal( i.Sample( NormalMap, i.Uv, Ns2Wrap ) );
+	float3 vsNormal = tsNormal.x * Ns2SparkViewVector( normalize( i.TangentU ) ) +
+					  tsNormal.y * Ns2SparkViewVector( normalize( i.TangentV ) ) +
+					  tsNormal.z * Ns2SparkViewVector( normalize( i.Normal ) );
+	vsNormal = normalize( vsNormal );
+	float3 vsView = normalize( Ns2SparkViewVector( i.Position - i.Camera ) / NS2_METRE );
+	return 1 - saturate( dot( vsView, -vsNormal ) );
+}
+
+// ns2/cinematics/vfx_materials/hivesight_sighted.surface_shader
+// wsOffset pulses 0.2..0.3 m out along the normal; the colour is a flat dim red scaled by intensity (fresnel unused)
+void HivesightSightedVertex( inout WorldVertexInput v )
+{
+	Emissive3Push( v, 0.2 + 0.1 * abs( cos( v.Time * 2 ) ) );
+}
+
+void HivesightSighted( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float3 color = float3( 1, 0, 0 ) * 0.008;
+	Emissive3Additive( o, Intensity * color, 1 );
+}
+
+// ns2/cinematics/vfx_materials/jetpack_thruster.surface_shader (two-sided)
+// Three noise layers scrolling hard in -V; emissive = noise * noise2 * tint, opacity = ( n + n2 + n3 ) * 2 * mask
+void JetpackThruster( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float3 tint = float3( 2, 12, 80 );
+	float t = i.Time;
+	float3 mask = Ns2SrgbToLinear( i.Sample( MaskMap, i.Uv, Ns2Wrap ).rgb );
+	float3 noise = Ns2SrgbToLinear( i.Sample( NoiseMap, i.Uv * float2( .2, .7 ) + float2( t * .5, t * -2.61 ), Ns2Wrap ).rgb );
+	float3 noise2 = Ns2SrgbToLinear( i.Sample( NoiseMap, i.Uv * float2( 1.2, .37 ) + float2( t * -.41, t * -4.73 ), Ns2Wrap ).rgb );
+	float3 noise3 = Ns2SrgbToLinear( i.Sample( NoiseMap, i.Uv * float2( 0.8, 0.2 ) + float2( t * -.1, t * -6.3 ), Ns2Wrap ).rgb );
+	Emissive3Additive( o, ( noise * noise2 ) * tint, ( ( noise + noise2 + noise3 ) * 2 * mask ).r );
+}
+
+// ns2/cinematics/vfx_materials/lavafall.surface_shader
+//     material.emissive = ( noise * noise2 + ash + noise3 ) * tint;   tint = (.6, .1, .01)
+//     material.opacity  = ( (noise + noise2) + noise3 + ash ) * 10;
+// lavapool retuned for vertical flow: four layers scrolling hard in -V, stretched along V into streaks; a tenth of
+// lavapool's tint as four layers are summed. Spark's alphaTest is inert (opacity x10, no G-buffer pass), so no clip.
+// Spark assigns a float3 to opacity, which truncates to .x.
+void LavafallVertex( inout WorldVertexInput v )
+{
+	Emissive3Push( v, 0.03 );
+}
+
+void Lavafall( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float3 tint = float3( 0.6, 0.1, 0.01 );
+	float2 uv = i.Uv;
+	float t = i.Time;
+	float3 ash = Ns2SrgbToLinear( i.Sample( Glowpoints, uv * float2( 0.8, 0.7 ) + float2( t * -0.025, t * -0.35 ), Ns2Wrap ).rgb );
+	float3 noise = Ns2SrgbToLinear( i.Sample( Glowpoints, uv * float2( 0.2, 0.5 ) + float2( t * 0.025, t * -0.25 ), Ns2Wrap ).rgb );
+	float3 noise2 = Ns2SrgbToLinear( i.Sample( NoiseMap, uv * float2( 0.3, 1.3 ) + float2( t * -0.01, t * -0.5 ), Ns2Wrap ).rgb );
+	float3 noise3 = Ns2SrgbToLinear( i.Sample( Glowpoints, uv * float2( 0.6, 2.1 ) + float2( t * -0.02, t * -0.8 ), Ns2Wrap ).rgb );
+	float3 emissive = ( noise * noise2 + ash + noise3 ) * tint;
+	Emissive3Additive( o, emissive, ( ( noise.x + noise2.x ) + noise3.x + ash.x ) * 10.0 );
+}
+
+// ns2/cinematics/vfx_materials/lavapool.surface_shader
+//     material.emissive = ( noise + (noise2*noise3)) * tint;   tint = (6, 1, .1), HDR orange
+//     material.opacity  = ( noise + noise2 ) * 2.5;
+// The first noise layer is added, so there is always a base glow and only the noise2*noise3 term churns.
+// wsOffset floats it 0.03 m above the geometry.
+void LavapoolVertex( inout WorldVertexInput v )
+{
+	Emissive3Push( v, 0.03 );
+}
+
+void Lavapool( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float3 tint = float3( 6.0, 1.0, 0.1 );
+	float2 uv = i.Uv;
+	float t = i.Time;
+	float3 noise = Ns2SrgbToLinear( i.Sample( Glowpoints, uv * float2( 4.0, 4.0 ) + float2( t * 0.007, t * -0.08 ), Ns2Wrap ).rgb );
+	float3 noise2 = Ns2SrgbToLinear( i.Sample( NoiseMap, uv * float2( 2.0, 2.0 ) + float2( t * -0.01, t * -0.05 ), Ns2Wrap ).rgb );
+	float3 noise3 = Ns2SrgbToLinear( i.Sample( NoiseMap, uv * float2( 3.0, 3.0 ) + float2( t * 0.01, t * -0.1 ), Ns2Wrap ).rgb );
+	float3 emissive = ( noise + ( noise2 * noise3 ) ) * tint;
+	Emissive3Additive( o, emissive, ( noise.x + noise2.x ) * 2.5 );
+}
+
+// ns2/cinematics/vfx_materials/marine_highlight.surface_shader
+// An orange rim, tighter the nearer the marine: edge = clamp( 6 - distance * 0.8, 1.5, 6 )
+void MarineHighlight( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float3 tint = float3( 1, 0.2, 0 ) * 3;
+	float edge = clamp( 6 - Distance * 0.8, 1.5, 6 );
+	Emissive3Additive( o, tint * pow( Emissive3Rim( i ), edge ), 1 );
+}
+
+// ns2/cinematics/vfx_materials/marine_ip_spawn.surface_shader (two-sided)
+// Bands scanned up the object's height (Spark's object-space y), advanced by spawnProgress, over a scrolling circuit
+void MarineIpSpawnVertex( inout WorldVertexInput v, inout Varyings values )
+{
+	values.SparkPosition = v.ObjectPosition.yzx / NS2_METRE;
+}
+
+void MarineIpSpawn( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float t = i.Time;
+	float progress = -SpawnProgress * .23;
+	float y = i.Varyings.SparkPosition.y;
+	float3 mask = i.Sample( MaskMap, y * float2( 1, .5 ), Ns2Wrap ).rgb;
+	float3 animMask = i.Sample( MaskMap2, y * float2( 1, .005 ) + float2( 0, progress - 0.02 ), Ns2Wrap ).rgb;
+	float3 circuitMask = i.Sample( MaskMap3, y * float2( 1, .005 ) + float2( 0, progress ), Ns2Wrap ).rgb;
+	float3 scan = i.Sample( ScanMap, y * float2( 1, .125 ) + float2( 0, progress ), Ns2Wrap ).rgb;
+	float3 circuitScan = i.Sample( ScanMap2, y * float2( 1, .04 ) + float2( 0, progress ), Ns2Wrap ).rgb;
+	float3 animCircuit = i.Sample( OverlayMap, i.Uv * float2( 10, 10 ) + float2( t * -0.15, t * -0.15 ), Ns2Wrap ).rgb;
+	float3 animCircuit2 = i.Sample( OverlayMap, i.Uv * float2( 8, 5 ), Ns2Wrap ).rgb;
+	float3 emission = scan * 100 * ( ( animCircuit * animCircuit2 ) * circuitMask ) + ( circuitScan * animCircuit * animCircuit2 );
+	Emissive3Additive( o, emission, ( mask * 5 * animMask ).r );
+}
+
+// ns2/cinematics/vfx_materials/mucousshield_view.surface_shader
+// Two noise layers scrolling against each other, multiplied, in green (Spark's enzymeTime-relative t is unused)
+void MucousshieldView( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float3 tint = float3( 0, 3, 0 );
+	float t = i.Time;
+	float3 noise = i.Sample( NoiseMap, ( i.Uv + float2( t * -.07, t * .1 ) ) * float2( 2, 2.5 ), Ns2Wrap ).rgb;
+	float3 noise2 = i.Sample( NoiseMap, ( i.Uv + float2( t * .17, t * -.1 ) ) * float2( 4, 5.3 ), Ns2Wrap ).rgb;
+	Emissive3Additive( o, ( noise2 * noise ) * tint, 1 );
+}
+
+// ns2/cinematics/vfx_materials/nanobuild.surface_shader
+// A scan scrolling up the world height (Spark's wsPosition.y) over a circuit, plus a rim-lit (1 - NdotV)^4 glow circuit
+void Nanobuild( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float3 tint = float3( 2, 22, 40 );
+	float t = i.Time;
+	float3 scan = Ns2SrgbToLinear( i.Sample( ScanMap, ( i.Position.z / NS2_METRE ) * float2( 2, .6 ) + float2( t * .5, t * -2 ), Ns2Wrap ).rgb );
+	float3 circuit1 = Ns2SrgbToLinear( i.Sample( GlowcircuitMap, i.Uv * 12, Ns2Wrap ).rgb );
+	float3 circuit2 = Ns2SrgbToLinear( i.Sample( CircuitMap, i.Uv * float2( 5, 4 ), Ns2Wrap ).rgb );
+	float3 noise = Ns2SrgbToLinear( i.Sample( NoiseMap, i.Uv * .4 + float2( 0, t * 1 ), Ns2Wrap ).rgb );
+	float fresnel = pow( 1 - max( -Ns2SparkViewVector( normalize( i.Normal ) ).z, 0 ), 4 );
+	Emissive3Additive( o, ( circuit2 * scan ) * tint + ( circuit1 * fresnel * noise ) * 100, 1 );
+}
+
+// ns2/cinematics/vfx_materials/nanoshield.surface_shader (ported SrcBlend ONE / DstBlend ONE)
+//     material.emissive = ((greeb * noise + circuit2) * fresnel) * tint;   fresnel = pow(max(-input.vsNormal.z, 0), 10)
+// The cyan shell over a marine structure: wsOffset floats it 0.08 m clear of the model. fresnel is NdotV, not inverted,
+// so it is brightest facing the camera (a plated shell, not a bubble outline). greeb and circuit read sRGB.
+void NanoshieldVertex( inout WorldVertexInput v )
+{
+	Emissive3Push( v, 0.08 );
+}
+
+void Nanoshield( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float3 tint = float3( 0.8, 6.0, 6.0 );
+	float2 uv = i.Uv;
+	float3 greeb = Ns2SrgbToLinear( i.Sample( GreebMap, uv * 6.0, Ns2Wrap ).rgb );
+	float3 circuit2 = Ns2SrgbToLinear( i.Sample( CircuitMap, uv * float2( 10.0, 9.0 ), Ns2Wrap ).rgb );
+	float3 noise = i.Sample( NoiseMap, ( uv + float2( 0.0, i.Time ) ) * float2( 1.0, 0.5 ), Ns2Wrap ).rgb;
+	float nDotV = saturate( dot( normalize( i.Normal ), normalize( -i.PositionFromOrigin ) ) );
+	float fresnel = pow( nDotV, 10.0 );
+	Emissive3Additive( o, ( ( greeb * noise + circuit2 ) * fresnel ) * tint, 1 );
+}
+
+// nanoshield_view / nanoshield_exoview's shared colour: an NdotV^2 fresnel rippled by a sine running over the view angle
+float3 Emissive3NanoshieldView( SurfaceInput<Varyings> i )
+{
+	const float3 tint = float3( 0.8, 5, 5 );
+	float t = i.Time;
+	float3 greeb = Ns2SrgbToLinear( i.Sample( GreebMap, i.Uv * 8, Ns2Wrap ).rgb );
+	float3 circuit2 = Ns2SrgbToLinear( i.Sample( CircuitMap, i.Uv * float2( 10, 9 ), Ns2Wrap ).rgb );
+	float vz = Ns2SparkViewVector( normalize( i.Normal ) ).z;
+	float fresnel = pow( max( -vz * ( sin( t * 6 - 8 * vz ) * 0.25 + 0.75 ), 0 ), 2 );
+	float3 noise = i.Sample( NoiseMap, ( i.Uv + float2( 0, t * 1 ) ) * float2( 1, 0.5 ), Ns2Wrap ).rgb;
+	return ( ( greeb * noise + circuit2 ) * fresnel ) * tint;
+}
+
+// ns2/cinematics/vfx_materials/nanoshield_exoview.surface_shader
+// nanoshield_view on the exo's view model, 0.01 m out, masked off near the centre line below Spark's object height 0.6
+void NanoshieldExoviewVertex( inout WorldVertexInput v, inout Varyings values )
+{
+	values.SparkPosition = v.ObjectPosition.yzx / NS2_METRE;
+	Emissive3Push( v, 0.01 );
+}
+
+void NanoshieldExoview( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float3 position = i.Varyings.SparkPosition;
+	float mask = position.z > 0.6 ? 1 : clamp( abs( position.y ) - 0.05 / 0.5, 0, 1 );
+	Emissive3Additive( o, Emissive3NanoshieldView( i ) * mask, 1 );
+}
+
+// ns2/cinematics/vfx_materials/nanoshield_view.surface_shader
+// The first-person nanoshield, 0.004 m out
+void NanoshieldViewVertex( inout WorldVertexInput v )
+{
+	Emissive3Push( v, 0.004 );
+}
+
+void NanoshieldView( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	Emissive3Additive( o, Emissive3NanoshieldView( i ), 1 );
+}
+
+// ns2/cinematics/vfx_materials/placement_valid.surface_shader
+// A rim of the material's tint, emission = tint * pow( f, edge )
+void PlacementValid( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	Emissive3Additive( o, Tint.rgb * pow( Emissive3Rim( i ), Edge ), 1 );
+}
+
+// ns2/cinematics/vfx_materials/pulse_gre_elec.surface_shader (two-sided)
+// The pulse grenade's electricity: the surface pumps out along the normal with height = sin( t * 4.7 )^6 (1.6 in at
+// elecAmount 1), the emissive map distorted by a scrolling normal map, flaring blue as it pumps
+void PulseGreElecVertex( inout WorldVertexInput v )
+{
+	v.Position += v.Normal * ( 1.6 * Emissive3Pow6( sin( v.Time * 4.7 ) ) * ElecAmount );
+}
+
+void PulseGreElec( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float3 tint = float3( 40, 120, 168 );
+	float t = i.Time;
+	float4 tex3 = Ns2SrgbToLinear( i.Sample( CloudMap, i.Uv + float2( t * -.1, t * 0.5 ), Ns2Wrap ) );
+	float4 tex2 = Ns2SrgbToLinear( i.Sample( EmissiveMap, i.Uv + float2( t * .2, t * .16 ), Ns2Wrap ) );
+	float2 distortion = Ns2DecodeNormal( i.Sample( NormalMap, i.Uv * 2.5 + float2( t * -0.1, t * 0.1 ), Ns2Wrap ) ).xy * .05;
+	float4 tex = Ns2SrgbToLinear( i.Sample( EmissiveMap, i.Uv * 2.4 + float2( t * .25, t * -1 ) + distortion, Ns2Wrap ) );
+	float height = Emissive3Pow6( sin( t * 4.7 ) );
+	float3 emission = tex.rgb * tex2.rgb * ( tint + height * float3( 0, 0, 280 ) ) * ( 1 - 0.9 * height );
+	Emissive3Additive( o, emission, ( tex.rgb * tex3.a * tex3.rgb * 5 * ElecAmount ).r );
+}
+
+// ns2/cinematics/vfx_materials/pulseglow.surface_shader
+// glowColor pulsing at frequency from startTime (intensity = ( 0.5 - cos( ... ) * 0.5 )^2), brighter edge-on
+void Pulseglow( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float angleIntensity = 1.0 - saturate( dot( Ns2SparkViewVector( normalize( i.Normal ) ), float3( 0, 0, -1 ) ) );
+	float intensity = 0.5 - ( cos( ( i.Time - StartTime ) * 3.14159265 * 2 * Frequency ) * 0.5 );
+	intensity = intensity * intensity;
+	Emissive3Additive( o, GlowColor.rgb * intensity * angleIntensity, 1 );
+}
+
+// ns2/cinematics/vfx_materials/refract_emissive_normal.surface_shader
+//     float4 tex = tex2D( emissiveMap, input.texCoord + (DecodeNormal( tex2D(normalMap, input.texCoord * normCoord.rg
+//                                       + time * normCoord.ba) ).xy * defIntensity) );
+//     material.emissive = tex.rgb * input.color.rgb;   material.opacity = tex.a * input.color.a;
+// Nothing is refracted: the scrolling normal only distorts the emissive lookup. normCoord: rg tiling, ba scroll speed.
+void RefractEmissiveNormal( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float2 normalUv = i.Uv * NormCoord.rg + i.Time * NormCoord.ba;
+	float3 distortion = Ns2DecodeNormal( i.Sample( NormalMap, normalUv, Ns2Wrap ) );
+	float4 tex = i.Sample( EmissiveMap, i.Uv + distortion.xy * DefIntensity, Ns2Wrap );
+	float4 color = i.Varyings.Color;
+	Emissive3Additive( o, Ns2SrgbToLinear( tex.rgb ) * color.rgb, tex.a * color.a );
+}
+
+// ns2/cinematics/vfx_materials/sprinklers.surface_shader (two-sided, ported SrcBlend ONE / DstBlend ONE)
+//     material.emissive = (emiss1.rgb * emiss2.rgb * input.color.rgb) * tint * fresnel;
+// A water spray: both layers share one jitter sample (they wobble together as one sheet), are multiplied (a droplet
+// only where both agree), and fresnel = pow( NdotV, fresnelPower ) un-inverted, so the cards vanish edge-on.
+// The existing port reads all three maps as sRGB, the refract (normal) map included; kept for parity.
+void Sprinklers( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float2 uv = i.Uv;
+	float t = i.Time;
+	float2 duv = uv * NormCoord.rg + t * NormCoord.ba;
+	float2 jitter = Ns2DecodeNormal( Ns2SrgbToLinear( i.Sample( RefractMap, duv, Ns2Wrap ) ) ).xy * NormIntensity;
+	float3 emiss1 = Ns2SrgbToLinear( i.Sample( EmissiveMap1, uv * Em1Coord.rg + t * Em1Coord.ba + jitter, Ns2Wrap ).rgb );
+	float3 emiss2 = Ns2SrgbToLinear( i.Sample( EmissiveMap2, uv * Em2Coord.rg + t * Em2Coord.ba + jitter, Ns2Wrap ).rgb );
+	float nDotV = saturate( dot( normalize( i.Normal ), normalize( -i.PositionFromOrigin ) ) );
+	float fresnel = pow( nDotV, FresnelPower );
+	Emissive3Additive( o, ( emiss1 * emiss2 * i.Varyings.Color.rgb ) * Tint.rgb * fresnel, 1 );
+}
+
+// ns2/cinematics/vfx_materials/storm_view.surface_shader
+// A blue flicker from startTime: amount = sin( t * pi )^2 + 0.6 * sin( t * pi + 0.56 )^2 over scrolling noise, 0.004 m
+// out. tint's green is negative (subtracts)
+void StormViewVertex( inout WorldVertexInput v )
+{
+	Emissive3Push( v, 0.004 );
+}
+
+void StormView( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float3 tint = float3( 0.04, -0.02, 0.6 ) * Intensity;
+	float t = i.Time - StartTime;
+	float3 noise2 = i.Sample( NoiseMap, ( i.Uv + float2( t * -0.25, t * -0.25 ) ) * float2( 8, 4 ), Ns2Wrap ).rgb;
+	const float frequency = 3.14159;
+	float amount = max( Emissive3Square( sin( t * frequency ) ) + 0.6 * Emissive3Square( sin( t * frequency + 0.56 ) ), 0 );
+	Emissive3Additive( o, noise2 * tint * amount, 1 );
+}

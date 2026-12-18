@@ -8,7 +8,7 @@ See the full [Mount API docs](https://sbox.game/dev/doc/game-mounts/) to learn m
 
 ## Supported games
 
-**We support 55 of the 152,290 games released on Steam. Only 152,235 to go.** ([SteamDB, 4 December 2026](https://steamdb.info/stats/releases/))
+**We support 58 of the 152,290 games released on Steam. Only 152,232 to go.** ([SteamDB, 4 December 2026](https://steamdb.info/stats/releases/))
 
 ✅ supported · ⚠️ partial · ❌ not supported · ➖ not applicable · ❔ unverified
 
@@ -86,6 +86,16 @@ Games are ordered within each engine by the share of applicable features support
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | [Natural Selection 2](https://store.steampowered.com/app/4920) | `ns2` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 
+### Unity
+
+| Game | Ident | Maps | NPCs | Weapons | Models | Anims | Sounds | Materials |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [Little Kitty, Big City](https://store.steampowered.com/app/1177980) | `littlekitty` | ✅ | ✅ | ➖ | ✅ | ✅ | ⚠️ | ✅ |
+| [Phasmophobia](https://store.steampowered.com/app/739630) | `phasmophobia` | ⚠️ | ❌ | ➖ | ⚠️ | ❌ | ⚠️ | ⚠️ |
+| [Rust](https://store.steampowered.com/app/252490) | `rust` | ❌ | ❌ | ❌ | ⚠️ | ❔ | ❌ | ⚠️ |
+
+Loads maps from your local Phasmophobia installation. Start with `mount://phasmophobia/maps/tanglewood_street_house.scene`.
+
 ### id Tech 1 (Doom engine)
 
 | Game | Ident | Maps | NPCs | Weapons | Models | Anims | Sounds | Materials |
@@ -118,14 +128,6 @@ Games are ordered within each engine by the share of applicable features support
 | Game | Ident | Maps | NPCs | Weapons | Models | Anims | Sounds | Materials |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | [POSTAL 2 (+ Paradise Lost and Share the Pain)](https://store.steampowered.com/app/223470) | `postal2` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-
-### Unity
-
-| Game | Ident | Maps | NPCs | Weapons | Models | Anims | Sounds | Materials |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| [Phasmophobia](https://store.steampowered.com/app/739630) | `phasmophobia` | ⚠️ | ❌ | ➖ | ⚠️ | ❌ | ⚠️ | ⚠️ |
-
-Loads maps from your local Phasmophobia installation. Start with `mount://phasmophobia/maps/tanglewood_street_house.scene`.
 
 ## Development
 You will need a copy of s&box to develop mounts. You can get it on [Steam](https://store.steampowered.com/app/590830/sbox/) and switch to the [staging branch](https://sbox.game/dev/doc/getting-started/staging-branch), or  [build it from source](https://github.com/Facepunch/sbox-public).

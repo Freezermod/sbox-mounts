@@ -9,7 +9,9 @@ internal static class PaletteBurst
 	[Rpc.Broadcast( NetFlags.HostOnly )]
 	internal static void Show( Vector3 position, Color32[] colors )
 	{
-		if ( Application.IsHeadless || colors is not { Length: > 0 } ) return;
+		if ( Application.IsHeadless ) return;
+		ExplosionLight.Spawn( position );
+		if ( colors is not { Length: > 0 } ) return;
 		var effect = Splash.Create( "Palette explosion", position, 0.3f );
 		for ( int i = 0; i < 512; i++ )
 		{

@@ -53,6 +53,7 @@ public sealed class LaserBolt : Component
 	{
 		var go = new GameObject( true, "Laser bolt" ) { WorldTransform = transform };
 		go.AddComponent<TrailModelRenderer>().Model = model;
+		ProjectileLight.Attach( go );
 		var bolt = go.AddComponent<LaserBolt>();
 		bolt.weapon = weapon;
 		bolt.shooter = owner;

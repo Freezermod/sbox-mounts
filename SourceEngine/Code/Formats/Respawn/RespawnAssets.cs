@@ -467,7 +467,7 @@ internal sealed partial class RespawnAssets
 			material.SetFeature( "F_DOUBLE_SIDED", 1 );
 		// Raster bit 0x10 is the decals' depth bias: set on every decal, poster and painted line, never on what they lie on.
 		if ( (rasterizer & 0x10) != 0 )
-			material.SetFeature( "F_R2_DECAL", 1 );
+			material.SetFeature( "F_R2DECAL", 1 );
 	}
 
 	private static Texture flatNormal;
@@ -530,38 +530,37 @@ internal sealed partial class RespawnAssets
 			}
 		}
 
-		var size = 0;
-		for ( var mip = first; mip < total; mip++ )
-			size += SlicePitch( mip );
-		var data = new byte[size];
-		var written = 0;
-		var permanentOffset = 0;
-		long streamOffset = asset.StarpakDataOffset;
-		using var stream = starpak is null ? null : _fileSystem.OpenRead( starpak );
-		for ( var mip = total - 1; mip >= first; mip-- )
+		if ( first >= total ) return null;
+		var offsets = new long[total - first];
+		long permanentOffset = 0, streamOffset = asset.StarpakDataOffset;
+		for ( int mip = total - 1; mip >= first; --mip )
 		{
-			var pitch = SlicePitch( mip );
-			var destination = data.AsSpan( written, pitch );
-			if ( mip >= streamed + optional )
-			{
-				texture.Mips.AsSpan( permanentOffset, pitch ).CopyTo( destination );
-				permanentOffset += Align( pitch );
-			}
-			else
-			{
-				stream.Position = streamOffset;
-				stream.ReadExactly( destination );
-				streamOffset += Align( pitch );
-			}
-			written += pitch;
+			ref long offset = ref (mip >= streamed + optional ? ref permanentOffset : ref streamOffset);
+			offsets[mip - first] = offset;
+			offset += Align( SlicePitch( mip ) );
 		}
 
-		return new Texture2DBuilder()
-			.WithFormat( format )
-			.WithSize( Math.Max( 1, width >> first ), Math.Max( 1, height >> first ) )
-			.WithData( data )
-			.WithMips( total - first )
-			.WithStaticUsage()
-			.Finish();
+		var files = _fileSystem;
+		var bytes = texture.Mips;
+		int permanentStart = streamed + optional - first;
+		return Texture.Create( Math.Max( 1, width >> first ), Math.Max( 1, height >> first ), format )
+			.WithMipSource( total - first, ReadMips ).Finish();
+
+		void ReadMips( TextureMipRequest request )
+		{
+			using var stream = request[0].Level < permanentStart ? files.OpenRead( starpak ) : null;
+			for ( int i = request.Count - 1; i >= 0; --i )
+			{
+				var mip = request[i];
+				var offset = offsets[mip.Level];
+				if ( mip.Level >= permanentStart )
+					bytes.AsSpan( checked((int)offset), mip.Data.Length ).CopyTo( mip.Data );
+				else
+				{
+					stream.Position = offset;
+					stream.ReadExactly( mip.Data );
+				}
+			}
+		}
 	}
 }

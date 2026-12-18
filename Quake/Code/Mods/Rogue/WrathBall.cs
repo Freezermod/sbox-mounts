@@ -50,7 +50,7 @@ public sealed class WrathBall : Component
 				zombie.OnDamage( new DamageInfo( 110, GameObject, GameObject ) { Origin = WorldPosition, Position = WorldPosition } );
 			Blast.Damage( this, owner.IsValid() ? owner : GameObject, WorldPosition, 20 );
 			if ( sound is not null ) MapAudio.Play( sound, WorldPosition );
-			if ( explosion is not null ) Blast.Show( explosion, WorldPosition );
+			Blast.Show( explosion, WorldPosition, flash: true );
 		}
 		GameObject.Destroy();
 	}

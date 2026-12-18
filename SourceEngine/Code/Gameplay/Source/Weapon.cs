@@ -475,7 +475,8 @@ public abstract class Weapon : BaseCombatWeapon
 
 	protected static Surface ImpactSurface( in SceneTraceResult hit )
 	{
-		var surface = hit.Collider is PhysicsCollider && hit.Shape is { IsHullShape: true } hull
+		// The shot's damage can destroy what it hit, deleting the shape before the effects are built.
+		var surface = hit.Collider is PhysicsCollider && hit.Shape is { IsValid: true, IsHullShape: true } hull
 			? hull.Surface ?? hit.Surface : hit.Surface;
 		// Live colliders can retain a mounted surface across a content reload.
 		if ( !surface.IsValid() && surface?.ResourcePath is { } path )

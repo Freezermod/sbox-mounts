@@ -1,0 +1,91 @@
+// What every NS2 (Spark) surface shares at module level: samplers, Spark's spec/gloss to metal/rough conversion and
+// small helpers. A surface includes this at the top (after its import), outside its struct.
+//
+// Spark is a Blinn-Phong deferred renderer with a specular/gloss workflow (core/renderer/Deferred.shader_template,
+// DeferredShading.hlsl, Lighting.hlsl). s&box is metalness/roughness, so lit ports fold Spark's albedo, specular colour
+// and gloss into Albedo, Metalness and Roughness with the glTF solver below.
+#ifndef NS2_SURFACE_SLANGH
+#define NS2_SURFACE_SLANGH
+#include "sbox/engine.slangh"
+
+// Shader distances authored in metres: the mount's geometry scale
+#define NS2_METRE 40.0
+#define NS2_DIELECTRIC_SPECULAR 0.04
+
+SamplerState Ns2Wrap < Filter( ANISOTROPIC ); MaxAniso( 8 ); AddressU( WRAP ); AddressV( WRAP ); >;
+SamplerState Ns2Clamp < Filter( ANISOTROPIC ); MaxAniso( 8 ); AddressU( CLAMP ); AddressV( CLAMP ); >;
+SamplerState Ns2BilinearWrap < Filter( BILINEAR ); AddressU( WRAP ); AddressV( WRAP ); >;
+SamplerState Ns2BilinearClamp < Filter( BILINEAR ); AddressU( CLAMP ); AddressV( CLAMP ); >;
+
+// Textures are declared linear (no [Srgb]) so one field serves every effect; decode where the original read sRGB
+float3 Ns2SrgbToLinear( float3 c )
+{
+	return c * ( c * ( c * 0.305306011 + 0.682171111 ) + 0.012522878 );
+}
+
+float4 Ns2SrgbToLinear( float4 c )
+{
+	return float4( Ns2SrgbToLinear( c.rgb ), c.a );
+}
+
+// Spark: float4 n = texNormal * 2 - 1; return n.xyz;
+float3 Ns2DecodeNormal( float4 texNormal )
+{
+	return texNormal.xyz * 2.0 - 1.0;
+}
+
+// A Spark tangent-space normal in world space (sbox's TransformNormal convention: y flipped for the tools' tangents)
+float3 Ns2NormalToWorld( float3 tangentNormal, float3 normal, float3 tangentU, float3 tangentV )
+{
+	float3 t = normalize( tangentNormal );
+	t.y = -t.y;
+	return normalize( t.x * normalize( tangentU ) + t.y * normalize( tangentV ) + t.z * normal );
+}
+
+// Blinn-Phong exponent (gloss * 256) to GGX roughness: n = 2 / a^2 - 2, roughness = sqrt( a )
+float Ns2GlossToRoughness( float gloss )
+{
+	return pow( 2.0 / ( gloss * 256.0 + 2.0 ), 0.25 );
+}
+
+float Ns2SolveMetalness( float diffuse, float specular )
+{
+	if ( specular < NS2_DIELECTRIC_SPECULAR )
+		return 0.0;
+
+	float oneMinusSpecularStrength = 1.0 - specular;
+	float a = NS2_DIELECTRIC_SPECULAR;
+	float b = diffuse * oneMinusSpecularStrength / ( 1.0 - NS2_DIELECTRIC_SPECULAR ) + specular - 2.0 * NS2_DIELECTRIC_SPECULAR;
+	float c = NS2_DIELECTRIC_SPECULAR - specular;
+
+	return saturate( ( -b + sqrt( max( b * b - 4.0 * a * c, 0.0 ) ) ) / ( 2.0 * a ) );
+}
+
+// Spark's albedo + specular colour + gloss (raw sRGB texel values, as Spark's shaders hand them to the deferred pass)
+// as s&box's Albedo, Metalness and Roughness, so the lit result matches as closely as the two shading models allow
+void Ns2SpecularGloss( inout SurfaceOutput o, float3 albedo, float3 specular, float gloss )
+{
+	albedo = Ns2SrgbToLinear( saturate( albedo ) );
+	specular = Ns2SrgbToLinear( saturate( specular ) );
+
+	float specularStrength = max( specular.r, max( specular.g, specular.b ) );
+	float diffuseStrength = max( albedo.r, max( albedo.g, albedo.b ) );
+	float metalness = Ns2SolveMetalness( diffuseStrength, specularStrength );
+
+	float oneMinusSpecularStrength = 1.0 - specularStrength;
+	float3 fromDiffuse = albedo * ( oneMinusSpecularStrength / ( 1.0 - NS2_DIELECTRIC_SPECULAR ) ) / max( 1.0 - metalness, 1e-4 );
+	float3 fromSpecular = ( specular - NS2_DIELECTRIC_SPECULAR * ( 1.0 - metalness ) ) / max( metalness, 1e-4 );
+
+	o.Albedo = saturate( lerp( fromDiffuse, fromSpecular, metalness * metalness ) );
+	o.Metalness = metalness;
+	o.Roughness = Ns2GlossToRoughness( gloss );
+}
+
+// A Spark world-space vector in Spark's view space (x right, y up, z forward)
+float3 Ns2SparkViewVector( float3 worldVector )
+{
+	float3 right = cross( g_vCameraDirWs, g_vCameraUpDirWs );
+	return float3( dot( worldVector, right ), dot( worldVector, g_vCameraUpDirWs ), dot( worldVector, g_vCameraDirWs ) );
+}
+
+#endif

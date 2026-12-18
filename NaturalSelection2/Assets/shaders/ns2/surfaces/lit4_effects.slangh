@@ -1,0 +1,364 @@
+// Methods of Ns2Lit4 (lit4.shader): one per ported surface_shader, with the Spark notes of its old port.
+//
+// Old ports that ended in surface_lighting.hlsl's ShadeSparkSurface( i, albedo, specular, gloss, normal, emission ) take
+// no draw tint; those that called Ns2ApplySpecularGloss( m, albedo * i.vVertexColor.rgb, ... ) take i.VertexTint.
+// material.id (highlight, decals) and material.outline have no s&box equivalent and are not read.
+
+// A texture at a scaled (and scrolled) uv, with Uv's gradients scaled to match: the same mip as the hardware's
+// derivatives, and right where there are none (GPU-driven resolve)
+float4 Lit4SampleScaled( SurfaceInput<Varyings> i, MaterialTexture2D texture, float2 uv, float2 scale )
+{
+	return i.SampleGrad( texture, uv, i.UvDdx * scale, i.UvDdy * scale, Ns2Wrap );
+}
+
+// Spark's albedo, specular colour, gloss and tangent-space normal map texel, as the old ports' shading took them
+void Lit4SparkSurface( SurfaceInput<Varyings> i, inout SurfaceOutput o, float3 albedo, float4 specularGloss, float4 normal )
+{
+	Ns2SpecularGloss( o, albedo, specularGloss.rgb, specularGloss.a );
+	o.Normal = Ns2NormalToWorld( Ns2DecodeNormal( normal ), i.Normal, i.TangentU, i.TangentV );
+}
+
+// Weapon and marine atlases: input.texCoord into cell textureIndex of a numColumns x numRows atlas
+//     float row = floor(textureIndex / numColumns); float col = textureIndex - row * numColumns;
+//     texCoord.x = (col + texCoord.x) / numColumns; texCoord.y = (row + texCoord.y) / numRows;
+float2 Lit4AtlasUv( float2 uv, out float row, out float col )
+{
+	row = floor( TextureIndex / NumColumns );
+	col = TextureIndex - row * NumColumns;
+	return ( float2( col, row ) + uv ) / float2( NumColumns, NumRows );
+}
+
+// The commander tutorial arrows: a model with a pulsing emissive and Spark's smoke dissolve. While fade < 1 the smoke
+// map's red, crushed to 29..157/255, plus fade in -1..1 is the opacity, cut at 0.5 (as the alpha test).
+// The emissive is raw (not decoded), times the pulse and the opacity, and the opacity again in the old port's shading.
+void Lit4BigArrow( SurfaceInput<Varyings> i, inout SurfaceOutput o, float time )
+{
+	float opacity = 1;
+	if ( Fade < 1 )
+	{
+		float crushWhite = 157.0 / 255.0;
+		float crushBlack = 29.0 / 255.0;
+		float smoke = i.Sample( SmokeMap, i.Uv, Ns2Wrap ).r;
+		smoke = saturate( ( smoke - crushBlack ) / ( crushWhite - crushBlack ) );
+		opacity = saturate( ( Fade * 2 - 1 ) + smoke );
+	}
+
+	float3 albedo = i.Sample( AlbedoMap, i.Uv, Ns2Wrap ).rgb;
+	float4 normal = i.Sample( NormalMap, i.Uv, Ns2Wrap );
+	float4 specularGloss = i.Sample( SpecularMap, i.Uv, Ns2Wrap );
+	float3 emissive = i.Sample( EmissiveMap, i.Uv, Ns2Wrap ).rgb;
+	float pulse = sin( time * 3.14159265359 ) * 0.4 + 0.6;
+
+	Lit4SparkSurface( i, o, albedo, specularGloss, normal );
+	o.Emission = emissive * pulse * opacity * opacity;
+	o.Opacity = opacity;
+}
+
+// ns2/models/commander_tutorial/big_arrow_alien_cyst.surface_shader
+// pulse = sin(time * pi) * 0.4 + 0.6. Two-sided.
+void BigArrowAlienCyst( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	Lit4BigArrow( i, o, i.Time );
+}
+
+// ns2/models/commander_tutorial/big_arrow_alien_tentacles.surface_shader
+// The cyst's pulse travelling out along the tentacles: offset = float3(0, -.068, -0.3);
+// dist = length(objectPosition + offset); time2 = time - dist * 2 + .25. Two-sided.
+void BigArrowAlienTentacles( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float dist = length( i.Varyings.Lit4SparkPosition + float3( 0, -0.068, -0.3 ) );
+	Lit4BigArrow( i, o, i.Time - dist * 2.0 + 0.25 );
+}
+
+// ns2/models/crystals/crystals.surface_shader
+//     material.emissive = tex.rgb * 10 * input.color.rgb;
+// Model_emissive with a fixed 10x emissive boost tinted by the mesh's vertex colour, so mappers can recolour the
+// glowing crystals per instance.
+void Crystals( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float3 albedo = i.Sample( AlbedoMap, i.Uv, Ns2Wrap ).rgb;
+	float4 normal = i.Sample( NormalMap, i.Uv, Ns2Wrap );
+	float4 specularGloss = i.Sample( SpecularMap, i.Uv, Ns2Wrap );
+
+	Lit4SparkSurface( i, o, albedo * i.VertexTint.rgb, specularGloss, normal );
+	o.Emission = Ns2SrgbToLinear( i.Sample( EmissiveMap, i.Uv, Ns2Wrap ).rgb ) * 10.0 * i.Varyings.Color.rgb;
+}
+
+// The weapon view models' emissive atlases: albedo, specular and emissive (sRGB) in the atlas cell, the normal map at
+// the plain uv. The rifle's cell (1, 1) albedo "was brightened in photoshop so the compression artifacts would impact
+// dark areas less": pow(albedo, 2.2) un-applies it.
+void Lit4WeaponviewEmissive( SurfaceInput<Varyings> i, inout SurfaceOutput o, bool darkCell )
+{
+	float row, col;
+	float2 uv = Lit4AtlasUv( i.Uv, row, col );
+	float2 scale = 1.0 / float2( NumColumns, NumRows );
+
+	float4 specularGloss = Lit4SampleScaled( i, SpecularMap, uv, scale );
+	float3 albedo = Lit4SampleScaled( i, AlbedoMap, uv, scale ).rgb;
+	if ( darkCell && row == 1.0 && col == 1.0 )
+		albedo = pow( albedo, 2.2 );
+	float4 normal = i.Sample( NormalMap, i.Uv, Ns2Wrap );
+
+	Lit4SparkSurface( i, o, albedo, specularGloss, normal );
+	o.Emission = Ns2SrgbToLinear( Lit4SampleScaled( i, EmissiveMap, uv, scale ).rgb );
+}
+
+// ns2/models/marine/axe/weaponview_axe_emissive.surface_shader (and the pistol's material)
+void WeaponviewAxeEmissive( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	Lit4WeaponviewEmissive( i, o, false );
+}
+
+// ns2/models/marine/rifle/weaponview_rifle_emissive.surface_shader
+void WeaponviewRifleEmissive( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	Lit4WeaponviewEmissive( i, o, true );
+}
+
+// ns2/models/marine/marine.surface_shader and its variants:
+//     float f = 1 - hiddenAmount; float param = tex2D(blendMap, input.texCoord * 2.5).a;
+//     float opacity = paramSlow(param, 1);   // 1 - pow(abs(x), p)
+//     float blend   = paramQuick(param, 2);  // pow(x, p)
+//     if (blend + f > 1) material.emissive = tex2D(emissiveMap, input.texCoord).rgb;
+//     else material.emissive = (1 - (blend + f)) * tex2D(overlayMap, input.texCoord * float2(10, 9)).rgb * float3(2, 3, 6) * 50;
+//     material.opacity = opacity + f - 0.5; if (material.opacity < 0.5) material.emissive = 0;
+// hiddenAmount is gameplay's (the dissolve), 0 here: the first branch wins and nothing is cut. With alphaTest
+// (marine, exosuit, marine_noemissive) the cut is a clip, as in the old ports: the opacity sits exactly at the 0.5
+// cutoff where param is 1, so the engine's alpha to coverage would draw intact marines at half coverage under MSAA.
+// hmg has no alphaTest: nothing is cut, only the glow goes. noemissive has no emissive map (black in the first branch).
+// hmg's darken flag un-applies a 2.2 gamma (the texture "was brightened in photoshop").
+void Lit4Marine( SurfaceInput<Varyings> i, inout SurfaceOutput o, bool alphaTest, bool emissiveMap, bool darken )
+{
+	float f = 1.0 - HiddenAmount;
+	float param = Lit4SampleScaled( i, BlendMap, i.Uv * 2.5, 2.5 ).a;
+	float opacity = 1.0 - abs( param );
+	float blend = param * param;
+	float sparkOpacity = opacity + f - 0.5;
+	if ( alphaTest )
+		clip( sparkOpacity - 0.5 );
+
+	float3 albedo = i.Sample( AlbedoMap, i.Uv, Ns2Wrap ).rgb;
+	if ( darken && Darken == 1.0 )
+		albedo = pow( albedo, 2.2 );
+	float4 normal = i.Sample( NormalMap, i.Uv, Ns2Wrap );
+	float4 specularGloss = i.Sample( SpecularMap, i.Uv, Ns2Wrap );
+
+	float3 emissive = emissiveMap ? Ns2SrgbToLinear( i.Sample( EmissiveMap, i.Uv, Ns2Wrap ).rgb ) : float3( 0, 0, 0 );
+	float3 overlay = ( 1.0 - ( blend + f ) ) * Lit4SampleScaled( i, OverlayMap, i.Uv * float2( 10, 9 ), float2( 10, 9 ) ).rgb
+		* float3( 2, 3, 6 ) * 50.0;
+	emissive = blend + f > 1.0 ? emissive : overlay;
+
+	Lit4SparkSurface( i, o, albedo * i.VertexTint.rgb, specularGloss, normal );
+	o.Emission = !alphaTest && sparkOpacity < 0.5 ? float3( 0, 0, 0 ) : emissive;
+}
+
+// ns2/models/marine/marine.surface_shader
+void Marine( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	Lit4Marine( i, o, true, true, false );
+}
+
+// ns2/models/marine/exosuit/exosuit.surface_shader
+// Byte-for-byte marine.surface_shader (material.id = 1 * highlightId where marine writes highlight: the same value).
+void Exosuit( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	Marine( i, o );
+}
+
+// ns2/models/marine/hmg/hmg.surface_shader
+// No <params>, so no alphaTest; adds if (darken == 1) material.albedo = pow(tex2D(albedoMap, input.texCoord).rgb, 2.2).
+void Hmg( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	Lit4Marine( i, o, false, true, true );
+}
+
+// ns2/models/marine/marine_noemissive.surface_shader
+// marine.surface_shader with the emissive map's branch writing black: only the dissolve overlay glows.
+void MarineNoemissive( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	Lit4Marine( i, o, true, false, false );
+}
+
+// marine_atlased and marine_dark (generated ports): opacity = 1 - pow(abs(param - 1), destroySpeed = 1),
+// blend = pow(param, textureSpeed = 2), the emissive (sRGB) zeroed below 0.5, the cut at 0.5 a clip as marine's, and the
+// emission times the opacity in the old port's shading. No draw tint.
+void Lit4MarineGenerated( SurfaceInput<Varyings> i, inout SurfaceOutput o, float2 uv, float2 scale, bool dark )
+{
+	float f = 1.0 - HiddenAmount;
+	float param = Lit4SampleScaled( i, BlendMap, i.Uv * 2.5, 2.5 ).a;
+	float4 specularGloss = Lit4SampleScaled( i, SpecularMap, uv, scale );
+	float4 normal = i.Sample( NormalMap, i.Uv, Ns2Wrap );
+	float opacity = 1.0 - abs( param - 1.0 );
+	float blend = param * param;
+
+	float3 albedo = Lit4SampleScaled( i, AlbedoMap, uv, scale ).rgb;
+	if ( dark )
+		albedo = pow( albedo, 2.2 );
+
+	float3 emissive = Ns2SrgbToLinear( Lit4SampleScaled( i, EmissiveMap, uv, scale ).rgb );
+	float3 overlay = ( 1.0 - ( blend + f ) ) * Lit4SampleScaled( i, OverlayMap, i.Uv * float2( 10, 9 ), float2( 10, 9 ) ).rgb
+		* float3( 2, 3, 6 ) * 50.0;
+	float3 emission = blend + f > 1.0 ? emissive : overlay;
+
+	opacity = opacity + f - 0.5;
+	if ( opacity < 0.5 )
+		emission = 0;
+	clip( opacity - 0.5 );
+
+	Lit4SparkSurface( i, o, albedo, specularGloss, normal );
+	o.Emission = emission * opacity;
+}
+
+// ns2/models/marine/marine_atlased.surface_shader
+// The marine dissolve with albedo, specular and emissive in the atlas cell (the normal, blend and overlay maps at the
+// plain uv).
+void MarineAtlased( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float row, col;
+	float2 uv = Lit4AtlasUv( i.Uv, row, col );
+	Lit4MarineGenerated( i, o, uv, 1.0 / float2( NumColumns, NumRows ), false );
+}
+
+// ns2/models/marine/marine_dark.surface_shader
+// The marine dissolve with the albedo darkened: pow(albedo, 2.2).
+void MarineDark( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	Lit4MarineGenerated( i, o, i.Uv, 1.0, true );
+}
+
+// Skybox planets: albedo, normal and an emissive (sRGB) plus two cloud layers scrolling against each other, masked
+//     float shininess = albedo.a * 20; float glossiness = 20;
+//     material.specular = albedo.rgb * shininess; material.gloss = glossiness / 255;
+//     material.emissive = emissive * emissiveScale + ((clouds.rgb * clouds2.rgb) * cloudsMask.rgb);
+// clouds at texCoord * scale1 + float2(time * -.03, time * -.01), clouds2 at texCoord * scale2 + float2(time * -.02, time * .02)
+void Lit4SkyboxPlanet( SurfaceInput<Varyings> i, inout SurfaceOutput o, float scale1, float scale2, float emissiveScale )
+{
+	float t = i.Time;
+	float4 albedo = i.Sample( AlbedoMap, i.Uv, Ns2Wrap );
+	float4 cloudsMask = i.Sample( MaskMap, i.Uv, Ns2Wrap );
+	float4 clouds = Lit4SampleScaled( i, CloudMap, i.Uv * scale1 + float2( t * -0.03, t * -0.01 ), scale1 );
+	float4 clouds2 = Lit4SampleScaled( i, CloudMap, i.Uv * scale2 + float2( t * -0.02, t * 0.02 ), scale2 );
+	float4 normal = i.Sample( NormalMap, i.Uv, Ns2Wrap );
+
+	float shininess = albedo.a * 20;
+	Lit4SparkSurface( i, o, albedo.rgb, float4( albedo.rgb * shininess, 20.0 / 255.0 ), normal );
+	o.Emission = Ns2SrgbToLinear( i.Sample( EmissiveMap, i.Uv, Ns2Wrap ).rgb ) * emissiveScale
+		+ ( clouds.rgb * clouds2.rgb ) * cloudsMask.rgb;
+}
+
+// ns2/models/props/descent/descent_skybox_planet.surface_shader
+// Clouds at texCoord * 8 and * 5.
+void DescentSkyboxPlanet( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	Lit4SkyboxPlanet( i, o, 8, 5, 1.0 );
+}
+
+// ns2/models/props/tanith/tanith_skybox_planet.surface_shader
+// Clouds at texCoord * 4 and * 2, the emissive at 0.9.
+void TanithSkyboxPlanet( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	Lit4SkyboxPlanet( i, o, 4, 2, 0.9 );
+}
+
+// ns2/models/props/descent/descent_skybox_planet_asteroids.surface_shader
+// One texture three times, scrolling in x: green the rock, blue the cutout.
+//     albed at texCoord * float2(45, 6) + float2(time * .01, 0), albed2 * float2(28, 4) + float2(time * .01, 0),
+//     albed3 * float2(268, 20) + float2(time * .2, 0)
+//     material.albedo = albed.g * albed2.g * tint; material.emissive = tint * (albed.g + albed2.g + albed3.g);
+//     material.opacity = albed.b + albed2.b;   (cut at 0.5)
+// No normal map, no specular. The emission times the opacity in the old port's shading.
+void DescentSkyboxPlanetAsteroids( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float t = i.Time;
+	float4 albed = Lit4SampleScaled( i, AlbedoMap, i.Uv * float2( 45, 6 ) + float2( t * 0.01, 0 ), float2( 45, 6 ) );
+	float4 albed2 = Lit4SampleScaled( i, AlbedoMap, i.Uv * float2( 28, 4 ) + float2( t * 0.01, 0 ), float2( 28, 4 ) );
+	float4 albed3 = Lit4SampleScaled( i, AlbedoMap, i.Uv * float2( 268, 20 ) + float2( t * 0.2, 0 ), float2( 268, 20 ) );
+
+	float opacity = albed.b + albed2.b;
+	Ns2SpecularGloss( o, float3( albed.g * albed2.g ), float3( 0, 0, 0 ), 0 );
+	o.Emission = ( albed.g + albed2.g + albed3.g ) * opacity;
+	o.Opacity = opacity;
+}
+
+// ns2/models/props/origin/biodome_foliage_tree_leaves.surface_shader
+//     material.opacity = tex2D(opacityMap, input.texCoord).r;   alphaTest and twoSided
+// Standard foliage: a hard cutout at the material's alpha test reference. The old port read the albedo as sRGB
+// (hardware-decoded) before the spec/gloss conversion's own decode: kept.
+void BiodomeFoliageTreeLeaves( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	o.Opacity = i.Sample( OpacityMap, i.Uv, Ns2Wrap ).r;
+	float3 albedo = Ns2SrgbToLinear( i.Sample( AlbedoMap, i.Uv, Ns2Wrap ).rgb );
+	float4 specularGloss = i.Sample( SpecularMap, i.Uv, Ns2Wrap );
+	Lit4SparkSurface( i, o, albedo, specularGloss, i.Sample( NormalMap, i.Uv, Ns2Wrap ) );
+}
+
+// ns2/models/props/unearthed/unearthed_tree_leaves.surface_shader (and unearthed_vines' material)
+//     material.emissive = tex2D(emissiveMap, input.texCoord).rgb * emissiveMod;
+//     material.opacity  = tex2D(opacityMap, input.texCoord).r;   alphaTest and twoSided
+// Model_emissive_alpha with twoSided: foliage cards, cut at 0.5.
+void UnearthedTreeLeaves( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float3 albedo = i.Sample( AlbedoMap, i.Uv, Ns2Wrap ).rgb;
+	float4 normal = i.Sample( NormalMap, i.Uv, Ns2Wrap );
+	float4 specularGloss = i.Sample( SpecularMap, i.Uv, Ns2Wrap );
+	o.Opacity = i.Sample( OpacityMap, i.Uv, Ns2Wrap ).r;
+
+	Lit4SparkSurface( i, o, albedo * i.VertexTint.rgb, specularGloss, normal );
+	o.Emission = Ns2SrgbToLinear( i.Sample( EmissiveMap, i.Uv, Ns2Wrap ).rgb ) * EmissiveMod;
+}
+
+// ns2/models/props/refinery/digital_infestation.surface_shader
+//     speed = 0.5; blockSize = 1 / 16; color = float3(0, 2.25, 1.125); t = time * speed;
+//     texCoord = floor(texCoord / blockSize) * blockSize;             // blocks
+//     scanLine = cos(input.texCoord.y * 250 + t * 20) + 1; bgColor = color * scanLine * 0.01;
+//     infest = tex2D(infestMap, texCoord * 0.25 + float2(0, t * 0.01)).r; mask = pow(2 * infest, 0.5);
+//     opacity = input.texCoord.y + cos(t * 3 + texCoord.x * 2 + sin(t * 2)) * 0.5 + 1 + sin(t * 0.1) * 0.4;
+//     amount1 = saturate((opacity - mask) - 0.5); amount2 = pow(smoothstep(saturate(opacity - mask)), 2);
+//     material.albedo = 0; material.emissive = ((amount2 - amount1 * 0.75) * color + bgColor) * emissiveMod;
+// smoothstep is Spark's one-argument (3 - 2t)t^2. color is already linear (written straight into Spark's linear light
+// buffer), and infestMap is a raw mask: neither is decoded. blocksMap's sample is dead in Spark and dropped. Opaque black
+// with the glow on top; no opacity is written, so no alpha test.
+void DigitalInfestation( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float blockSize = 1.0 / 16.0;
+	float3 color = float3( 0.0, 2.25, 1.125 );
+	float t = i.Time * 0.5;
+
+	float2 texCoord = floor( i.Uv / blockSize ) * blockSize;
+	float scanLine = cos( i.Uv.y * 250.0 + t * 20.0 ) + 1.0;
+	float3 bgColor = color * scanLine * 0.01;
+
+	float infest = i.Sample( InfestMap, texCoord * 0.25 + float2( 0.0, t * 0.01 ), Ns2Wrap ).r;
+	float mask = pow( 2.0 * infest, 0.5 );
+	float opacity = i.Uv.y + cos( t * 3.0 + texCoord.x * 2.0 + sin( t * 2.0 ) ) * 0.5 + 1.0 + sin( t * 0.1 ) * 0.4;
+
+	float amount1 = saturate( ( opacity - mask ) - 0.5 );
+	float s = saturate( opacity - mask );
+	float amount2 = pow( ( 3.0 - 2.0 * s ) * s * s, 2.0 );
+
+	o.Albedo = 0;
+	o.Metalness = 0;
+	o.Roughness = 1;
+	o.Emission = ( ( amount2 - amount1 * 0.75 ) * color + bgColor ) * EmissiveMod;
+}
+
+// ns2/models/props/refinery/docking_generator_01.surface_shader
+//     glowmask = tex2D(emissiveMap, input.texCoord).rgb;
+//     lightng  = tex2D(elecMap, input.texCoord * 3.67 + float2(time * 2, time * -.05)).rgb;
+//     lightng2 = tex2D(elecMap, input.texCoord * 5 + float2(time * 1.37, time * .07)).rgb;
+//     material.emissive = ((lightng + lightng2) * 6) * glowmask;
+// Arcing electricity: two copies of the lightning texture scroll fast at slightly different scales and speeds so they
+// beat and never visibly repeat; the glow mask keeps them on the coils. Both maps are sRGB.
+void DockingGenerator01( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float t = i.Time;
+	float3 albedo = i.Sample( AlbedoMap, i.Uv, Ns2Wrap ).rgb;
+	float4 normal = i.Sample( NormalMap, i.Uv, Ns2Wrap );
+	float4 specularGloss = i.Sample( SpecularMap, i.Uv, Ns2Wrap );
+	float3 glowmask = Ns2SrgbToLinear( i.Sample( EmissiveMap, i.Uv, Ns2Wrap ).rgb );
+	float3 lightng = Ns2SrgbToLinear( Lit4SampleScaled( i, ElecMap, i.Uv * 3.67 + float2( t * 2.0, t * -0.05 ), 3.67 ).rgb );
+	float3 lightng2 = Ns2SrgbToLinear( Lit4SampleScaled( i, ElecMap, i.Uv * 5.0 + float2( t * 1.37, t * 0.07 ), 5.0 ).rgb );
+
+	Lit4SparkSurface( i, o, albedo * i.VertexTint.rgb, specularGloss, normal );
+	o.Emission = ( ( lightng + lightng2 ) * 6.0 ) * glowmask;
+}

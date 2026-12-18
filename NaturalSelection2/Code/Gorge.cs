@@ -224,6 +224,7 @@ public sealed partial class Gorge : AlienLifeform
 	{
 		if ( GameObject.IsDestroyed ) return;
 		base.OnUpdate();
+		if ( !IsValid ) return;
 		UpdateSlideSound();
 		var output = Renderer.Animation.IsValid ? Renderer.Animation.Parameters : null;
 		output?.Set( "belly_yaw", bellyYaw * 45 );

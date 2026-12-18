@@ -240,6 +240,7 @@ public sealed partial class Fade : AlienLifeform
 	{
 		if ( GameObject.IsDestroyed ) return;
 		base.OnUpdate();
+		if ( !IsValid ) return;
 		UpdateCrouch();
 		UpdateBlinkPresentation();
 		var output = Renderer.Animation.IsValid ? Renderer.Animation.Parameters : null;

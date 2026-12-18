@@ -1,9 +1,0 @@
-Layer0
-{
-	shader "shaders/ns2/cinematics/vfx_materials/hivesight_friendlyattacked.shader"
-	ScanMap "[1 1 1 1]"
-	CircuitMap "[1 1 1 1]"
-	GlowcircuitMap "[1 1 1 1]"
-	NoiseMap "[1 1 1 1]"
-	g_flIntensity "0.0"
-}

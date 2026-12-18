@@ -22,6 +22,7 @@ public sealed class Grunt : Monster
 		if ( finish > 0 ) return;
 		Action = Activity.Attack;
 		finish = 0.9f;
+		if ( Movement is MonsterNavigation nav ) nav.HoldMovement( finish );
 		fire = 0.4f;
 	}
 

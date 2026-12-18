@@ -115,6 +115,26 @@ public class Wad
 		return lump is null ? null : ReadLump( lump );
 	}
 
+	internal Bsp.BspTexture ReadTexture( string name )
+	{
+		var lump = Lumps.Find( l => l.Name.Equals( name, StringComparison.OrdinalIgnoreCase ) );
+		if ( lump is null ) return null;
+		if ( rawData is not null ) return Bsp.MipTex.Read( ReadLump( lump ) );
+
+		var files = fileSystem;
+		var path = filePath;
+		Stream Open() => files.OpenRead( path );
+		try
+		{
+			using var reader = new BinaryReader( Open() );
+			return Bsp.MipTex.Read( reader, lump.Offset, Open, (long)lump.Offset + lump.DiskSize );
+		}
+		catch ( IOException )
+		{
+			return null;
+		}
+	}
+
 	private byte[] ReadLump( WadLump lump )
 	{
 		try

@@ -1,6 +1,0 @@
-Layer0
-{
-	shader "shaders/ns2/cinematics/vfx_materials/marine_highlight.shader"
-	NormalMap "[1 1 1 1]"
-	g_flDistance "2"
-}

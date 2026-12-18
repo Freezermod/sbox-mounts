@@ -67,7 +67,7 @@ public sealed class AntlionBugbaitRun : CreatureBehaviour
 	protected override void OnUpdate()
 	{
 		if ( Application.IsHeadless ) return;
-		if ( _run is null || Npc.CurrentSequence != _run ) StopLoop();
+		if ( _run is null || !Npc.IsValid() || Npc.CurrentSequence != _run ) StopLoop();
 		else if ( !_loop.IsValid() && Sounds.Sound( "NPC_Antlion.LoopingAgitated", MountContent.Of( GameObject ) ) is { } sound )
 			_loop = GameObject.PlaySound( sound );
 	}

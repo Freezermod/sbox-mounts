@@ -146,6 +146,7 @@ public sealed partial class Onos : AlienLifeform
 	{
 		if ( GameObject.IsDestroyed ) return;
 		base.OnUpdate();
+		if ( !IsValid ) return;
 		var output = Renderer.Animation.IsValid ? Renderer.Animation.Parameters : null;
 		var velocity = Animation.MoveVelocity.WithZ( 0 );
 		float speedRatio = velocity.Length / RunSpeed;

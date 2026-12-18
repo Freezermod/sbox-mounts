@@ -1,0 +1,356 @@
+// Methods of Ns2Emissive6 (emissive6.shader): one per ported surface_shader, plus the Emissive6 helpers they share.
+// Evaluate has already set Unlit and a black Albedo; each effect sets Emission, Opacity and (additive ones) Additive.
+// Spark's WriteEmissive technique is SrcBlend SRC_ALPHA, DstBlend ONE: Blend Additive (the default, g_nBlend 0).
+
+// Spark's input.vsPosition.z in metres: the depth along the view axis
+float Emissive6ViewDepth( SurfaceInput<Varyings> i )
+{
+	return Ns2SparkViewVector( i.Position - i.Camera ).z / NS2_METRE;
+}
+
+// Spark's glitch shift from a noise texel (the emissive map read at a time coordinate):
+//     float4pow( noise, 8 ) * float4( AMPLITUDE, AMPLITUDE, AMPLITUDE, 1 )
+// The 8th power makes the stutter arrive in rare bursts; alpha stays out of the pow, it is the shift's sign below.
+float4 Emissive6GlitchShift( float4 noise )
+{
+	const float amplitude = 0.0075;
+	return float4( pow( noise.rgb, 8.0 ) * amplitude, noise.a );
+}
+
+// Spark's rgbShift: shift *= 2 * shift.a - 1, then r, g and b read at p + (r, -g), p + (g, -b), p + (b, -r). Raw texels
+float3 Emissive6RgbShift( SurfaceInput<Varyings> i, float2 p, float4 shift )
+{
+	shift *= 2.0 * shift.a - 1.0;
+
+	return float3(
+		i.Sample( EmissiveMap, p + float2( shift.r, -shift.g ), Ns2Wrap ).r,
+		i.Sample( EmissiveMap, p + float2( shift.g, -shift.b ), Ns2Wrap ).g,
+		i.Sample( EmissiveMap, p + float2( shift.b, -shift.r ), Ns2Wrap ).b );
+}
+
+// Spark's flipbook: the atlas cell at floor( timesteps ) and the next one, cross-faded by frac( timesteps );
+// smoothBlending picks stepping frame to frame or sliding. The row uses framesdiv.r (1 / columns) for both cells and the
+// cell index is never wrapped against the frame count, so a long run walks off the atlas (as in Spark).
+void Emissive6Flipbook( SurfaceInput<Varyings> i, out float2 uv1, out float2 uv2, out float blend )
+{
+	float timesteps = lerp( floor( i.Time * Animationspeed ), i.Time * Animationspeed, SmoothBlending );
+
+	float2 frames = float2( floor( HorizontalFrames ), floor( VerticalFrames ) );
+	float2 framesdiv = 1.0 / frames;
+
+	float substeps = timesteps - frac( timesteps );
+	float2 sub1 = float2( fmod( substeps, frames.r ), floor( substeps * framesdiv.r ) );
+	float2 sub2 = float2( fmod( 1.0 + substeps, frames.r ), floor( ( 1.0 + substeps ) * framesdiv.r ) );
+
+	uv1 = ( i.Uv + sub1 ) * framesdiv;
+	uv2 = ( i.Uv + sub2 ) * framesdiv;
+	blend = frac( timesteps );
+}
+
+// The forcefield layers (cinematics/vfx_materials/forcefield), sRGB-decoded:
+//     ( noise * ash * noise3 * 10 * noise2 + 0.0008 * mask )
+// Spark's fresnel is computed and never used in every forcefield, so it is left out.
+float3 Emissive6Forcefield( SurfaceInput<Varyings> i, float maskScale )
+{
+	float2 uv = i.Uv;
+	float t = i.Time;
+
+	float3 mask   = Ns2SrgbToLinear( i.Sample( MaskMap,    uv * maskScale + float2( 0.0, t * 0.2 ), Ns2Wrap ).rgb );
+	float3 ash    = Ns2SrgbToLinear( i.Sample( Glowpoints, uv * 2.0, Ns2Wrap ).rgb );
+	float3 noise  = Ns2SrgbToLinear( i.Sample( NoiseMap,   uv * 0.02 + float2( t * -0.04, t * -0.1 ), Ns2Wrap ).rgb );
+	float3 noise2 = Ns2SrgbToLinear( i.Sample( Glowpoints, uv * float2( 0.02, 0.5 ) + float2( t * -0.01, t * 0.05 ), Ns2Wrap ).rgb );
+	float3 noise3 = Ns2SrgbToLinear( i.Sample( Glowpoints, uv * float2( 1.2, 1.1 ) + float2( 0.0, t * 0.02 ), Ns2Wrap ).rgb );
+
+	return noise * ash * noise3 * 10.0 * noise2 + 0.0008 * mask;
+}
+
+// The proximity fade: 1 at or inside minDist metres along the view axis, 0 beyond maxDist (brightest up close)
+float Emissive6HideOpacity( SurfaceInput<Varyings> i, float maxDist, float minDist )
+{
+	return saturate( ( maxDist - Emissive6ViewDepth( i ) ) / ( maxDist - minDist ) );
+}
+
+// The exosuit icon atlases: u past 1.5 reads alternateMap at u - 2 instead of emissiveMap (both sRGB)
+float4 Emissive6ExoTexel( SurfaceInput<Varyings> i, out float alternate )
+{
+	alternate = step( 1.5, i.Uv.x );
+	float2 uv = i.Uv - float2( 2.0 * alternate, 0.0 );
+	return lerp( Ns2SrgbToLinear( i.Sample( EmissiveMap, uv, Ns2Wrap ) ), Ns2SrgbToLinear( i.Sample( AlternateMap, uv, Ns2Wrap ) ), alternate );
+}
+
+// ns2/shaders/glitch_hologram.surface_shader
+//     c += rgbShift( p, shift );   flicker = tex2D( flickerMap, float2( time * flickerSpeed, 0 ) ).r;
+//     tex = tex2D( emissiveMap, texCoord + time * float2( xScroll, yScroll ) );
+//     material.emissive = tex.rgb * input.color.rgb * c;   material.opacity = tex.a * input.color.a * flicker;
+// The hologram with a chromatic-aberration glitch; c starts at (0, 0, 0, 1), only its rgb is used.
+// The port reads the emissive map raw and decodes the product.
+void GlitchHologram( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float4 shift = Emissive6GlitchShift( i.Sample( EmissiveMap, float2( GlitchSpeed * i.Time, 2.0 * GlitchSpeed * i.Time / 25.0 ), Ns2Wrap ) );
+	float3 c = Emissive6RgbShift( i, i.Uv, shift );
+
+	float flicker = i.Sample( FlickerMap, float2( i.Time * FlickerSpeed, 0.0 ), Ns2Wrap ).r;
+	float4 tex = i.Sample( EmissiveMap, i.Uv + i.Time * float2( XScroll, YScroll ), Ns2Wrap );
+
+	o.Emission = Ns2SrgbToLinear( saturate( tex.rgb * c ) ) * i.Varyings.Color.rgb;
+	o.Opacity = tex.a * i.Varyings.Color.a * flicker;
+	o.Additive = true;
+}
+
+// ns2/shaders/glitch_hologram_flipbook.surface_shader (core/shaders/Glitch_hologram_flipbook)
+//     SubUVlerp = lerp( tex2D( emissiveMap, UV1 ).rgb, tex2D( emissiveMap, UV2 ).rgb, frac( timesteps ) );
+//     screenblend = lerp( tex, SubUVlerp, distanceblend( 0, 0, vsPosition ) );   c = (0,0,0,1) + rgbShift( UV2, shift );
+//     material.emissive = screenblend * c * emissiveMod;   opacity = tex2D( emissiveMap, uv + time ).a * color.a * flicker * ( 1 - hiddenAmount );
+// distanceblend( 0, 0, p ) divides by zero and saturates to 1, so screenblend is always SubUVlerp. The emissive map is
+// sRGB here (every rgb read decoded), the noise texel included. Two-sided.
+void GlitchHologramFlipbook( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float t = i.Time;
+
+	float2 uv1, uv2;
+	float blend;
+	Emissive6Flipbook( i, uv1, uv2, blend );
+
+	float3 subUvLerp = lerp( Ns2SrgbToLinear( i.Sample( EmissiveMap, uv1, Ns2Wrap ).rgb ), Ns2SrgbToLinear( i.Sample( EmissiveMap, uv2, Ns2Wrap ).rgb ), blend );
+
+	float4 shift = Emissive6GlitchShift( Ns2SrgbToLinear( i.Sample( EmissiveMap, float2( GlitchSpeed * t, 2.0 * GlitchSpeed * t / 25.0 ), Ns2Wrap ) ) );
+	float3 c = Ns2SrgbToLinear( Emissive6RgbShift( i, uv2, shift ) );
+
+	float flicker = i.Sample( FlickerMap, float2( t * FlickerSpeed, 0.0 ), Ns2Wrap ).r;
+	float4 tex = i.Sample( EmissiveMap, i.Uv + t, Ns2Wrap );
+
+	o.Emission = subUvLerp * c * EmissiveMod;
+	o.Opacity = tex.a * i.Varyings.Color.a * flicker * ( 1.0 - HiddenAmount );
+	o.Additive = true;
+}
+
+// ns2/shaders/hide_forcefield.surface_shader
+//     hide_opacity = saturate( ( 10 - distance ) / ( 10 - 2 ) ), smoothstepped (3x^2 - 2x^3);
+//     material.emissive = forcefield * float3( 16, 38, 55 ) * hide_opacity;
+void HideForcefield( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float hide = Emissive6HideOpacity( i, 10.0, 2.0 );
+	hide = hide * hide * 3.0 - hide * hide * hide * 2.0;
+
+	o.Emission = Emissive6Forcefield( i, 6.0 ) * float3( 16.0, 38.0, 55.0 ) * hide;
+	o.Opacity = 1.0;
+	o.Additive = true;
+}
+
+// ns2/shaders/inworldgui.surface_shader (core/shaders/InWorldGUI)
+//     material.emissive = tex2D( emissiveMap, input.texCoord ).rgb;
+// The unlit in-world GUI panel. No opacity: fully additive. refractionExclusion and nonOpaqueVelocity are pass hints.
+void InWorldGui( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	o.Emission = Ns2SrgbToLinear( i.Sample( EmissiveMap, i.Uv, Ns2Wrap ).rgb );
+	o.Opacity = 1.0;
+	o.Additive = true;
+}
+
+// ns2/shaders/mixedexoicons.surface_shader
+//     material.emissive = tex.rgb * input.color.rgb;   material.opacity = tex.a * input.color.a * ( 1 - hiddenAmount );
+void MixedExoIcons( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float alternate;
+	float4 tex = Emissive6ExoTexel( i, alternate );
+
+	o.Emission = tex.rgb * i.Varyings.Color.rgb;
+	o.Opacity = tex.a * i.Varyings.Color.a * ( 1.0 - HiddenAmount );
+	o.Additive = true;
+}
+
+// ns2/shaders/mixedexostatus.surface_shader
+//     arm = lerp( baseIsArm, alternateIsArm, alternate );
+//     material.emissive = tex.rgb * lerp( 1, input.color.rgb, arm );   material.opacity = lerp( 1, tex.a * input.color.a, arm );
+void MixedExoStatus( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float alternate;
+	float4 tex = Emissive6ExoTexel( i, alternate );
+	float arm = lerp( BaseIsArm, AlternateIsArm, alternate );
+
+	o.Emission = tex.rgb * lerp( float3( 1.0, 1.0, 1.0 ), i.Varyings.Color.rgb, arm );
+	o.Opacity = lerp( 1.0, tex.a * i.Varyings.Color.a, arm );
+	o.Additive = true;
+}
+
+// ns2/shaders/proximity_forcefield.surface_shader
+//     hide_opacity = saturate( ( 6 - distance ) / ( 6 - 2 ) ); hide_opacity *= hide_opacity;
+//     material.emissive = forcefield * float3( 16, 38, 55 ) * hide_opacity;
+// cinematics/vfx_materials/forcefield plus a proximity fade, brightest when stood against it: the gameplay tell.
+void ProximityForcefield( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float hide = Emissive6HideOpacity( i, 6.0, 2.0 );
+	hide = hide * hide;
+
+	o.Emission = Emissive6Forcefield( i, 6.0 ) * float3( 16.0, 38.0, 55.0 ) * hide;
+	o.Opacity = 1.0;
+	o.Additive = true;
+}
+
+// ns2/shaders/proximity_forcefield_noentry.surface_shader
+// proximity_forcefield with a world-projected "no entry" sign over it: noEntryMap read at Spark's world position (metres)
+// projected along the dominant axis of Spark's world normal (y up), scrolling; r is a pulsing red circle, g the text.
+//     composite = text over circle;   emissive = ( composite.rgb + ( 1 - composite.a ) * forcefield ) * hide_opacity;
+void ProximityForcefieldNoentry( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float t = i.Time;
+
+	float hide = Emissive6HideOpacity( i, 6.0, 2.0 );
+	hide = hide * hide;
+
+	// Spark's world space is s&box's .yzx
+	float3 n = normalize( i.Normal ).yzx;
+	float3 p = i.Position.yzx / NS2_METRE;
+	const float warningScale = 1.0;
+	float2 coords;
+	if ( n.y >= 0.707 )
+		coords = p.xz * warningScale;
+	else if ( n.y <= -0.707 )
+		coords = float2( -p.x, p.z ) * warningScale;
+	else
+		coords = float2( n.z * p.x - n.x * p.z, -p.y ) * warningScale;
+	coords += t * float2( -0.0125, 0.25 );
+
+	float2 warning = Ns2SrgbToLinear( i.Sample( NoEntryMap, coords, Ns2Wrap ).rgb ).rg;
+
+	float circleOpacity = cos( t );
+	circleOpacity = circleOpacity * circleOpacity * 0.75 + 0.25;
+	float circle = circleOpacity * warning.r;   // float4( circle, 0, 0, circle )
+	float text = warning.g;                     // float4( g, g, g, g )
+
+	float3 composite = text + float3( circle, 0.0, 0.0 ) * ( 1.0 - text );
+	float compositeAlpha = circle + ( 1.0 - circle ) * text;
+
+	float3 forcefield = Emissive6Forcefield( i, 6.0 ) * float3( 16.0, 38.0, 55.0 );
+
+	o.Emission = ( composite + ( 1.0 - compositeAlpha ) * forcefield ) * hide;
+	o.Opacity = 1.0;
+	o.Additive = true;
+}
+
+// ns2/shaders/rs_hologram_animated.surface_shader
+// A flipbook screen with jittered horizontal distortion from noisetex, an LCD pixel pattern up close and scanlines:
+//     SubUVlerp = lerp( cell1, cell2, frac ) * saturate( uvjitter.r + 0.65 );   lcd = tex2D( lcdtex, uv * 512 ) * SubUVlerp * 3;
+//     screenblend = lerp( lcd, SubUVlerp, distanceblend( 2, 2, vsPosition ) );
+//     scanlineblend = lerp( screenblend * Scanlines, screenblend, distanceblend( 4, 10, vsPosition ) );
+//     material.emissive = scanlineblend * emissiveStrength * emissiveMod;
+// distanceblend( range, offset, p ) = saturate( ( length( p ) - offset ) / range ), p in metres. Raw texels. Two-sided.
+void RsHologramAnimated( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float2 uv = i.Uv;
+	float t = i.Time;
+	float ts = Animationspeed;
+	const float noisemult = 0.65;
+	const float scanlineScale = 1.0 / 64.0;
+
+	float scanlines = saturate( abs( frac( uv.y / scanlineScale + ( 1.0 - t ) ) - 0.5 ) + ScanlineIntensity );
+
+	float2 psjitter = floor( t * ts ) / ts + ( t * 0.024 + float2( -0.005, -0.3 ) );
+	float3 uvjitter = i.Sample( Noisetex, uv * 2.0 + i.Sample( Noisetex, psjitter, Ns2Wrap ).rg, Ns2Wrap ).rgb;
+	float2 distortionUv = float2( i.Sample( Noisetex, float2( uv.y, psjitter.r ), Ns2Wrap ).b, 0.0 ) * uvjitter.b * DistortionIntensity;
+
+	float2 uv1, uv2;
+	float blend;
+	Emissive6Flipbook( i, uv1, uv2, blend );
+	uv1 -= abs( distortionUv );
+	uv2 -= abs( distortionUv );
+
+	float3 subUvLerp = lerp( i.Sample( EmissiveMap, uv1, Ns2Wrap ).rgb, i.Sample( EmissiveMap, uv2, Ns2Wrap ).rgb, blend )
+		* saturate( uvjitter.r + noisemult );
+	float3 lcdPattern = i.Sample( Lcdtex, uv * 512.0, Ns2Wrap ).rgb * subUvLerp * 3.0;
+
+	float distance = length( i.Position - i.Camera ) / NS2_METRE;
+	float3 screenBlend = lerp( lcdPattern, subUvLerp, saturate( ( distance - 2.0 ) / 2.0 ) );
+	float3 scanlineBlend = lerp( screenBlend * scanlines, screenBlend, saturate( ( distance - 10.0 ) / 4.0 ) );
+
+	o.Emission = scanlineBlend * EmissiveStrength * EmissiveMod;
+	o.Opacity = 1.0;
+	o.Additive = true;
+}
+
+// ns2/shaders/sat_field.surface_shader
+// The forcefield in red with a mirrored mask (uv * -6) and a longer fade:
+//     hide_opacity = saturate( ( 10 - distance ) / ( 10 - 3 ) ); hide_opacity *= hide_opacity;
+//     material.emissive = forcefield * float3( 55, 0, 0 ) * hide_opacity;
+void SatField( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float hide = Emissive6HideOpacity( i, 10.0, 3.0 );
+	hide = hide * hide;
+
+	o.Emission = Emissive6Forcefield( i, -6.0 ) * float3( 55.0, 0.0, 0.0 ) * hide;
+	o.Opacity = 1.0;
+	o.Additive = true;
+}
+
+// ns2/shaders/translucentweapondisplay.surface_shader (core/shaders/TranslucentWeaponDisplay)
+//     transmissionFactor = lerp( max( 1 - baseDarkenFactor, 0.001 ), max( 1 - maxDarkenFactor, 0.001 ), luminosity );
+//     material.transmissionColor = transmissionFactor;   material.emissive = emissive / transmissionFactor;
+// The marine viewmodels' LCD panel: Spark composites dst = dst * transmissionFactor + emissive (the old port's
+// SrcBlend ONE, DstBlend SRC_ALPHA with alpha = transmissionFactor). Premultiplied (ONE, INV_SRC_ALPHA) with
+// Opacity = 1 - transmissionFactor is the same blend. The divide is kept: it lets bright pixels punch through the
+// darkening. Not fogged, as the old port (fog would treat the premultiplied colour as straight).
+void TranslucentWeaponDisplay( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float darkAreaTransmission = max( 1.0 - BaseDarkenFactor, 0.001 );
+	float brightAreaTransmission = max( 1.0 - MaxDarkenFactor, 0.001 );
+
+	float3 emissive = Ns2SrgbToLinear( i.Sample( EmissiveMap, i.Uv, Ns2Wrap ).rgb );
+	float luminosity = saturate( dot( emissive, float3( 0.21, 0.72, 0.07 ) ) );
+	float transmissionFactor = lerp( darkAreaTransmission, brightAreaTransmission, luminosity );
+
+	o.Emission = emissive / transmissionFactor;
+	o.Opacity = 1.0 - transmissionFactor;
+	o.Fog = false;
+}
+
+// ns2/shaders/tutaliencommandermoverangecircle.surface_shader
+// The tutorial's alien commander move-range ring: the emissive map rotated about its centre at 0.25 rad/s, cropped to
+// one tile, pulsing between 0.5 and 2.5 once a second, faded in and out by the game's times and faded by object-space
+// height (Spark's osPosition.y, metres) over +-1 m. Raw texels.
+void TutAlienCommanderMoveRangeCircle( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float pi = 3.14159265359;
+	const float rotationSpeed = 0.25;
+	const float pulseFreq = 1.0;
+	const float pulseMaxStrength = 2.5;
+	const float pulseMinStrength = 0.5;
+	const float fadeInDuration = 1.0;
+	const float fadeOutDuration = 1.0;
+	const float heightFadeWidth = 2.0;
+
+	float time2 = i.Time - StartTime;
+	float st, ct;
+	sincos( time2 * rotationSpeed, st, ct );
+	float2 c = i.Uv - 0.5;
+	float2 uv = float2( ct * c.x - st * c.y + 0.5, st * c.x + ct * c.y + 0.5 );
+
+	float cropX = max( floor( -abs( uv.x - 0.5 ) + 1.5 ), 0.0 );
+	float cropY = max( floor( -abs( uv.y - 0.5 ) + 1.5 ), 0.0 );
+	float crop = cropX * cropY;
+
+	float pulseMult = ( -cos( time2 * pi * 2.0 * pulseFreq ) * 0.5 + 0.5 ) * ( pulseMaxStrength - pulseMinStrength ) + pulseMinStrength;
+
+	float fadeIn = saturate( ( i.Time - FadeInTime ) / fadeInDuration );
+	fadeIn = fadeIn * fadeIn;
+	float fadeOut = FadeOutInfluence * saturate( ( FadeOutTime - i.Time ) / fadeOutDuration ) - FadeOutInfluence + 1.0;
+	fadeOut = 2.0 * fadeOut - fadeOut * fadeOut;
+	float fade = fadeIn * fadeOut;
+
+	float hFade = saturate( 1.0 - 2.0 * ( abs( i.Varyings.Emissive6ObjectHeight ) / heightFadeWidth ) );
+	hFade = hFade * hFade;
+
+	o.Emission = i.Sample( EmissiveMap, uv, Ns2Wrap ).rgb * pulseMult * crop * fade * hFade;
+	o.Opacity = 1.0;
+	o.Additive = true;
+}
+
+// ns2/shaders/wetmap.surface_shader (core/shaders/Wetmap)
+//     material.wetness = tex2D( wetnessMap, input.texCoord ) * wetnessMult;
+// Not a visible surface: Spark writes it only into a wetness buffer that darkens albedo and sharpens gloss on wet ground.
+// s&box has no such buffer, so (as the old port) it draws nothing; shading it would paint black patches over the map.
+void Wetmap( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	o.Emission = 0;
+	o.Opacity = 0;
+	clip( -1 );
+}

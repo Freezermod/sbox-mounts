@@ -5,7 +5,7 @@ using System.Text;
 namespace GoldSrc.Bsp;
 
 /// <summary>
-/// A decoded GoldSrc miptex: 8bpp indices plus the 256 colour palette that goes with them.
+/// GoldSrc miptex with a 256-colour palette and either embedded indices or a WAD source.
 /// Textures that live in an external WAD arrive here with no pixel data until they get resolved.
 /// </summary>
 internal sealed class BspTexture
@@ -17,14 +17,17 @@ internal sealed class BspTexture
 	/// <summary>
 	/// One palette index per pixel, or null when the pixels live in an external WAD.
 	/// </summary>
-	public byte[] Indices { get; set; }
+	public byte[] Indices => Mips?[0];
+	internal sealed record WadSource( Func<Stream> Open, long[] Offsets );
+	internal WadSource Source { get; set; }
+	public byte[][] Mips { get; set; }
 
 	/// <summary>
 	/// 256 RGB triples, or null when the pixels live in an external WAD.
 	/// </summary>
 	public byte[] Palette { get; set; }
 
-	public bool HasPixels => Indices is not null && Palette is not null;
+	public bool HasPixels => (Source is not null || Mips is not null) && Palette is not null;
 
 	/// <summary>
 	/// Animated ("+0name") and random-tiling ("-0name") textures carry a two character prefix in
@@ -70,7 +73,7 @@ internal sealed class BspTexture
 		Name = $"__missing_{index}",
 		Width = 1,
 		Height = 1,
-		Indices = new byte[1],
+		Mips = [new byte[1]],
 		Palette = new byte[768],
 	};
 }
@@ -86,10 +89,11 @@ internal static class MipTex
 	/// Reads a miptex header (and its pixels/palette when they're present) from
 	/// <paramref name="baseOffset"/>, which must be the absolute stream position of the header.
 	/// </summary>
-	public static BspTexture Read( BinaryReader reader, long baseOffset )
+	public static BspTexture Read( BinaryReader reader, long baseOffset, Func<Stream> open = null, long end = long.MaxValue )
 	{
 		var stream = reader.BaseStream;
-		if ( baseOffset + HeaderSize > stream.Length )
+		end = Math.Min( end, stream.Length );
+		if ( baseOffset < 0 || baseOffset + HeaderSize > end )
 			return null;
 
 		stream.Seek( baseOffset, SeekOrigin.Begin );
@@ -101,34 +105,50 @@ internal static class MipTex
 		if ( width <= 0 || height <= 0 || width > 4096 || height > 4096 )
 			return null;
 
-		var offsets = new uint[4];
+		var offsets = new long[4];
 		for ( var i = 0; i < 4; ++i )
-			offsets[i] = reader.ReadUInt32();
+			offsets[i] = baseOffset + reader.ReadUInt32();
 
 		var texture = new BspTexture { Name = name, Width = width, Height = height };
 
-		// Zero offsets mean the pixels live in an external WAD, we only got the name and size here.
-		if ( offsets[0] == 0 )
+		// Zero offsets mean the pixels live in an external WAD.
+		if ( offsets[0] < baseOffset + HeaderSize || offsets[0] + width * height > end )
 			return texture;
 
-		var pixelCount = width * height;
-		if ( baseOffset + offsets[0] + pixelCount > stream.Length )
+		var paletteOffset = offsets[3] + width * height / 64;
+		if ( paletteOffset < offsets[0] + width * height || paletteOffset + 2 + 768 > end )
 			return texture;
 
-		stream.Seek( baseOffset + offsets[0], SeekOrigin.Begin );
-		var indices = reader.ReadBytes( pixelCount );
+		stream.Position = paletteOffset;
+		if ( reader.ReadUInt16() != 256 ) return texture;
+		texture.Palette = new byte[768];
+		stream.ReadExactly( texture.Palette );
 
-		// The palette sits just past the smallest mip, prefixed with its (always 256) entry count.
-		var paletteOffset = baseOffset + offsets[3] + (pixelCount / 64);
-		if ( paletteOffset + 2 + 768 > stream.Length )
+		// Preserve the four authored levels (including corrected masked edges) where present.
+		for ( int i = 1; i < 4; ++i )
+		{
+			if ( (width >> i) == 0 || (height >> i) == 0 || offsets[i] < baseOffset + HeaderSize ||
+				offsets[i] + (width >> i) * (height >> i) > paletteOffset )
+			{
+				offsets = [offsets[0]];
+				break;
+			}
+		}
+
+		if ( open is not null )
+		{
+			texture.Source = new( open, offsets );
 			return texture;
+		}
 
-		stream.Seek( paletteOffset, SeekOrigin.Begin );
-		if ( reader.ReadUInt16() != 256 )
-			return texture;
-
-		texture.Indices = indices;
-		texture.Palette = reader.ReadBytes( 768 );
+		// Embedded BSP pixels outlive the map reader.
+		texture.Mips = new byte[offsets.Length][];
+		for ( int i = 0; i < offsets.Length; ++i )
+		{
+			stream.Position = offsets[i];
+			texture.Mips[i] = new byte[(width >> i) * (height >> i)];
+			stream.ReadExactly( texture.Mips[i] );
+		}
 		return texture;
 	}
 
@@ -142,33 +162,49 @@ internal static class MipTex
 		return Read( reader, 0 );
 	}
 
-	/// <summary>
-	/// Expands 8bpp indices into RGBA8888, punching out index 255 for masked textures.
-	/// </summary>
-	public static byte[] ToRgba( BspTexture texture, bool masked )
+	internal static Texture Create( BspTexture texture, bool masked, bool indexedAlpha = false )
 	{
-		var pixelCount = texture.Width * texture.Height;
-		var rgba = new byte[pixelCount * 4];
-
-		var indices = texture.Indices;
+		var levels = texture.Mips;
+		var source = texture.Source;
 		var palette = texture.Palette;
+		return Texture.Create( texture.Width, texture.Height )
+			.WithMipSource( source?.Offsets.Length ?? levels.Length, request =>
+			{
+				using var stream = source?.Open();
+				foreach ( var mip in request.Mips )
+				{
+					if ( stream is null )
+					{
+						WriteRgba( levels[mip.Level], palette, masked, mip.Data, indexedAlpha );
+						continue;
+					}
 
-		for ( var i = 0; i < pixelCount; ++i )
+					stream.Position = source.Offsets[mip.Level];
+					var indices = mip.Data[..(mip.Width * mip.Height)];
+					stream.ReadExactly( indices );
+					WriteRgba( indices, palette, masked, mip.Data, indexedAlpha );
+				}
+			} ).WithMips().Finish();
+	}
+
+	internal static void WriteRgba( ReadOnlySpan<byte> indices, byte[] palette, bool masked, Span<byte> rgba, bool indexedAlpha = false )
+	{
+		// Expand backwards so the indices can occupy the start of the output.
+		for ( int i = indices.Length - 1; i >= 0; --i )
 		{
 			var index = indices[i];
-			var dst = i * 4;
-
 			if ( masked && index == 255 )
+			{
+				rgba.Slice( i * 4, 4 ).Clear();
 				continue;
+			}
 
-			var src = index * 3;
-			rgba[dst + 0] = palette[src + 0];
-			rgba[dst + 1] = palette[src + 1];
-			rgba[dst + 2] = palette[src + 2];
-			rgba[dst + 3] = 255;
+			int src = indexedAlpha ? 765 : index * 3;
+			rgba[i * 4] = palette[src];
+			rgba[i * 4 + 1] = palette[src + 1];
+			rgba[i * 4 + 2] = palette[src + 2];
+			rgba[i * 4 + 3] = indexedAlpha ? index : (byte)255;
 		}
-
-		return rgba;
 	}
 
 	private static string ReadName( BinaryReader reader )

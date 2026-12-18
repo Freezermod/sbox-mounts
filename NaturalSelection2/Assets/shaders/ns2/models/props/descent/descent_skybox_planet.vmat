@@ -1,9 +1,0 @@
-Layer0
-{
-	shader "shaders/ns2/models/props/descent/descent_skybox_planet.shader"
-	AlbedoMap "[1 1 1 1]"
-	NormalMap "[1 1 1 1]"
-	CloudMap "[1 1 1 1]"
-	MaskMap "[1 1 1 1]"
-	EmissiveMap "[1 1 1 1]"
-}

@@ -11,7 +11,26 @@ internal sealed record UnrealTexture( TextureFormat Format, int Width, int Heigh
 {
 	internal delegate void ImportedPalette( UnrealPackage package, int index, Span<byte> colors );
 
-	readonly record struct Mip( long Offset, int Bytes );
+	readonly record struct Mip( long Offset, int Bytes )
+	{
+		internal void Read( Stream stream, Span<byte> dest, ReadOnlySpan<uint> palette )
+		{
+			stream.Position = Offset;
+			stream.ReadExactly( dest[..Bytes] );
+			if ( palette.IsEmpty ) return;
+			// Expand backwards so each index is read before its color overwrites it.
+			for ( int i = Bytes - 1; i >= 0; i-- )
+				BinaryPrimitives.WriteUInt32LittleEndian( dest[(i * 4)..], palette[dest[i]] );
+		}
+	}
+
+	Mip[] stored;
+	uint[] colors;
+
+	internal void ReadMips( Stream stream, Sandbox.TextureMipRequest request )
+	{
+		foreach ( var mip in request.Mips ) stored[mip.Level].Read( stream, mip.Data, colors );
+	}
 
 	internal static bool HasStoredImage( Stream stream, UnrealPackage package, UnrealPackage.Export export )
 	{
@@ -26,13 +45,13 @@ internal sealed record UnrealTexture( TextureFormat Format, int Width, int Heigh
 		return reader.ReadIndex() > 0;
 	}
 
-	public static UnrealTexture Read( Stream stream, UnrealPackage package, UnrealPackage.Export export, bool topLevelOnly = false, ImportedPalette readImport = null )
+	public static UnrealTexture Read( Stream stream, UnrealPackage package, UnrealPackage.Export export, bool topLevelOnly = false, ImportedPalette readImport = null, bool headerOnly = false )
 	{
 		using var reader = new BinaryReader( stream, System.Text.Encoding.UTF8, leaveOpen: true );
 		HashSet<int> emptyFrames = null;
 		while ( true )
 		{
-			var texture = ReadFrame( reader, package, export, out int next, topLevelOnly, readImport );
+			var texture = ReadFrame( reader, package, export, out int next, topLevelOnly, readImport, headerOnly );
 			if ( texture is not null ) return texture;
 			// Some animation roots contain only a link to the first stored frame.
 			if ( next <= 0 || next > package.Exports.Length || package.ClassName( next ) != "Texture" )
@@ -43,7 +62,7 @@ internal sealed record UnrealTexture( TextureFormat Format, int Width, int Heigh
 		}
 	}
 
-	static UnrealTexture ReadFrame( BinaryReader reader, UnrealPackage package, UnrealPackage.Export export, out int nextFrame, bool topLevelOnly = false, ImportedPalette readImport = null )
+	static UnrealTexture ReadFrame( BinaryReader reader, UnrealPackage package, UnrealPackage.Export export, out int nextFrame, bool topLevelOnly = false, ImportedPalette readImport = null, bool headerOnly = false )
 	{
 		var stream = reader.BaseStream;
 		nextFrame = 0;
@@ -91,7 +110,6 @@ internal sealed record UnrealTexture( TextureFormat Format, int Width, int Heigh
 		}
 
 		if ( populated == 0 ) return null;
-		var pixels = new byte[length];
 		Span<uint> paletteColors = format == TextureFormat.P8 ? stackalloc uint[256] : default;
 		if ( !paletteColors.IsEmpty )
 		{
@@ -104,21 +122,17 @@ internal sealed record UnrealTexture( TextureFormat Format, int Width, int Heigh
 			for ( int i = 0; i < paletteColors.Length; i++ ) paletteColors[i] = BinaryPrimitives.ReadUInt32LittleEndian( colors[(i * 4)..] );
 			if ( masked ) paletteColors[0] = 0;
 		}
+		if ( headerOnly )
+			return new UnrealTexture( format, width, height, populated, null ) { stored = mips[..populated].ToArray(), colors = paletteColors.ToArray() };
+
+		var pixels = new byte[length];
 		// UE2 stores the largest mip first. The texture builder expects it last.
 		int offset = pixels.Length;
 		foreach ( var mip in mips[..populated] )
 		{
-			stream.Position = mip.Offset;
 			int size = mip.Bytes * (paletteColors.IsEmpty ? 1 : 4);
 			offset -= size;
-			var dest = pixels.AsSpan( offset, size );
-			stream.ReadExactly( dest[..mip.Bytes] );
-			if ( !paletteColors.IsEmpty )
-			{
-				// Expand backwards so each index is read before its color overwrites it.
-				for ( int i = mip.Bytes - 1; i >= 0; i-- )
-					BinaryPrimitives.WriteUInt32LittleEndian( dest[(i * 4)..], paletteColors[dest[i]] );
-			}
+			mip.Read( stream, pixels.AsSpan( offset, size ), paletteColors );
 		}
 		return new( format, width, height, populated, pixels );
 	}

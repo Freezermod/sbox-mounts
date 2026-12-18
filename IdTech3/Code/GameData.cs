@@ -86,9 +86,11 @@ public sealed class GameData
 		return null;
 	}
 
-	public ImageData LoadImage( string path )
+	public ImageData LoadImage( string path ) => LoadImage( Fs, path );
+
+	static ImageData LoadImage( LayeredFileSystem fs, string path )
 	{
-		var data = Fs.Read( path );
+		var data = fs.Read( path );
 		if ( data is null ) return null;
 		try
 		{
@@ -102,7 +104,7 @@ public sealed class GameData
 		}
 		catch ( Exception e )
 		{
-			Log.Trace( $"[{Mount.Ident}] Failed to decode image {path}: {e.Message}" );
+			Log.Trace( $"Failed to decode image {path}: {e.Message}" );
 			return null;
 		}
 	}
@@ -134,7 +136,8 @@ public sealed class GameData
 	public Texture CreateTexture( string path )
 	{
 		var image = LoadImage( path );
-		return image is null ? null : TextureUtil.Create( image, true );
+		var files = Fs;
+		return image is null ? null : TextureUtil.Create( image, () => LoadImage( files, path ) );
 	}
 
 	/// <summary>Resource name of an animMap atlas: the same frames give the same atlas.</summary>
@@ -230,39 +233,30 @@ public sealed class GameData
 
 static class TextureUtil
 {
-	public static Texture Create( ImageData image, bool mips )
+	public static Texture Create( ImageData image, Func<ImageData> reload )
 	{
-		if ( image.Format != PixelFormat.Rgba8 )
-		{
-			if ( image.HasFullMipChain || !mips )
-			{
-				var format = image.Format switch
-				{
-					PixelFormat.Dxt1 => ImageFormat.DXT1,
-					PixelFormat.Dxt3 => ImageFormat.DXT3,
-					_ => ImageFormat.DXT5,
-				};
-				int count = mips ? image.Mips.Count : 1;
-				// texture data with mips is ordered smallest mip first
-				var total = 0;
-				for ( int i = 0; i < count; i++ ) total += image.Mips[i].Length;
-				var data = new byte[total];
-				int o = 0;
-				for ( int i = count - 1; i >= 0; i-- )
-				{
-					Buffer.BlockCopy( image.Mips[i], 0, data, o, image.Mips[i].Length );
-					o += image.Mips[i].Length;
-				}
-				var builder = Texture.Create( image.Width, image.Height, format ).WithData( data );
-				if ( count > 1 ) builder = builder.WithMips( count );
-				return builder.Finish();
-			}
-			image = image.ToRgba();
-		}
+		// Archive entries require a full decode. Consume the header read once, then reopen
+		// on demand without retaining the expanded image or the game's material cache.
+		ImageData Read() => System.Threading.Interlocked.Exchange( ref image, null ) ?? reload()
+			?? throw new System.IO.InvalidDataException( "Unable to reload image." );
 
-		var b = Texture.Create( image.Width, image.Height ).WithData( image.Pixels );
-		if ( mips ) b = b.WithMips();
-		return b.Finish();
+		// Keep partial DXT chains. Decode a lone base when smaller levels need generating.
+		if ( image.Format == PixelFormat.Rgba8 || (image.Mips.Count == 1 && !image.HasFullMipChain) )
+			return Texture.Create( image.Width, image.Height )
+				.WithPixelSource( pixels => Read().ToRgba().Pixels.AsSpan().CopyTo( pixels ) ).WithMips().Finish();
+
+		var format = image.Format switch
+		{
+			PixelFormat.Dxt1 => ImageFormat.DXT1,
+			PixelFormat.Dxt3 => ImageFormat.DXT3,
+			_ => ImageFormat.DXT5,
+		};
+		return Texture.Create( image.Width, image.Height, format )
+			.WithMipSource( image.Mips.Count, request =>
+			{
+				var levels = Read().Mips;
+				foreach ( var mip in request.Mips ) levels[mip.Level].AsSpan().CopyTo( mip.Data );
+			} ).Finish();
 	}
 
 	public static byte[] ResizeNearest( ImageData img, int w, int h )

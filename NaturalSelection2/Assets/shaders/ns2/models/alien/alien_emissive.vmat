@@ -1,7 +1,0 @@
-Layer0
-{
-	shader "shaders/ns2/models/alien/alien_emissive.shader"
-	EmissiveMap "[1 1 1 1]"
-	g_flHiddenAmount "0.0"
-	g_flHighlight "0.0"
-}

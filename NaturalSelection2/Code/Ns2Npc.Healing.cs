@@ -16,6 +16,7 @@ public abstract partial class Ns2Npc
 	protected override void OnUpdate()
 	{
 		base.OnUpdate();
+		if ( !IsValid ) return;
 		UpdateHealFeedback();
 	}
 

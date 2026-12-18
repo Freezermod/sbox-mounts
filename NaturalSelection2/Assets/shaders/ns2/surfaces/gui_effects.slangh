@@ -1,0 +1,1956 @@
+// NS2 GUI effects (surfaces/gui.shader): the ported Spark GUI surface shaders, one function each, chosen by g_nEffect.
+// Each keeps its Spark MaterialShader body as the old per-shader port had it; only the helpers each shader declared for
+// itself are shared below (renamed Gui...), and BaseTexture reads g_tBaseTextureSrgb where the old port read it with
+// SrgbRead( True ).
+
+// Hue/saturation helpers' epsilon: Spark's global 'float Epsilon = 1e-10;' (an initialised effect parameter there)
+static const float GuiEpsilon = 1e-10;
+
+// Unpremultiply, no colour where alpha isn't positive (most menu shaders)
+float4 GuiUnpremult( float4 input )
+{
+	input.rgb = input.a > 0.0f ? input.rgb / input.a : 0.0f;
+	return input;
+}
+
+// Unpremultiply, no colour only where alpha is zero (serverbrowserbox, serverentrydetails, tabbedbox)
+float4 GuiUnpremultNonZero( float4 x )
+{
+	return float4( x.a == 0.0f ? float3( 0, 0, 0 ) : x.rgb / x.a, x.a );
+}
+
+float4 GuiPremult( float4 input )
+{
+	input.rgb *= input.a;
+	return input;
+}
+
+// Gaussian falloff by c squared (coolbox, coolboxinnershadow, outlinedshadowedbox)
+float GuiGauss( float cSqr, float x )
+{
+	const float exp = 2.71828182846;
+	return pow( exp, -( ( x * x ) / ( 2.0f * cSqr ) ) );
+}
+
+// Gaussian falloff by radius (serverbrowserbox, tabbedbox)
+float GuiGaussRadius( float x, float r )
+{
+	float n = -x * x;
+
+	float c = 0.2831961187 * r;
+	float d = c * c * 2.0f;
+	return exp( n / d );
+}
+
+float4 GuiOver( float4 A, float4 B )
+{
+	return A + B * ( 1.0f - A.a );
+}
+
+float GuiScreen( float a, float b )
+{
+	return 1.0 - ( ( 1.0 - a ) * ( 1.0 - b ) );
+}
+
+float2 GuiSnapPointToLineSegment( float2 pxPos, float2 p1, float2 p2, float2 lineVec )
+{
+	float d1 = dot( p1, lineVec );
+	float d2 = dot( p2, lineVec );
+	float dp = dot( pxPos, lineVec );
+	float t = saturate( ( dp - d2 ) / ( d1 - d2 ) );
+	return p2 * ( 1.0f - t ) + p1 * t;
+}
+
+// How much of a pixel a box / a quarter circle of radius r covers (outlinedbox, outlinedshadowedbox)
+float GuiPixelOverlapArea( float2 pxPos, float2 c0, float2 c1 )
+{
+	float2 minCorner = float2( max( pxPos.x, c0.x ), max( pxPos.y, c0.y ) );
+	float2 maxCorner = float2( min( pxPos.x + 1.0f, c1.x ), min( pxPos.y + 1.0f, c1.y ) );
+	return max( maxCorner.x - minCorner.x, 0.0f ) * max( maxCorner.y - minCorner.y, 0.0f );
+}
+
+float GuiPixelOverlapCorner( float2 pxPos, float2 c, float r )
+{
+
+	float2 c0 = ( pxPos - c ) / r;
+	float2 c1 = c0 + ( float2( 1.0f, 1.0f ) / r );
+
+	c0.x = max( c0.x, 0.0f );
+	c0.y = max( c0.y, 0.0f );
+	c1.x = max( c1.x, 0.0f );
+	c1.y = max( c1.y, 0.0f );
+
+	if ( c0.x * c0.x + c0.y * c0.y >= 1.0 )
+		return 0.0;
+	else if ( c1.x * c1.x + c1.y * c1.y <= 1.0 )
+		return ( ( c1.x - c0.x ) * ( c1.y - c0.y ) ) * r * r;
+	else
+	{
+
+		float2 clippedC0 = c0;
+		float2 clippedC1 = c1;
+
+		float topEdgeRootPart = 1.0f - ( c0.y * c0.y );
+		if ( topEdgeRootPart >= 0.0f )
+			clippedC1.x = min( clippedC1.x, sqrt( topEdgeRootPart ) );
+
+		float leftEdgeRootPart = 1.0f - ( c0.x * c0.x );
+		if ( leftEdgeRootPart >= 0.0f )
+			clippedC1.y = min( clippedC1.y, sqrt( leftEdgeRootPart ) );
+
+		float bottomEdgeRootPart = 1.0f - ( c1.y * c1.y );
+		if ( bottomEdgeRootPart >= 0.0f )
+			clippedC0.x = max( clippedC0.x, sqrt( bottomEdgeRootPart ) );
+
+		float rightEdgeRootPart = 1.0f - ( c1.x * c1.x );
+		if ( rightEdgeRootPart >= 0.0 )
+			clippedC0.y = max( clippedC0.y, sqrt( rightEdgeRootPart ) );
+
+		float area1 = ( asin( clippedC1.x ) + clippedC1.x * sqrt( 1.0f - ( clippedC1.x * clippedC1.x ) ) ) * 0.5f;
+		float area0 = ( asin( clippedC0.x ) + clippedC0.x * sqrt( 1.0f - ( clippedC0.x * clippedC0.x ) ) ) * 0.5f;
+		float areaUnder = ( clippedC1.x - clippedC0.x ) * clippedC0.y;
+		float area = saturate( ( area1 - area0 ) - areaUnder );
+
+		area += saturate( ( clippedC0.x - c0.x ) * ( clippedC0.y - c0.y ) );
+		area += saturate( ( clippedC0.x - c0.x ) * ( clippedC1.y - clippedC0.y ) );
+		area += saturate( ( clippedC1.x - clippedC0.x ) * ( clippedC0.y - c0.y ) );
+
+		return area * r * r;
+	}
+}
+
+// fourgon: the nearest point of the quad g_vPt0..3
+float2 GuiFourgonConstrain( float2 pxPos, float2 p0, float2 p1, float2 p2, float2 p3 )
+{
+	float2 edge0 = p1 - p0;
+	float2 edge1 = p2 - p1;
+	float2 edge2 = p3 - p2;
+
+	float2 pe0 = float2( edge0.y, -edge0.x );
+	float2 pe1 = float2( edge1.y, -edge1.x );
+	float2 pe2 = float2( edge2.y, -edge2.x );
+
+	if ( dot( pxPos, pe1 ) < dot( p1, pe1 ) &&
+		 ( dot( pxPos, pe2 ) >= dot( p2, pe2 ) || dot( pxPos, edge1 ) < dot( p2, edge1 ) ) )
+	{
+
+		if ( dot( pxPos, pe0 ) >= dot( p1, pe0 ) || dot( pxPos, edge1 ) >= dot( p1, edge1 ) )
+		{
+			float t0 = dot( edge1, p1 );
+			float t1 = dot( edge1, p2 );
+			float tp = dot( edge1, pxPos );
+			float t = saturate( ( tp - t0 ) / ( t1 - t0 ) );
+			pxPos = p1 * ( 1.0f - t ) + p2 * t;
+		}
+		else
+			pxPos = p1;
+	}
+
+	return pxPos;
+}
+
+float2 GuiFourgonSnapPointToShape( float2 pxPos )
+{
+	pxPos = GuiFourgonConstrain( pxPos, g_vPt0, g_vPt1, g_vPt2, g_vPt3 );
+	pxPos = GuiFourgonConstrain( pxPos, g_vPt1, g_vPt2, g_vPt3, g_vPt0 );
+	pxPos = GuiFourgonConstrain( pxPos, g_vPt2, g_vPt3, g_vPt0, g_vPt1 );
+	pxPos = GuiFourgonConstrain( pxPos, g_vPt3, g_vPt0, g_vPt1, g_vPt2 );
+	return pxPos;
+}
+
+// serverbrowserbox, tabbedbox: the nearest point of the box with a tab below it
+float2 GuiTabbedSnapPointToShape( float2 pxPos, float2 pxULCorner, float2 pxLRCorner )
+{
+	float tabX = ( g_vSurfaceSize.x - g_vTabSize.x ) * 0.5f;
+	float2 snapPos;
+	float2 pxPosM = pxPos;
+
+	if ( pxPosM.x > g_vSurfaceSize.x * 0.5f )
+		pxPosM.x = 2.0f * ( g_vSurfaceSize.x * 0.5f ) - pxPosM.x;
+
+	if ( pxPosM.x < pxULCorner.x )
+	{
+		if ( pxPosM.y < pxULCorner.y )
+			snapPos = pxULCorner;
+		else if ( pxPosM.y > pxLRCorner.y )
+			snapPos = float2( pxULCorner.x, pxLRCorner.y );
+		else
+			snapPos = float2( pxULCorner.x, pxPosM.y );
+	}
+	else
+	{
+		if ( pxPosM.y < pxULCorner.y )
+			snapPos = float2( pxPosM.x, pxULCorner.y );
+		else if ( pxPosM.y < pxLRCorner.y )
+			snapPos = pxPosM;
+		else if ( pxPosM.x < tabX )
+		{
+
+			const float2 perpVec = float2( -0.9238795325, -0.3826834324 );
+
+			if ( dot( perpVec, pxPosM ) > dot( perpVec, float2( tabX - g_vTabSize.y, pxLRCorner.y ) ) )
+				snapPos = float2( pxPosM.x, pxLRCorner.y );
+			else
+			{
+				const float2 perpVec2 = float2( 0.7071067812f, -0.7071067812f );
+				const float2 diagVec = float2( -0.7071067812f, -0.7071067812f );
+				if ( dot( perpVec2, pxPosM ) > dot( perpVec2, float2( tabX, pxLRCorner.y + g_vTabSize.y ) ) )
+					snapPos = pxPosM;
+				else if ( dot( diagVec, pxPosM ) > dot( diagVec, float2( tabX, pxLRCorner.y + g_vTabSize.y ) ) )
+				{
+					float diagUL = dot( diagVec, float2( tabX - g_vTabSize.y, pxLRCorner.y ) );
+					float diagLR = dot( diagVec, float2( tabX, pxLRCorner.y + g_vTabSize.y ) );
+					float diagP = dot( diagVec, pxPosM );
+					float t = saturate( ( diagP - diagLR ) / ( diagUL - diagLR ) );
+					snapPos = float2( tabX, pxLRCorner.y + g_vTabSize.y ) * ( 1.0f - t ) +
+							  float2( tabX - g_vTabSize.y, pxLRCorner.y ) * t;
+				}
+				else
+					snapPos = float2( tabX, pxLRCorner.y + g_vTabSize.y );
+			}
+		}
+		else
+			snapPos = float2( pxPosM.x, min( pxPosM.y, pxLRCorner.y + g_vTabSize.y ) );
+	}
+
+	if ( pxPos.x > g_vSurfaceSize.x * 0.5f )
+		snapPos.x = 2.0f * ( g_vSurfaceSize.x * 0.5f ) - snapPos.x;
+
+	return snapPos;
+}
+
+// serverentrydetails: the nearest point of the box with its raised tab
+float2 GuiServerEntryDetailsSnapPointToShape( float2 pxPos )
+{
+
+	float2 pxULCorner = ( g_vSurfaceSize - g_vBoxSize ) * 0.5f;
+
+	float2 pxLRCorner = pxULCorner + g_vBoxSize;
+
+	float2 snapPos;
+	if ( pxPos.x < pxULCorner.x )
+	{
+		if ( pxPos.y < pxULCorner.y )
+			snapPos = pxULCorner;
+		else if ( pxPos.y >= pxLRCorner.y )
+			snapPos = float2( pxULCorner.x, pxLRCorner.y );
+		else
+			snapPos = float2( pxULCorner.x, pxPos.y );
+	}
+	else if ( pxPos.x >= pxLRCorner.x )
+	{
+		if ( pxPos.y < pxULCorner.y + g_flTabHeight )
+			snapPos = float2( pxLRCorner.x, pxULCorner.y + g_flTabHeight );
+		else if ( pxPos.y > pxLRCorner.y )
+			snapPos = pxLRCorner;
+		else
+			snapPos = float2( pxLRCorner.x, pxPos.y );
+	}
+	else
+	{
+		float midY = min( max( ( pxPos.x - pxULCorner.x ) - g_flHighWidth, 0.0 ), g_flTabHeight ) + pxULCorner.y;
+		if ( pxPos.y < midY )
+		{
+			if ( pxPos.x < pxULCorner.x + g_flHighWidth )
+				snapPos = float2( pxPos.x, pxULCorner.y );
+			else
+			{
+
+				const float2 diagVec = float2( -0.7071067812f, -0.7071067812f );
+				float2 topDiag = float2( pxULCorner.x + g_flHighWidth, pxULCorner.y );
+				if ( dot( diagVec, pxPos ) >= dot( diagVec, topDiag ) )
+					snapPos = topDiag;
+				else
+				{
+
+					const float2 bisectVec = float2( 0.3826834324f, -0.9238795325f );
+					const float2 perpVec = float2( bisectVec.y, -bisectVec.x );
+					float2 bottomDiag = topDiag + float2( g_flTabHeight, g_flTabHeight );
+					if ( dot( perpVec, pxPos ) > dot( perpVec, bottomDiag ) )
+					{
+
+						float d0 = dot( diagVec, bottomDiag );
+						float d1 = dot( diagVec, topDiag );
+						float d = dot( diagVec, pxPos );
+						float t = saturate( ( d - d0 ) / ( d1 - d0 ) );
+						snapPos = bottomDiag * ( 1.0f - t ) + topDiag * t;
+					}
+					else
+						snapPos = float2( pxPos.x, pxULCorner.y + g_flTabHeight );
+				}
+			}
+		}
+		else if ( pxPos.y >= pxLRCorner.y )
+			snapPos = float2( pxPos.x, pxLRCorner.y );
+		else
+			snapPos = pxPos;
+	}
+
+	return snapPos;
+}
+
+// guiwavy, guiwavyhueshift, guiwavysaturation, guialienobjectivedisplay
+float GuiWave( float x, float t, float u, float y )
+{
+	u = u * u * u;
+	float a = 6 * 3.14159;
+	float period = a * cos( cos( t / 2 ) );
+	float value = 4 * a * x + cos( period * x ) * ( 0.5 * t + 1 ) - 1;
+
+	return u * value + ( 1 - u ) * x;
+}
+
+// guihueshift, guiwavyhueshift
+float3 GuiHueToRgb( float h )
+{
+	float r = abs( h * 6 - 3 ) - 1;
+	float g = 2 - abs( h * 6 - 2 );
+	float b = 2 - abs( h * 6 - 4 );
+	return saturate( float3( r, g, b ) );
+}
+
+float3 GuiRgbToHcv( float3 rgb )
+{
+	float4 p = ( rgb.g < rgb.b ) ? float4( rgb.bg, -1.0, 2.0 / 3.0 ) : float4( rgb.gb, 0.0, -1.0 / 3.0 );
+	float4 q = ( rgb.r < p.x ) ? float4( p.xyw, rgb.r ) : float4( rgb.r, p.yzx );
+	float c = q.x - min( q.w, q.y );
+	float h = abs( ( q.w - q.y ) / ( 6 * c + GuiEpsilon ) + q.z );
+	return float3( h, c, q.x );
+}
+
+float3 GuiRgbToHsv( float3 rgb )
+{
+	float3 hcv = GuiRgbToHcv( rgb );
+	float s = hcv.y / ( hcv.z + GuiEpsilon );
+	return float3( hcv.x, s, hcv.z );
+}
+
+float3 GuiHsvToRgb( float3 hsv )
+{
+	float3 rgb = GuiHueToRgb( hsv.x );
+	return ( ( rgb - 1 ) * hsv.y + 1 ) * hsv.z;
+}
+
+//
+// Effects
+//
+
+// ns2/shaders/distancefieldfont.surface_shader
+void GuiDistanceFieldFont( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+	if ( textured )
+	{
+
+		float4 field = g_tBaseTexture.Sample( g_sSparkWrap, texCoord );
+		float distance = field.a < 1.0f ? field.a : field.r;
+		float alpha = smoothstep( 0.5f - g_flSmoothing, 0.5f + g_flSmoothing, distance );
+		resultColor = float4( color.rgb, alpha * color.a );
+	}
+	else
+	{
+		resultColor = color;
+	}
+}
+
+// ns2/shaders/gui/menu/badgeslotglimmer.surface_shader
+void GuiBadgeSlotGlimmer( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+	const float fadeInDuration = 0.25f;
+	const float fadeOutDuration = 0.25f;
+	const float glimmerRate = 1.0f;
+	const float flickerIntensity = 0.25f;
+	const float2 scanlineSpeed = float2( -0.00125, .001 );
+	const float scanlineScale = 0.1f;
+	const float intensity = 2.0f;
+	const float pi = 3.141592654f;
+	const float glimmerBoost = 1.0f;
+
+	float time2 = g_flTime + g_flTimeOffset;
+
+	float fade = saturate( g_flAValue * ( g_flTime - g_flCValue ) + g_flBValue );
+
+	float4 tex = g_tBaseTexture.Sample( g_sSparkWrap, texCoord );
+
+	float frame = tex.r;
+
+	float glimmer = ( sin( tex.g * 2 * pi + ( time2 * glimmerRate ) ) ) * 0.5 + 0.5;
+	glimmer = glimmer * ( 1 + ( ( sin( time2 ) * 0.5 + 0.5 ) * glimmerBoost ) );
+
+	float f1 = saturate( sin( time2 * 13 ) * 10 + 10.5 );
+	float f2 = saturate( sin( time2 * 17 ) * 10 + 10.5 );
+	float f3 = saturate( sin( time2 * 23 ) * 10 + 10.5 );
+	float f4 = sin( time2 * 5 );
+	float f5 = sin( time2 * 2 );
+	float f6 = sin( time2 * 7 );
+	float f7 = sin( time2 * 15 );
+	float2 scanlineCoords = texCoord * scanlineScale + ( time2 * scanlineSpeed );
+	float scanlines = g_tScanlinesTexture.Sample( g_sSparkWrap, scanlineCoords ).r *
+					  ( f1 * f2 * f3 * f4 * f5 * f6 * f7 * flickerIntensity + ( 1.0 - flickerIntensity ) );
+
+	float alpha = fade * frame * glimmer * scanlines;
+
+	resultColor = float4( color.r, color.g, color.b, alpha * intensity );
+}
+
+// ns2/shaders/gui/menu/coolbox.surface_shader
+void GuiCoolBox( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+
+	const float strokeWidth = 2.0f;
+	const float4 strokeColor = float4( 141.0f / 255.0f, 150.0f / 255.0f, 160.0f / 255.0f, 0.5f );
+
+	const float shadowRadius = 20.0;
+	const float shadowGaussCSqr = 32.08001667f;
+	const float4 shadowColor = float4( 7.0f / 255.0f, 10.0f / 255.0f, 15.0f / 255.0f, 0.5f );
+	const float2 shadowOffset = float2( 0.0f, 2.5f );
+
+	const float glowRadius = 40.0;
+	const float glowGaussCSqr = 128.320066674f;
+	const float4 glowColor = float4( 171.0f / 255.0f, 189.0f / 255.0f, 204.0f / 255.0f, 0.1f );
+
+	const float4 gradMin = float4( 5.0f / 255.0f, 7.0f / 255.0f, 12.0f / 255.0f, 0.0f );
+	const float4 gradMax = float4( 38.0f / 255.0f, 43.0f / 255.0f, 53.0f / 255.0f, 0.85f );
+
+	float2 pxPos = texCoord * g_vSurfaceSize;
+
+	float2 strokePxBoxMin = ( g_vSurfaceSize - ( g_vBoxSize + float2( 2, 2 ) ) ) * 0.5f;
+	float2 strokePxBoxMax = g_vBoxSize + strokePxBoxMin + float2( 1, 1 );
+
+	float2 strokePxBoxPos = max( min( pxPos, strokePxBoxMax ), strokePxBoxMin );
+
+	float strokeWidthSq = strokeWidth * strokeWidth;
+	float strokeOpacity = 0.0f;
+	float2 strokeDiff = strokePxBoxPos - pxPos;
+
+	float strokeDistSq = dot( strokeDiff, strokeDiff );
+	if ( strokeDistSq >= 0.000001f && strokeDistSq <= strokeWidthSq )
+	{
+		strokeOpacity = saturate( ( 0.75f * strokeWidth ) - abs( sqrt( strokeDistSq ) - 0.75f * strokeWidth ) );
+	}
+	strokeOpacity = strokeOpacity * strokeColor.a;
+
+	float boxOpacity = color.a * saturate( 1.0f - max( abs( strokeDiff.x ) - 0.5f, abs( strokeDiff.y ) - 0.5f ) );
+
+	float shadowOpacity = 0.0f;
+	if ( strokeDistSq >= strokeWidthSq )
+	{
+		float2 shadowPxBoxSize = g_vBoxSize - ( float2( shadowRadius, shadowRadius ) * 0.5 );
+		float2 shadowPxBoxMin = ( g_vSurfaceSize - shadowPxBoxSize ) * 0.5f + shadowOffset;
+		float2 shadowPxBoxMax = shadowPxBoxMin + shadowPxBoxSize;
+
+		float2 shadowPxBoxPos = max( min( pxPos, shadowPxBoxMax ), shadowPxBoxMin );
+		float2 shadowDiff = pxPos - shadowPxBoxPos;
+
+		if ( abs( shadowDiff.x ) <= shadowRadius && abs( shadowDiff.y ) <= shadowRadius )
+		{
+			shadowOpacity = GuiGauss( shadowGaussCSqr, abs( shadowDiff.x ) ) * GuiGauss( shadowGaussCSqr, abs( shadowDiff.y ) );
+		}
+	}
+	float4 shadow = saturate( float4( shadowColor.rgb * shadowColor.a, shadowColor.a ) * shadowOpacity );
+
+	float glowOpacity = 0.0f;
+	float2 diff = float2( 0.0f, 0.0f );
+	if ( strokeDistSq < 0.000001f )
+	{
+		diff = min( pxPos - strokePxBoxMin, strokePxBoxMax - pxPos );
+		if ( diff.x <= glowRadius || diff.y <= glowRadius )
+		{
+
+			glowOpacity = 1.0f - ( ( 1.0f - saturate( GuiGauss( glowGaussCSqr, max( diff.x, 0.0f ) ) ) ) *
+								   ( 1.0f - saturate( GuiGauss( glowGaussCSqr, max( diff.y, 0.0f ) ) ) ) );
+			glowOpacity = glowOpacity * glowOpacity;
+		}
+	}
+	float4 glow = float4( glowColor.rgb * glowColor.a, glowColor.a ) * glowOpacity;
+
+	float4 gradient = gradMin + ( ( gradMax - gradMin ) * texCoord.y ) * boxOpacity;
+
+	float4 result = float4( color.rgb * ( 1.0f - strokeOpacity ) + strokeColor.rgb * strokeOpacity,
+							strokeOpacity + ( ( 1.0 - strokeOpacity ) * boxOpacity ) );
+
+	result = result * ( 1.0f - shadow.a ) + shadow;
+
+	result = result * ( 1.0f - gradient.a ) + gradient;
+
+	result = result * ( 1.0f - glow.a ) + glow;
+
+	result.a *= g_flOpacity;
+
+	resultColor = result;
+}
+
+// ns2/shaders/gui/menu/coolboxinnershadow.surface_shader
+void GuiCoolBoxInnerShadow( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+
+	const float eps = 0.000001f;
+
+	const float2 dropShadowOffset = float2( 0.0f, 2.5f );
+
+	const float4 gradMin = float4( 5.0f / 255.0f, 7.0f / 255.0f, 12.0f / 255.0f, 0.0f );
+	const float4 gradMax = float4( 38.0f / 255.0f, 43.0f / 255.0f, 53.0f / 255.0f, 0.85f );
+
+	float2 pxPos = texCoord * g_vSurfaceSize;
+
+	float2 strokePxBoxMin = ( g_vSurfaceSize - ( g_vBoxSize + float2( 2, 2 ) ) ) * 0.5f;
+	float2 strokePxBoxMax = g_vBoxSize + strokePxBoxMin + float2( 1, 1 );
+
+	float2 strokePxBoxPos = max( min( pxPos, strokePxBoxMax ), strokePxBoxMin );
+
+	float strokeWidthSq = g_flStrokeWidth * g_flStrokeWidth;
+	float strokeOpacity = 0.0f;
+	float2 strokeDiff = strokePxBoxPos - pxPos;
+
+	float strokeDistSq = dot( strokeDiff, strokeDiff );
+	if ( strokeDistSq >= 0.000001f && strokeDistSq <= strokeWidthSq )
+	{
+		strokeOpacity = saturate( ( 0.75f * g_flStrokeWidth ) - abs( sqrt( strokeDistSq ) - 0.75f * g_flStrokeWidth ) );
+	}
+	strokeOpacity = strokeOpacity * g_vStrokeColor.a;
+
+	float boxOpacity = color.a * saturate( 1.0f - max( abs( strokeDiff.x ) - 0.5f, abs( strokeDiff.y ) - 0.5f ) );
+
+	float2 pxBoxMin = ( ( g_vSurfaceSize - g_vBoxSize ) * 0.5f ) + float2( 0.5f, 0.5f );
+	float2 pxBoxMax = g_vBoxSize + pxBoxMin;
+	float4 pxEdgeDiff = float4( abs( pxPos.x - ( pxBoxMin.x - 1.0f ) ), abs( pxPos.y - ( pxBoxMin.y - 1.0f ) ),
+								abs( ( pxBoxMax.x + 1.0f ) - pxPos.x ), abs( ( pxBoxMax.y + 1.0f ) - pxPos.y ) );
+
+	float4 shadowOpacity4D = float4( 0.0f, 0.0f, 0.0f, 0.0f );
+
+	if ( pxEdgeDiff.x >= eps && pxEdgeDiff.x <= g_vInnerShadowRadius.x )
+	{
+		shadowOpacity4D.x = GuiGauss( g_vInnerShadowCSqr.x, pxEdgeDiff.x );
+	}
+	if ( pxEdgeDiff.y >= eps && pxEdgeDiff.y <= g_vInnerShadowRadius.y )
+	{
+		shadowOpacity4D.y = GuiGauss( g_vInnerShadowCSqr.y, pxEdgeDiff.y );
+	}
+	if ( pxEdgeDiff.z >= eps && pxEdgeDiff.z <= g_vInnerShadowRadius.x )
+	{
+		shadowOpacity4D.z = GuiGauss( g_vInnerShadowCSqr.x, pxEdgeDiff.z );
+	}
+	if ( pxEdgeDiff.w >= eps && pxEdgeDiff.w <= g_vInnerShadowRadius.y )
+	{
+		shadowOpacity4D.w = GuiGauss( g_vInnerShadowCSqr.y, pxEdgeDiff.w );
+	}
+
+	float innerShadowAmount = 1.0f - ( ( 1.0f - shadowOpacity4D.x ) * ( 1.0f - shadowOpacity4D.y ) *
+									   ( 1.0f - shadowOpacity4D.z ) * ( 1.0f - shadowOpacity4D.w ) );
+	innerShadowAmount = innerShadowAmount * g_flInnerShadowOpacity;
+	innerShadowAmount *= 0.5f;
+
+	float shadowOpacity = 0.0f;
+	if ( strokeDistSq >= strokeWidthSq )
+	{
+		float2 shadowPxBoxSize = g_vBoxSize - g_vDropShadowRadius * 0.5;
+		float2 shadowPxBoxMin = ( g_vSurfaceSize - shadowPxBoxSize ) * 0.5f + dropShadowOffset;
+		float2 shadowPxBoxMax = shadowPxBoxMin + shadowPxBoxSize;
+
+		float2 shadowPxBoxPos = max( min( pxPos, shadowPxBoxMax ), shadowPxBoxMin );
+		float2 shadowDiff = pxPos - shadowPxBoxPos;
+
+		if ( abs( shadowDiff.x ) <= g_vDropShadowRadius.x && abs( shadowDiff.y ) <= g_vDropShadowRadius.y )
+		{
+			shadowOpacity =
+				GuiGauss( g_vDropShadowCSqr.x, abs( shadowDiff.x ) ) * GuiGauss( g_vDropShadowCSqr.y, abs( shadowDiff.y ) );
+		}
+	}
+	float4 dropShadow =
+		saturate( float4( g_vDropShadowColor.rgb * g_vDropShadowColor.a, g_vDropShadowColor.a ) * shadowOpacity );
+
+	float4 gradient = gradMin + ( ( gradMax - gradMin ) * texCoord.y );
+
+	float4 result = GuiPremult( float4( color.rgb, boxOpacity ) );
+
+	result = GuiUnpremult( result );
+	result.rgb = result.rgb * ( 1.0f - gradient.a ) + gradient.rgb * gradient.a;
+	result = GuiPremult( result );
+
+	result.rgb *= ( 1.0f - innerShadowAmount );
+
+	float4 strokeContribution = GuiPremult( float4( g_vStrokeColor.rgb, strokeOpacity ) );
+	result = strokeContribution + result * ( 1.0 - strokeContribution.a );
+
+	result += dropShadow * ( 1.0f - result.a );
+
+	result *= g_flOpacity;
+
+	resultColor = GuiUnpremult( result );
+}
+
+// ns2/shaders/gui/menu/crispytext.surface_shader
+void GuiMenuCrispyText( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+
+	float readIn = g_tBaseTextureSrgb.Sample( g_sSparkWrap, texCoord ).a;
+
+	resultColor = color * float4( 1.0f, 1.0f, 1.0f, saturate( g_flCrispy * ( readIn - 0.5 ) + 0.5 ) );
+}
+
+// ns2/shaders/gui/menu/diagonalsbox.surface_shader
+void GuiDiagonalsBox( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+
+	float2 pxPos = texCoord * g_vSurfaceSize;
+
+	float lineValue = ( pxPos.x * g_flXFactor + pxPos.y + ( g_flTime * 10.0f ) ) / g_flLineWidth;
+	float opacity = saturate( ( ( 4.0f * abs( lineValue - floor( lineValue ) - 0.5f ) ) - 1.0f ) * g_flLineWidth + 0.5f );
+
+	resultColor = color;
+	resultColor.a *= opacity;
+}
+
+// ns2/shaders/gui/menu/flash.surface_shader
+void GuiFlash( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+	float4 readIn = g_tBaseTextureSrgb.Sample( g_sSparkWrap, texCoord );
+	readIn.rgb = 1.0f - ( ( 1.0f - readIn.rgb ) * ( 1.0f - g_flScreenAmount ) );
+	readIn.rgb *= g_flMultAmount;
+	resultColor = readIn * color;
+}
+
+// ns2/shaders/gui/menu/flipbook.surface_shader
+void GuiFlipbook( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+
+	float frameNumber = floor( fmod( g_flTime * g_flFramesPerSecond, g_flNumFrames ) );
+	float2 frames = float2( floor( g_flHorizontalFrames ), floor( g_flVerticalFrames ) );
+	float2 inverseFrames = float2( 1, 1 ) / frames;
+
+	float2 framePosition = float2( fmod( frameNumber, frames.x ), floor( frameNumber * inverseFrames.x ) );
+
+	resultColor = g_tBaseTexture.Sample( g_sSparkWrap, ( texCoord + framePosition ) * inverseFrames );
+}
+
+// ns2/shaders/gui/menu/fourgon.surface_shader
+void GuiFourgon( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+
+	float2 pxPos = texCoord * g_vSurfaceSize;
+
+	float2 snapPos = GuiFourgonSnapPointToShape( pxPos );
+	float dist = distance( snapPos, pxPos );
+	float fillFactor = saturate( 1.0f - dist );
+
+	float minY = min( min( g_vPt0.y, g_vPt1.y ), min( g_vPt2.y, g_vPt3.y ) );
+	float maxY = max( max( g_vPt0.y, g_vPt1.y ), max( g_vPt2.y, g_vPt3.y ) );
+	float gradFrac = ( pxPos.y - minY ) / ( maxY - minY );
+	float4 calcGradColor = GuiPremult( g_vGradColor1 * ( 1.0f - gradFrac ) + g_vGradColor2 * gradFrac ) * fillFactor;
+
+	float strokeFactor = saturate( -abs( dist - g_flStrokeWidth * 0.5f - 0.5f ) + g_flStrokeWidth * 0.5f + 0.5f );
+	float4 calcStrokeColor = GuiPremult( g_vStrokeColor ) * strokeFactor;
+
+	float4 outputColor;
+	outputColor = GuiPremult( color ) * fillFactor;
+	outputColor = outputColor * ( 1.0f - calcGradColor.a ) + calcGradColor;
+	outputColor = outputColor + calcStrokeColor;
+
+	resultColor = GuiUnpremult( outputColor * g_flOpacity );
+}
+
+// ns2/shaders/gui/menu/gaussianblurx.surface_shader
+void GuiGaussianBlurX( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+
+	const float exp = 2.71828182846f;
+
+	float radiusPx = g_flBlurRadius * g_flScaleFactorX;
+	int stepCount = min( ceil( radiusPx ), 64 );
+	float maxOffset = g_flRcpFrameX * radiusPx;
+	float maxPxDistSq = float( stepCount ) * stepCount;
+
+	float totalWeight = 1.0;
+	float4 sum = GuiPremult( g_tBaseTextureSrgb.Sample( g_sSparkWrap, texCoord ) );
+	for ( int i = 1; i <= stepCount; ++i )
+	{
+		float weight = pow( exp, -0.5 * i * i / maxPxDistSq );
+		float2 co_one = texCoord + float2( maxOffset * i, 0.0f ) / stepCount;
+		float2 co_two = texCoord - float2( maxOffset * i, 0.0f ) / stepCount;
+		sum += GuiPremult( g_tBaseTextureSrgb.Sample( g_sSparkWrap, co_one ) ) * weight;
+		sum += GuiPremult( g_tBaseTextureSrgb.Sample( g_sSparkWrap, co_two ) ) * weight;
+
+		totalWeight += weight * 2.0;
+	}
+
+	resultColor = GuiUnpremult( sum / totalWeight ) * color;
+}
+
+// ns2/shaders/gui/menu/gaussianblury.surface_shader
+void GuiGaussianBlurY( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+
+	const float exp = 2.71828182846f;
+
+	float radiusPx = g_flBlurRadius * g_flScaleFactorY;
+	int stepCount = min( ceil( radiusPx ), 64 );
+	float maxOffset = g_flRcpFrameY * radiusPx;
+	float maxPxDistSq = float( stepCount ) * stepCount;
+
+	float totalWeight = 1.0;
+	float4 sum = GuiPremult( g_tBaseTextureSrgb.Sample( g_sSparkWrap, texCoord ) );
+	for ( int i = 1; i <= stepCount; ++i )
+	{
+		float weight = pow( exp, -0.5 * i * i / maxPxDistSq );
+		float2 co_one = texCoord + float2( 0.0f, maxOffset * i ) / stepCount;
+		float2 co_two = texCoord - float2( 0.0f, maxOffset * i ) / stepCount;
+		sum += GuiPremult( g_tBaseTextureSrgb.Sample( g_sSparkWrap, co_one ) ) * weight;
+		sum += GuiPremult( g_tBaseTextureSrgb.Sample( g_sSparkWrap, co_two ) ) * weight;
+
+		totalWeight += weight * 2.0;
+	}
+
+	resultColor = GuiUnpremult( sum / totalWeight ) * color;
+}
+
+// ns2/shaders/gui/menu/gradient.surface_shader
+void GuiGradient( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+	float2 diff = g_vColor2Origin - g_vColor1Origin;
+	float distSq = diff.x * diff.x + diff.y * diff.y;
+	float4 gradColor;
+	if ( distSq > 0 )
+	{
+		float2 pDiff = texCoord - g_vColor1Origin;
+		float fraction = saturate( dot( pDiff, diff ) / distSq );
+		gradColor = g_vColor1 * ( 1.0f - fraction ) + g_vColor2 * fraction;
+	}
+	else
+	{
+		gradColor = ( g_vColor1 + g_vColor2 ) * 0.5f;
+	}
+
+	resultColor = gradColor * color;
+}
+
+// ns2/shaders/gui/menu/mainbarbuttonglow.surface_shader
+void GuiMainBarButtonGlow( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+	const float gradientOpacity = 0.34f;
+	const float gradientPinch = 0.25f;
+
+	float textRead = g_tBaseTextureSrgb.Sample( g_sSparkWrap, texCoord ).r;
+	float innerGlowRead = g_tInnerGlowBlur.Sample( g_sSparkWrap, texCoord ).r;
+	float outerGlowRead = g_tOuterGlowBlur.Sample( g_sSparkWrap, texCoord ).r;
+
+	float4 text = GuiPremult( float4( 1, 1, 1, textRead ) );
+	text *= g_vTextColor;
+
+	float4 innerGlow = float4( 1, 1, 1, innerGlowRead );
+	innerGlow.a = ( 1.0f - innerGlow.a ) * textRead;
+	innerGlow = GuiPremult( innerGlow );
+	innerGlow *= g_vInnerGlowColor;
+
+	float4 outerGlow = float4( 1, 1, 1, outerGlowRead );
+	outerGlow.a *= 1.0f - textRead;
+	outerGlow *= g_vOuterGlowColor;
+	outerGlow = GuiPremult( outerGlow );
+
+	float grad = saturate( ( ( texCoord.y - 0.5f ) / gradientPinch ) + 0.5f );
+	float4 gradient = GuiPremult( float4( grad, grad, grad, gradientOpacity * textRead ) );
+
+	text = GuiOver( gradient, text );
+	text += innerGlow;
+	text = GuiOver( outerGlow, text );
+
+	resultColor = GuiUnpremult( text * color );
+}
+
+// ns2/shaders/gui/menu/missioncompletionobj.surface_shader
+// Spark declares a local resultColor that hides the output, so this draws the vertex colour (kept as ported)
+void GuiMissionCompletionObj( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+	float glowSizeY = 0.02;
+	float currentY = texCoord.y;
+	float4 backgroundColor = float4( 0.729, 0.333, 0.827, 0.04 );
+	float4 borderGlowColor = float4( 0.121, 0.129, 0.137, 1 );
+	float4 resultColor = backgroundColor;
+
+	float glowDistance = min( abs( currentY - glowSizeY ), 1 - currentY );
+
+	float isTopBorder = step( currentY, glowSizeY );
+	float isBottomBorder = step( 1 - glowSizeY, currentY );
+
+	if ( isTopBorder || isBottomBorder )
+	{
+		resultColor = borderGlowColor;
+
+		if ( isTopBorder )
+		{
+			float lerpAmount = currentY / glowSizeY;
+			resultColor.a = lerp( 1, 0, lerpAmount );
+		}
+		else
+		{
+			float bottomGlowStart = 1 - glowSizeY;
+			float normY = currentY - bottomGlowStart;
+
+			float lerpAmount = normY / glowSizeY;
+			resultColor.a = lerp( 0, 1, lerpAmount );
+		}
+	}
+
+	resultColor = resultColor;
+}
+
+// ns2/shaders/gui/menu/opaque.surface_shader
+void GuiOpaque( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+	resultColor = float4( g_tBaseTextureSrgb.Sample( g_sSparkWrap, texCoord ).rgb, 1.0f ) * color;
+}
+
+// ns2/shaders/gui/menu/outlinedbox.surface_shader
+void GuiOutlinedBox( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+
+	const float filterFactor = 1.5f;
+
+	float2 fSurfaceSize = g_vSurfaceSize / filterFactor;
+	float2 fBoxSize = g_vBoxSize / filterFactor;
+	float fStrokeWidth = g_flStrokeWidth / filterFactor;
+	float2 fCornerOffset = g_vCornerOffset / filterFactor;
+
+	float2 pxPos = texCoord * fSurfaceSize - float2( 0.5f, 0.5f );
+	float2 pxULCorner = fCornerOffset;
+	float2 pxLRCorner = pxULCorner + fBoxSize;
+	float2 pxURCorner = float2( pxLRCorner.x, pxULCorner.y );
+	float2 pxLLCorner = float2( pxULCorner.x, pxLRCorner.y );
+
+	float fillFactor = saturate( GuiPixelOverlapArea( pxPos, pxULCorner, pxLRCorner ) );
+
+	float sArea = 0.0f;
+
+	sArea += saturate(
+		GuiPixelOverlapArea( pxPos, pxULCorner - float2( fStrokeWidth, 0 ), float2( pxULCorner.x, pxLRCorner.y ) ) );
+
+	sArea += saturate(
+		GuiPixelOverlapArea( pxPos, pxULCorner - float2( 0, fStrokeWidth ), float2( pxLRCorner.x, pxULCorner.y ) ) );
+
+	sArea += saturate( GuiPixelOverlapArea( pxPos, pxURCorner, pxLRCorner + float2( fStrokeWidth, 0 ) ) );
+
+	sArea += saturate( GuiPixelOverlapArea( pxPos, pxLLCorner, pxLRCorner + float2( 0, fStrokeWidth ) ) );
+
+	sArea += saturate( GuiPixelOverlapCorner( pxPos, pxLRCorner, fStrokeWidth ) );
+	sArea += saturate( GuiPixelOverlapCorner( float2( -pxPos.x, pxPos.y ),
+													float2( 1.0f - pxLLCorner.x, pxLLCorner.y ), fStrokeWidth ) );
+	sArea += saturate( GuiPixelOverlapCorner( float2( pxPos.x, -pxPos.y ),
+													float2( pxURCorner.x, 1.0f - pxURCorner.y ), fStrokeWidth ) );
+	sArea += saturate( GuiPixelOverlapCorner( float2( -pxPos.x, -pxPos.y ),
+													float2( 1.0f - pxULCorner.x, 1.0f - pxULCorner.y ), fStrokeWidth ) );
+
+	float4 sColor = GuiPremult( g_vStrokeColor ) * sArea;
+
+	float4 background = GuiPremult( color ) * fillFactor;
+	background = background * ( 1.0f - sColor.a ) + sColor;
+
+	resultColor = GuiUnpremult( background );
+	resultColor.a *= g_flOpacity;
+}
+
+// ns2/shaders/gui/menu/outlinedshadowedbox.surface_shader
+void GuiOutlinedShadowedBox( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+	const float eps = 0.000001f;
+
+	const float filterFactor = 1.5f;
+
+	float2 fSurfaceSize = g_vSurfaceSize / filterFactor;
+	float2 fBoxSize = g_vBoxSize / filterFactor;
+	float fStrokeWidth = g_flStrokeWidth / filterFactor;
+	float2 fCornerOffset = g_vCornerOffset / filterFactor;
+
+	float2 pxPos = texCoord * fSurfaceSize - float2( 0.5f, 0.5f );
+	float2 pxULCorner = fCornerOffset;
+	float2 pxLRCorner = pxULCorner + fBoxSize;
+	float2 pxURCorner = float2( pxLRCorner.x, pxULCorner.y );
+	float2 pxLLCorner = float2( pxULCorner.x, pxLRCorner.y );
+
+	float fillFactor = saturate( GuiPixelOverlapArea( pxPos, pxULCorner, pxLRCorner ) );
+
+	float sArea = 0.0f;
+
+	sArea += saturate(
+		GuiPixelOverlapArea( pxPos, pxULCorner - float2( fStrokeWidth, 0 ), float2( pxULCorner.x, pxLRCorner.y ) ) );
+
+	sArea += saturate(
+		GuiPixelOverlapArea( pxPos, pxULCorner - float2( 0, fStrokeWidth ), float2( pxLRCorner.x, pxULCorner.y ) ) );
+
+	sArea += saturate( GuiPixelOverlapArea( pxPos, pxURCorner, pxLRCorner + float2( fStrokeWidth, 0 ) ) );
+
+	sArea += saturate( GuiPixelOverlapArea( pxPos, pxLLCorner, pxLRCorner + float2( 0, fStrokeWidth ) ) );
+
+	sArea += saturate( GuiPixelOverlapCorner( pxPos, pxLRCorner, fStrokeWidth ) );
+	sArea += saturate( GuiPixelOverlapCorner( float2( -pxPos.x, pxPos.y ),
+													float2( 1.0f - pxLLCorner.x, pxLLCorner.y ), fStrokeWidth ) );
+	sArea += saturate( GuiPixelOverlapCorner( float2( pxPos.x, -pxPos.y ),
+													float2( pxURCorner.x, 1.0f - pxURCorner.y ), fStrokeWidth ) );
+	sArea += saturate( GuiPixelOverlapCorner( float2( -pxPos.x, -pxPos.y ),
+													float2( 1.0f - pxULCorner.x, 1.0f - pxULCorner.y ), fStrokeWidth ) );
+
+	float4 sColor = GuiPremult( g_vStrokeColor ) * sArea;
+
+	pxPos = texCoord * fSurfaceSize;
+
+	float2 pxBoxMin = ( ( fSurfaceSize - fBoxSize ) * 0.5f ) + float2( 0.5f, 0.5f );
+	float2 pxBoxMax = fBoxSize + pxBoxMin;
+
+	float4 pxEdgeDiff = float4( abs( pxPos.x - ( pxBoxMin.x - 1.0f ) ), abs( pxPos.y - ( pxBoxMin.y - 1.0f ) ),
+								abs( ( pxBoxMax.x + 1.0f ) - pxPos.x ), abs( ( pxBoxMax.y + 1.0f ) - pxPos.y ) );
+
+	float4 shadowOpacity4D = float4( 0.0f, 0.0f, 0.0f, 0.0f );
+
+	if ( pxEdgeDiff.x >= eps && pxEdgeDiff.x <= g_vInnerShadowRadius.x )
+	{
+		shadowOpacity4D.x = GuiGauss( g_vInnerShadowCSqr.x, pxEdgeDiff.x );
+	}
+	if ( pxEdgeDiff.y >= eps && pxEdgeDiff.y <= g_vInnerShadowRadius.y )
+	{
+		shadowOpacity4D.y = GuiGauss( g_vInnerShadowCSqr.y, pxEdgeDiff.y );
+	}
+	if ( pxEdgeDiff.z >= eps && pxEdgeDiff.z <= g_vInnerShadowRadius.x )
+	{
+		shadowOpacity4D.z = GuiGauss( g_vInnerShadowCSqr.x, pxEdgeDiff.z );
+	}
+	if ( pxEdgeDiff.w >= eps && pxEdgeDiff.w <= g_vInnerShadowRadius.y )
+	{
+		shadowOpacity4D.w = GuiGauss( g_vInnerShadowCSqr.y, pxEdgeDiff.w );
+	}
+
+	float shadowOpacity = 1.0f - ( ( 1.0f - shadowOpacity4D.x ) * ( 1.0f - shadowOpacity4D.y ) *
+								   ( 1.0f - shadowOpacity4D.z ) * ( 1.0f - shadowOpacity4D.w ) );
+
+	float4 background = GuiPremult( color ) * fillFactor;
+	background.rgb *= 1.0f - ( shadowOpacity * g_flInnerShadowOpacity );
+	background = background * ( 1.0f - sColor.a ) + sColor;
+
+	resultColor = GuiUnpremult( background );
+	resultColor.a *= g_flOpacity;
+}
+
+// ns2/shaders/gui/menu/serverbrowserbox.surface_shader
+void GuiServerBrowserBox( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+
+	float2 pxPos = texCoord * g_vSurfaceSize;
+
+	float2 pxULCorner = ( g_vSurfaceSize - g_vBoxSize ) * 0.5f;
+
+	float2 pxLRCorner = pxULCorner + ( g_vBoxSize - 1.0f ) - float2( 0, g_vTabSize.y );
+
+	float dist = distance( pxPos, GuiTabbedSnapPointToShape( pxPos, pxULCorner, pxLRCorner ) );
+	float fillFactor = saturate( 1.0f - dist );
+
+	float4 gradColor = GuiPremult( g_vGradColor1 ) * ( 1.0f - texCoord.y ) + GuiPremult( g_vGradColor2 ) * texCoord.y;
+	gradColor *= fillFactor;
+
+	float strokeValue = saturate( -abs( dist - g_flStrokeWidth * 0.5f - 0.5f ) + g_flStrokeWidth * 0.5f + 0.5f );
+	float4 sColor = GuiPremult( g_vStrokeColor ) * strokeValue;
+
+	float2 pxShadowPos = pxPos - g_vShadowOffset;
+	float2 shadowSnapPos = GuiTabbedSnapPointToShape( pxShadowPos, pxULCorner + float2( g_flShadowRadius * 0.75f, g_flShadowRadius ),
+											 pxLRCorner - float2( g_flShadowRadius * 0.75f, g_flShadowRadius ) );
+	float2 shadowDiff = abs( shadowSnapPos - pxShadowPos );
+	shadowDiff.x = GuiGaussRadius( shadowDiff.x, g_flShadowRadius * 2.0 );
+	shadowDiff.y = GuiGaussRadius( shadowDiff.y, g_flShadowRadius * 2.0 );
+	float shadowCoverage = shadowDiff.x * shadowDiff.y * ( 1.0f - fillFactor );
+	float4 shadColor = GuiPremult( g_vShadowColor ) * shadowCoverage;
+
+	float glowFactor = 0.0f;
+	float2 gDist;
+
+	gDist = abs( pxPos -
+				 GuiSnapPointToLineSegment( pxPos, pxULCorner, float2( pxLRCorner.x, pxULCorner.y ), float2( 1.0f, 0.0f ) ) );
+	glowFactor = GuiScreen( glowFactor, GuiGaussRadius( gDist.y, g_flGlowRadius ) );
+
+	gDist = abs( pxPos -
+				 GuiSnapPointToLineSegment( pxPos, float2( pxLRCorner.x, pxULCorner.y ), pxLRCorner, float2( 0.0f, 1.0f ) ) );
+	glowFactor = GuiScreen( glowFactor, GuiGaussRadius( gDist.x, g_flGlowRadius ) );
+
+	gDist = abs( pxPos - GuiSnapPointToLineSegment(
+							 pxPos, pxLRCorner,
+							 float2( g_vSurfaceSize.x * 0.5f + g_vTabSize.x * 0.5f + g_vTabSize.y, pxLRCorner.y ),
+							 float2( -1.0f, 0.0f ) ) );
+	glowFactor = GuiScreen( glowFactor, GuiGaussRadius( gDist.x, g_flGlowRadius ) * GuiGaussRadius( gDist.y, g_flGlowRadius ) );
+
+	gDist = abs( pxPos - GuiSnapPointToLineSegment(
+							 pxPos, float2( g_vSurfaceSize.x * 0.5f + g_vTabSize.x * 0.5f + g_vTabSize.y, pxLRCorner.y ),
+							 float2( g_vSurfaceSize.x * 0.5f + g_vTabSize.x * 0.5f, pxLRCorner.y + g_vTabSize.y ),
+							 float2( -0.7071067812f, 0.7071067812f ) ) );
+	glowFactor = max( glowFactor, GuiGaussRadius( gDist.x * 0.7071067812f + gDist.y * 0.7071067812f, g_flGlowRadius ) *
+									  GuiGaussRadius( gDist.x * 0.7071067812f - gDist.y * 0.7071067812f, g_flGlowRadius ) );
+
+	gDist = abs( pxPos - GuiSnapPointToLineSegment(
+							 pxPos, float2( g_vSurfaceSize.x * 0.5f + g_vTabSize.x * 0.5f, pxLRCorner.y + g_vTabSize.y ),
+							 float2( g_vSurfaceSize.x * 0.5f - g_vTabSize.x * 0.5f, pxLRCorner.y + g_vTabSize.y ),
+							 float2( -1.0f, 0.0f ) ) );
+	glowFactor = GuiScreen( glowFactor, GuiGaussRadius( gDist.x, g_flGlowRadius ) * GuiGaussRadius( gDist.y, g_flGlowRadius ) );
+
+	gDist = abs( pxPos - GuiSnapPointToLineSegment(
+							 pxPos, float2( g_vSurfaceSize.x * 0.5f - g_vTabSize.x * 0.5f, pxLRCorner.y + g_vTabSize.y ),
+							 float2( g_vSurfaceSize.x * 0.5f - g_vTabSize.x * 0.5f - g_vTabSize.y, pxLRCorner.y ),
+							 float2( -0.7071067812f, -0.7071067812f ) ) );
+	glowFactor = GuiScreen( glowFactor, GuiGaussRadius( gDist.x * 0.7071067812f + gDist.y * 0.7071067812f, g_flGlowRadius ) *
+										 GuiGaussRadius( gDist.x * 0.7071067812f - gDist.y * 0.7071067812f, g_flGlowRadius ) );
+
+	gDist = abs( pxPos - GuiSnapPointToLineSegment(
+							 pxPos, float2( g_vSurfaceSize.x * 0.5f - g_vTabSize.x * 0.5f - g_vTabSize.y, pxLRCorner.y ),
+							 float2( pxULCorner.x, pxLRCorner.y ), float2( -1.0f, 0.0f ) ) );
+	glowFactor = max( glowFactor, GuiGaussRadius( gDist.x, g_flGlowRadius ) * GuiGaussRadius( gDist.y, g_flGlowRadius ) );
+
+	gDist = abs( pxPos -
+				 GuiSnapPointToLineSegment( pxPos, float2( pxULCorner.x, pxLRCorner.y ), pxULCorner, float2( 0.0f, -1.0f ) ) );
+	glowFactor = GuiScreen( glowFactor, GuiGaussRadius( gDist.x, g_flGlowRadius ) );
+
+	glowFactor = glowFactor * fillFactor;
+	float4 glowCol = GuiPremult( g_vGlowColor ) * glowFactor;
+
+	float4 outputColor;
+	outputColor = gradColor + sColor;
+	outputColor = shadColor * ( 1.0f - outputColor.a ) + outputColor;
+	outputColor = glowCol + outputColor * ( 1.0f - glowCol.a );
+
+	resultColor = GuiUnpremultNonZero( outputColor * g_flOpacity );
+}
+
+// ns2/shaders/gui/menu/serverentrydetails.surface_shader
+void GuiServerEntryDetails( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+
+	float2 pxPos = texCoord * g_vSurfaceSize;
+
+	float dist = distance( pxPos, GuiServerEntryDetailsSnapPointToShape( pxPos ) );
+
+	float gradVal = saturate( ( texCoord.x * 0.25f ) + 0.375f );
+	float4 gradColor = g_vGradColor1 * ( 1.0f - gradVal ) + g_vGradColor2 * gradVal;
+	gradColor *= saturate( 1.0f - dist );
+
+	float strokeValue = saturate( -abs( dist - g_flStrokeWidth * 0.5f - 0.5f ) + g_flStrokeWidth * 0.5f + 0.5f );
+	strokeValue = 2.0f * strokeValue - strokeValue * strokeValue;
+	float4 strokeColorOut = g_vStrokeColor * strokeValue;
+
+	resultColor = GuiUnpremultNonZero( ( gradColor + strokeColorOut ) * g_flOpacity );
+}
+
+// ns2/shaders/gui/menu/serverentryselected.surface_shader
+void GuiServerEntrySelected( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+
+	float2 pxPos = texCoord * g_vSurfaceSize;
+
+	float2 pxULCorner = ( g_vSurfaceSize - g_vBoxSize ) * 0.5f;
+	float2 pxLRCorner = pxULCorner + g_vBoxSize;
+
+	float2 pxSnapPos =
+		float2( max( min( pxPos.x, pxLRCorner.x ), pxULCorner.x ), max( min( pxPos.y, pxLRCorner.y ), pxULCorner.y ) );
+
+	float dist = distance( pxPos, pxSnapPos );
+	float strokeIntensity = saturate( -abs( dist - g_flStrokeWidth * 0.5f - 0.5f ) + g_flStrokeWidth * 0.5f + 0.5f );
+
+	float4 stroke = GuiPremult( float4( g_vStrokeColor.rgb, strokeIntensity ) );
+
+	float fillIntensity = saturate( 1.0f - dist ) * g_flFillOpacity;
+
+	float3 gradColor = g_vGradColor1.rgb * ( 1.0f - texCoord.y ) + g_vGradColor2.rgb * texCoord.y;
+	float4 gradient = GuiPremult( float4( gradColor, fillIntensity ) );
+
+	float4 composite = ( ( stroke + gradient ) * g_flOpacity ) * color;
+
+	resultColor = composite;
+}
+
+// ns2/shaders/gui/menu/simplebox.surface_shader
+void GuiSimpleBox( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+
+	float2 pxPos = ( texCoord * g_vSurfaceSize );
+
+	float strokeOpacity = 0.0f;
+	strokeOpacity = saturate( min( -pxPos.x + 0.5f + g_flStrokeWidth, pxPos.x + 0.5f ) );
+	strokeOpacity = max( strokeOpacity, saturate( min( -pxPos.y + 0.5f + g_flStrokeWidth, pxPos.y + 0.5f ) ) );
+	strokeOpacity =
+		max( strokeOpacity,
+			 saturate( min( -pxPos.x + 0.5f + g_vSurfaceSize.x, pxPos.x + 0.5f - g_vSurfaceSize.x + g_flStrokeWidth ) ) );
+	strokeOpacity =
+		max( strokeOpacity,
+			 saturate( min( -pxPos.y + 0.5f + g_vSurfaceSize.y, pxPos.y + 0.5f - g_vSurfaceSize.y + g_flStrokeWidth ) ) );
+	strokeOpacity *= g_flOpacity;
+
+	resultColor = color;
+	resultColor.a = strokeOpacity * color.a;
+}
+
+// ns2/shaders/gui/menu/simpleboxdashed.surface_shader
+void GuiSimpleBoxDashed( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+
+	float2 pxPos = ( texCoord * g_vSurfaceSize );
+
+	float strokeOpacity = 0.0f;
+	float xDash =
+		saturate( 2.0f * g_flDashLength *
+					  abs( ( pxPos.x / ( 2.0f * g_flDashLength ) ) - floor( pxPos.x / ( 2.0f * g_flDashLength ) ) - 0.5f ) -
+				  ( 0.5f * g_flDashLength ) + 0.5f );
+	float yDash =
+		saturate( 2.0f * g_flDashLength *
+					  abs( ( pxPos.y / ( 2.0f * g_flDashLength ) ) - floor( pxPos.y / ( 2.0f * g_flDashLength ) ) - 0.5f ) -
+				  ( 0.5f * g_flDashLength ) + 0.5f );
+	strokeOpacity = saturate( min( -pxPos.x + 0.5f + g_flStrokeWidth, pxPos.x + 0.5f ) ) * yDash;
+	strokeOpacity = max( strokeOpacity, saturate( min( -pxPos.y + 0.5f + g_flStrokeWidth, pxPos.y + 0.5f ) ) * xDash );
+	strokeOpacity =
+		max( strokeOpacity,
+			 saturate( min( -pxPos.x + 0.5f + g_vSurfaceSize.x, pxPos.x + 0.5f - g_vSurfaceSize.x + g_flStrokeWidth ) ) *
+				 yDash );
+	strokeOpacity =
+		max( strokeOpacity,
+			 saturate( min( -pxPos.y + 0.5f + g_vSurfaceSize.y, pxPos.y + 0.5f - g_vSurfaceSize.y + g_flStrokeWidth ) ) *
+				 xDash );
+	strokeOpacity *= g_flOpacity;
+
+	resultColor = color;
+	resultColor.a = strokeOpacity * color.a;
+}
+
+// ns2/shaders/gui/menu/tabbedbox.surface_shader
+void GuiTabbedBox( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+
+	const float4 gradColor1 = float4( 0.020f, 0.027f, 0.047f, 0.925f );
+	float4 gradColor2 = float4( 0.058f, 0.069f, 0.095f, 0.925f );
+
+	float2 pxPos = texCoord * g_vSurfaceSize;
+
+	float2 pxULCorner = ( g_vSurfaceSize - g_vBoxSize ) * 0.5f;
+
+	float2 pxLRCorner = pxULCorner + ( g_vBoxSize - 1.0f ) - float2( 0, g_vTabSize.y );
+
+	float dist = distance( pxPos, GuiTabbedSnapPointToShape( pxPos, pxULCorner, pxLRCorner ) );
+	float fillFactor = saturate( 1.0f - dist );
+
+	float4 gradColor = gradColor1 * ( 1.0f - texCoord.y ) + gradColor2 * texCoord.y;
+	gradColor *= fillFactor;
+
+	float strokeValue = saturate( -abs( dist - g_flStrokeWidth * 0.5f - 0.5f ) + g_flStrokeWidth * 0.5f + 0.5f );
+	float4 sColor = GuiPremult( g_vStrokeColor ) * strokeValue;
+
+	float2 pxShadowPos = pxPos - g_vShadowOffset;
+	float2 shadowSnapPos = GuiTabbedSnapPointToShape( pxShadowPos, pxULCorner + float2( g_flShadowRadius * 0.75f, g_flShadowRadius ),
+											 pxLRCorner - float2( g_flShadowRadius * 0.75f, g_flShadowRadius ) );
+	float2 shadowDiff = abs( shadowSnapPos - pxShadowPos );
+	shadowDiff.x = GuiGaussRadius( shadowDiff.x, g_flShadowRadius * 2.0 );
+	shadowDiff.y = GuiGaussRadius( shadowDiff.y, g_flShadowRadius * 2.0 );
+	float shadowCoverage = shadowDiff.x * shadowDiff.y * ( 1.0f - fillFactor );
+	float4 shadColor = GuiPremult( g_vShadowColor ) * shadowCoverage;
+
+	float glowFactor = 0.0f;
+	float2 gDist;
+
+	gDist = abs( pxPos -
+				 GuiSnapPointToLineSegment( pxPos, pxULCorner, float2( pxLRCorner.x, pxULCorner.y ), float2( 1.0f, 0.0f ) ) );
+	glowFactor = GuiScreen( glowFactor, GuiGaussRadius( gDist.y, g_flGlowRadius ) );
+
+	gDist = abs( pxPos -
+				 GuiSnapPointToLineSegment( pxPos, float2( pxLRCorner.x, pxULCorner.y ), pxLRCorner, float2( 0.0f, 1.0f ) ) );
+	glowFactor = GuiScreen( glowFactor, GuiGaussRadius( gDist.x, g_flGlowRadius ) );
+
+	gDist = abs( pxPos - GuiSnapPointToLineSegment(
+							 pxPos, pxLRCorner,
+							 float2( g_vSurfaceSize.x * 0.5f + g_vTabSize.x * 0.5f + g_vTabSize.y, pxLRCorner.y ),
+							 float2( -1.0f, 0.0f ) ) );
+	glowFactor = GuiScreen( glowFactor, GuiGaussRadius( gDist.x, g_flGlowRadius ) * GuiGaussRadius( gDist.y, g_flGlowRadius ) );
+
+	gDist = abs( pxPos - GuiSnapPointToLineSegment(
+							 pxPos, float2( g_vSurfaceSize.x * 0.5f + g_vTabSize.x * 0.5f + g_vTabSize.y, pxLRCorner.y ),
+							 float2( g_vSurfaceSize.x * 0.5f + g_vTabSize.x * 0.5f, pxLRCorner.y + g_vTabSize.y ),
+							 float2( -0.7071067812f, 0.7071067812f ) ) );
+	glowFactor = max( glowFactor, GuiGaussRadius( gDist.x * 0.7071067812f + gDist.y * 0.7071067812f, g_flGlowRadius ) *
+									  GuiGaussRadius( gDist.x * 0.7071067812f - gDist.y * 0.7071067812f, g_flGlowRadius ) );
+
+	gDist = abs( pxPos - GuiSnapPointToLineSegment(
+							 pxPos, float2( g_vSurfaceSize.x * 0.5f + g_vTabSize.x * 0.5f, pxLRCorner.y + g_vTabSize.y ),
+							 float2( g_vSurfaceSize.x * 0.5f - g_vTabSize.x * 0.5f, pxLRCorner.y + g_vTabSize.y ),
+							 float2( -1.0f, 0.0f ) ) );
+	glowFactor = GuiScreen( glowFactor, GuiGaussRadius( gDist.x, g_flGlowRadius ) * GuiGaussRadius( gDist.y, g_flGlowRadius ) );
+
+	gDist = abs( pxPos - GuiSnapPointToLineSegment(
+							 pxPos, float2( g_vSurfaceSize.x * 0.5f - g_vTabSize.x * 0.5f, pxLRCorner.y + g_vTabSize.y ),
+							 float2( g_vSurfaceSize.x * 0.5f - g_vTabSize.x * 0.5f - g_vTabSize.y, pxLRCorner.y ),
+							 float2( -0.7071067812f, -0.7071067812f ) ) );
+	glowFactor = GuiScreen( glowFactor, GuiGaussRadius( gDist.x * 0.7071067812f + gDist.y * 0.7071067812f, g_flGlowRadius ) *
+										 GuiGaussRadius( gDist.x * 0.7071067812f - gDist.y * 0.7071067812f, g_flGlowRadius ) );
+
+	gDist = abs( pxPos - GuiSnapPointToLineSegment(
+							 pxPos, float2( g_vSurfaceSize.x * 0.5f - g_vTabSize.x * 0.5f - g_vTabSize.y, pxLRCorner.y ),
+							 float2( pxULCorner.x, pxLRCorner.y ), float2( -1.0f, 0.0f ) ) );
+	glowFactor = max( glowFactor, GuiGaussRadius( gDist.x, g_flGlowRadius ) * GuiGaussRadius( gDist.y, g_flGlowRadius ) );
+
+	gDist = abs( pxPos -
+				 GuiSnapPointToLineSegment( pxPos, float2( pxULCorner.x, pxLRCorner.y ), pxULCorner, float2( 0.0f, -1.0f ) ) );
+	glowFactor = GuiScreen( glowFactor, GuiGaussRadius( gDist.x, g_flGlowRadius ) );
+
+	glowFactor = glowFactor * fillFactor;
+	float4 glowCol = GuiPremult( g_vGlowColor ) * glowFactor;
+
+	float4 outputColor;
+	outputColor = gradColor + sColor;
+	outputColor = shadColor * ( 1.0f - outputColor.a ) + outputColor;
+	outputColor = glowCol + outputColor * ( 1.0f - glowCol.a );
+
+	resultColor = GuiUnpremultNonZero( outputColor * color.a );
+}
+
+// ns2/shaders/gui/menu/tdgotovotescreenbutton_2.surface_shader
+// Spark declares a local resultColor that hides the output, so this draws the vertex colour (kept as ported)
+void GuiTdGoToVoteScreenButton2( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+
+	float m = g_flSlope;
+	float y = texCoord.y;
+	float b = 0.5;
+
+	float lineXOffset = ( y - b ) / m;
+	float line1X = g_flGradientDiv + lineXOffset;
+
+	float line1Distance = abs( texCoord.x - line1X );
+
+	float2 atlasDiv = 1 / g_vIndexSize;
+	float2 atlasOffset = texCoord * atlasDiv;
+
+	float2 centerOffset = float2( atlasDiv.x * ( ( 1 - g_flGradientDiv ) / 2 ), 0 );
+	float4 resultColor;
+	if ( texCoord.x < line1X )
+	{
+		resultColor = g_tBaseTexture.Sample( g_sSparkWrap, atlasDiv * g_vLeftTextureIndex + atlasOffset + centerOffset );
+	}
+	else
+	{
+		resultColor = g_tBaseTexture.Sample( g_sSparkWrap, atlasDiv * g_vMiddleTextureIndex + atlasOffset - centerOffset );
+	}
+
+	resultColor.a = saturate( line1Distance / g_flGradientBorderThickness );
+
+	resultColor = resultColor * color;
+}
+
+// ns2/shaders/gui/menu/tdgotovotescreenbutton_3.surface_shader
+// Spark declares a local resultColor that hides the output, so this draws the vertex colour (kept as ported)
+void GuiTdGoToVoteScreenButton3( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+
+	float m = g_flSlope;
+	float y = texCoord.y;
+	float b = 0.5;
+
+	float lineXOffset = ( y - b ) / m;
+	float line1X = g_flGradientDiv + lineXOffset;
+	float line2X = ( 2 * g_flGradientDiv ) + lineXOffset;
+
+	float line1Distance = abs( texCoord.x - line1X );
+	float line2Distance = abs( texCoord.x - line2X );
+
+	float closestLineDistance = min( line1Distance, line2Distance );
+
+	float2 atlasDiv = 1 / g_vIndexSize;
+	float2 atlasOffset = texCoord * atlasDiv;
+
+	float2 centerOffset = float2( atlasDiv.x * ( ( 1 - g_flGradientDiv ) / 2 ), 0 );
+	float4 resultColor;
+	if ( texCoord.x < line1X )
+	{
+		resultColor = g_tBaseTexture.Sample( g_sSparkWrap, atlasDiv * g_vLeftTextureIndex + atlasOffset + centerOffset );
+	}
+	else if ( texCoord.x <= line2X )
+	{
+		resultColor = g_tBaseTexture.Sample( g_sSparkWrap, atlasDiv * g_vMiddleTextureIndex + atlasOffset );
+	}
+	else if ( texCoord.x > line2X )
+	{
+		resultColor = g_tBaseTexture.Sample( g_sSparkWrap, atlasDiv * g_vRightTextureIndex + atlasOffset - centerOffset );
+	}
+
+	resultColor.a = saturate( closestLineDistance / g_flGradientBorderThickness );
+
+	resultColor = resultColor * color;
+}
+
+// ns2/shaders/gui/menu/tdrewardsplaybuttonarrows.surface_shader
+void GuiTdRewardsPlayButtonArrows( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+	float4 arrowDistances = float4( 0, 0.0485, 0.089, 0.154 );
+	float stageDistance = arrowDistances[g_flStage];
+
+	float clipVal = ( texCoord.x > stageDistance && texCoord.x < ( 1 - stageDistance ) ? -1 : 1 );
+	clip( clipVal );
+
+	resultColor = g_tBaseTexture.Sample( g_sSparkWrap, texCoord ) * color;
+}
+
+// ns2/shaders/gui/menu/textgradient.surface_shader
+void GuiTextGradient( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+	float textRead = g_tBaseTextureSrgb.Sample( g_sSparkWrap, texCoord ).r;
+	float4 text = float4( 1, 1, 1, textRead ) * g_vTextColor;
+	float grad = saturate( ( ( texCoord.y - 0.5f ) / g_flGradScale ) + 0.5f );
+	text.rgb = text.rgb * ( 1.0f - g_flOpacity ) + grad * g_flOpacity;
+	resultColor = text * color;
+}
+
+// ns2/shaders/guialiencommanderbuttonhighlight.surface_shader
+void GuiAlienCommanderButtonHighlight( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+	const float pi = 3.14159265359f;
+	const float deg2pi = pi / 180.0;
+	const float fadeInDuration = 0.25f;
+	const float fadeOutDuration = 1.0f;
+
+	const float smokeMinAlpha = 144.0f / 255.0f;
+	const float scaleAt0 = 1.25f;
+	const float scaleAt1 = 0.75f;
+	const float smokePeriod = 1.0f;
+	const float steps = 3;
+	const float angleStep = 63.0f * deg2pi;
+	const float2 offsetStep = float2( 0.37f, 0.87f );
+
+	const float powAt0 = 10.0f;
+	const float powAt1 = 1.0f;
+
+	const float pulseBase = 1.0f;
+	const float pulseStrength = 2.0f;
+	const float pulseFreq = 1.0f;
+
+	float time2 = ( g_flTime + g_flTimeOffset );
+
+	float fadeIn = ( saturate( ( g_flTime - g_flFadeInTime ) / fadeInDuration ) );
+	fadeIn = fadeIn * fadeIn;
+	float fadeOut =
+		( g_flFadeOutWeight * ( saturate( ( g_flFadeOutTime - g_flTime ) / fadeOutDuration ) ) ) - g_flFadeOutWeight + 1;
+	fadeOut = ( 2 * fadeOut ) - ( fadeOut * fadeOut );
+	float fade = fadeIn * fadeOut;
+
+	float pulse = ( sin( time2 * pi * 2 * pulseFreq ) * 0.5f + 0.5f ) * pulseBase + pulseStrength;
+
+	float4 smokeAvg = float4( 0, 0, 0, 0 );
+	float totalWeight = 0.0;
+	for ( int i = 0; i < steps; ++i )
+	{
+		float smokeTime = ( time2 / smokePeriod ) + ( 13 * i ) + ( i / steps );
+		float timeCycled = smokeTime - floor( smokeTime );
+		float opacity = -abs( timeCycled * 2 - 1 ) + 1;
+		float invScaleFactor = 1.0f / ( ( scaleAt1 - scaleAt0 ) * timeCycled + scaleAt0 );
+		float angle = floor( smokeTime ) * angleStep;
+		float xOffset = floor( smokeTime ) * offsetStep.x;
+		float yOffset = floor( smokeTime ) * offsetStep.y;
+
+		float s = 0.0f;
+		float c = 0.0f;
+		sincos( angle, s, c );
+
+		float newXCoord = ( c * ( invScaleFactor * ( texCoord.x - 0.5f ) ) ) -
+						  ( s * ( invScaleFactor * ( texCoord.y - 0.5f ) ) ) + 0.5f + xOffset;
+		float newYCoord = ( s * ( invScaleFactor * ( texCoord.x - 0.5f ) ) ) +
+						  ( c * ( invScaleFactor * ( texCoord.y - 0.5f ) ) ) + 0.5f + yOffset;
+
+		smokeAvg = smokeAvg + g_tSmokeTexture.Sample( g_sSparkWrap, float2( newXCoord, newYCoord ) ) * opacity;
+		totalWeight = totalWeight + opacity;
+	}
+	smokeAvg = smokeAvg / totalWeight;
+
+	float blurMap = g_tBaseTexture.Sample( g_sSparkWrap, texCoord ).r;
+	float scatterAmount = ( smokeAvg.a - smokeMinAlpha ) / ( 1.0f - smokeMinAlpha );
+	float invGamma = ( powAt1 - powAt0 ) * scatterAmount + powAt0;
+	float scatteredValue = pow( blurMap, invGamma );
+	float4 factor = float4( scatteredValue, scatteredValue, scatteredValue, 1.0 );
+	smokeAvg.a = 1.0f;
+
+	float4 comp = factor * smokeAvg;
+	comp = 3 * comp * comp - 2 * comp * comp * comp;
+
+	resultColor = color * comp * fade * pulse;
+}
+
+// ns2/shaders/guialienobjectivedisplay.surface_shader
+void GuiAlienObjectiveDisplay( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+
+	float fade_i = saturate( ( g_flTime - g_flStartTime ) / ( g_flEndTime - g_flStartTime ) );
+	float fade_opacity = g_flStartOpacity * ( 1.0 - fade_i ) + g_flEndOpacity * fade_i;
+	float fade_alphaMult =
+		saturate( saturate( g_tFadeMap.Sample( g_sSparkWrap, texCoord ).r ) - 1.0 + ( 2 * fade_opacity ) );
+
+	float smoke_t = 2.5 * g_flTime;
+	const float4 smoke_tint = float4( 4.1, 2.2, 1.3, 1.1 );
+	const float4 smoke_tintoffset = float4( 0.16, 0.12, 0.05, 1 );
+
+	const float2 smoke_correction = float2( g_flCorrectionX, g_flCorrectionY );
+	float2 smoke_scrollingTexCoord = texCoord * smoke_correction * float2( 0.5, 0.5 );
+	smoke_scrollingTexCoord.x += ( smoke_t * 0.003 );
+	smoke_scrollingTexCoord.y += ( smoke_t * 0.002 );
+	float4 smoke_noiseMap = g_tNoiseMap.Sample( g_sSparkWrap, smoke_scrollingTexCoord );
+
+	const float2 smoke_correction2 = float2( g_flCorrectionX + 0.6, g_flCorrectionY + 0.5 );
+	float2 smoke_scrollingTexCoord2 = texCoord * smoke_correction2 * float2( 0.7, 0.7 );
+	smoke_scrollingTexCoord2.x += ( smoke_t * -0.005 );
+	smoke_scrollingTexCoord2.y += ( smoke_t * 0.005 );
+	float4 smoke_noiseMap2 = g_tNoiseMap.Sample( g_sSparkWrap, smoke_scrollingTexCoord2 );
+
+	const float2 smoke_correction3 = float2( g_flCorrectionX + 0.7, g_flCorrectionY + 0.7 );
+	float2 smoke_scrollingTexCoord3 = texCoord * smoke_correction3 * float2( 0.6, 0.8 );
+	smoke_scrollingTexCoord3.x += ( smoke_t * 0.01 );
+	smoke_scrollingTexCoord3.y += ( smoke_t * 0.01 );
+	float4 smoke_noiseMap3 = g_tNoiseMap.Sample( g_sSparkWrap, smoke_scrollingTexCoord3 );
+
+	float4 smoke_maskMap = g_tSmokeMask.Sample( g_sSparkWrap, texCoord );
+	float4 smoke_resultColor = ( smoke_noiseMap3 * smoke_tintoffset ) + ( smoke_noiseMap * smoke_noiseMap2 * smoke_tint );
+	smoke_resultColor.a *= smoke_maskMap.r;
+	smoke_resultColor.rgb *= smoke_resultColor.a;
+
+	float wave_t = g_flTime * 2;
+	float wave_amount = g_tWavyMask.Sample( g_sSparkWrap, texCoord ).r;
+	float2 wave_resultCoord;
+	wave_resultCoord.x =
+		GuiWave( texCoord.x, cos( wave_t ), wave_amount, texCoord.y ) / GuiWave( 1.0, cos( wave_t ), wave_amount, texCoord.y );
+	wave_resultCoord.y = GuiWave( texCoord.y, 1.2 * sin( smoke_t ), wave_amount, texCoord.x ) /
+						 GuiWave( 1.0, 1.2 * sin( wave_t ), wave_amount, texCoord.x );
+	float4 wave_resultColor = g_tBaseTexture.Sample( g_sSparkWrap, wave_resultCoord );
+
+	float4 composite_result;
+	composite_result.rgb = wave_resultColor.rgb + smoke_resultColor.rgb * ( 1.0 - wave_resultColor.a );
+	composite_result.a = wave_resultColor.a * ( 1.0 - smoke_resultColor.a ) + smoke_resultColor.a;
+
+	composite_result.rgb = saturate( composite_result.rgb / ( composite_result.a + 0.0001 ) );
+
+	composite_result.a *= fade_alphaMult;
+
+	resultColor = composite_result;
+}
+
+// ns2/shaders/guiaura.surface_shader
+// Spark declares a local resultColor that hides the output, so this draws the vertex colour (kept as ported)
+void GuiAura( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+	float wavyAmount = 12;
+
+	float2 resultCoord = texCoord;
+	resultCoord.x += sin( texCoord.y * wavyAmount + g_flTime * wavyAmount ) * wavyAmount * 0.005;
+
+	float4 resultColor = g_tBaseTexture.Sample( g_sSparkWrap, resultCoord ) * color;
+	float4 redValue = float4( 1, 0, 0, 2 * resultColor.a );
+
+	resultColor = resultColor * 1;
+}
+
+// ns2/shaders/guibasic.surface_shader
+void GuiBasic( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+
+	if ( textured )
+	{
+		resultColor = g_tBaseTexture.Sample( g_sSparkWrap, texCoord ) * color;
+	}
+	else
+	{
+		resultColor = color;
+	}
+}
+
+// ns2/shaders/guibasicsaturation.surface_shader
+void GuiBasicSaturation( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+	float4 result;
+	if ( textured )
+	{
+		result = g_tBaseTexture.Sample( g_sSparkWrap, texCoord ) * color;
+	}
+	else
+	{
+		result = color;
+	}
+
+	float lum = result.r * 0.21f + result.g * 0.72f + result.b * 0.07f;
+	result.rgb = ( result.rgb * g_flSaturation ) + ( lum * ( 1.0f - g_flSaturation ) );
+
+	resultColor = result;
+}
+
+// ns2/shaders/guicoloredtexturelerp.surface_shader
+void GuiColoredTextureLerp( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+	float4 textureColor = g_tBaseTexture.Sample( g_sSparkWrap, texCoord );
+	float textureAlpha = textureColor.a;
+
+	float newR = lerp( textureColor.r, color.r, g_flLerpFactor );
+	float newG = lerp( textureColor.g, color.g, g_flLerpFactor );
+	float newB = lerp( textureColor.b, color.b, g_flLerpFactor );
+
+	if ( g_flFading > 0 )
+	{
+		textureAlpha = textureColor.a * color.a;
+	}
+
+	resultColor = float4( newR, newG, newB, textureAlpha );
+}
+
+// ns2/shaders/guicrispytext.surface_shader
+void GuiCrispyText( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+
+	float readIn = g_tBaseTexture.Sample( g_sSparkWrap, texCoord ).a;
+
+	resultColor = color * float4( 1.0f, 1.0f, 1.0f, saturate( g_flCrispy * ( readIn - 0.5 ) + 0.5 ) );
+}
+
+// ns2/shaders/guigreytoalpha.surface_shader
+void GuiGreyToAlpha( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+	resultColor = float4( color.r, color.g, color.b, g_tBaseTexture.Sample( g_sSparkWrap, texCoord ).r );
+}
+
+// ns2/shaders/guihueshift.surface_shader
+void GuiHueShift( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+	float4 readIn = g_tBaseTextureSrgb.Sample( g_sSparkWrap, texCoord );
+
+	float3 hsb = GuiRgbToHsv( readIn.rgb );
+	hsb.x += g_flHueOffset;
+	hsb.x = hsb.x - floor( hsb.x );
+
+	resultColor = float4( GuiHsvToRgb( hsb ), readIn.a ) * color;
+}
+
+// ns2/shaders/guimarinecommanderbuttonhighlight.surface_shader
+void GuiMarineCommanderButtonHighlight( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+	const float fadeInDuration = 0.25f;
+	const float fadeOutDuration = 1.0f;
+	const float glimmerRate = 1.0f;
+	const float flickerIntensity = 0.25f;
+	const float2 scanlineSpeed = float2( -0.00125, .001 );
+	const float scanlineScale = 0.1f;
+	const float intensity = 2.0f;
+	const float pi = 3.141592654f;
+	const float glimmerBoost = 1.0f;
+
+	float time2 = g_flTime + g_flTimeOffset;
+
+	float fadeIn = ( saturate( ( g_flTime - g_flFadeInTime ) / fadeInDuration ) );
+	fadeIn = fadeIn * fadeIn;
+	float fadeOut =
+		( g_flFadeOutWeight * ( saturate( ( g_flFadeOutTime - g_flTime ) / fadeOutDuration ) ) ) - g_flFadeOutWeight + 1;
+	fadeOut = ( 2 * fadeOut ) - ( fadeOut * fadeOut );
+	float fade = fadeIn * fadeOut;
+
+	float4 tex = g_tBaseTexture.Sample( g_sSparkWrap, texCoord );
+
+	float frame = tex.r;
+
+	float glimmer = ( sin( tex.g * 2 * pi + ( time2 * glimmerRate ) ) ) * 0.5 + 0.5;
+	glimmer = glimmer * ( 1 + ( ( sin( time2 ) * 0.5 + 0.5 ) * glimmerBoost ) );
+
+	float f1 = saturate( sin( time2 * 13 ) * 10 + 10.5 );
+	float f2 = saturate( sin( time2 * 17 ) * 10 + 10.5 );
+	float f3 = saturate( sin( time2 * 23 ) * 10 + 10.5 );
+	float f4 = sin( time2 * 5 );
+	float f5 = sin( time2 * 2 );
+	float f6 = sin( time2 * 7 );
+	float f7 = sin( time2 * 15 );
+	float2 scanlineCoords = texCoord * scanlineScale + ( time2 * scanlineSpeed );
+	float scanlines = g_tScanlinesTexture.Sample( g_sSparkWrap, scanlineCoords ).r *
+					  ( f1 * f2 * f3 * f4 * f5 * f6 * f7 * flickerIntensity + ( 1.0 - flickerIntensity ) );
+
+	float alpha = fade * frame * glimmer * scanlines;
+
+	resultColor = float4( color.r, color.g, color.b, alpha * intensity );
+}
+
+// ns2/shaders/guimousebuttonsicon.surface_shader
+void GuiMouseButtonsIcon( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+	float pulse = saturate( 0.5 - ( cos( g_flTime * 3.14159265 * 2 ) * 0.5 ) );
+	float4 base = g_tBaseTexture.Sample( g_sSparkWrap, texCoord );
+	float intensity = ( 1.0 - ( ( 1.0 - ( g_flRIntensity * base.r ) ) * ( 1.0 - ( g_flGIntensity * base.g ) ) *
+								( 1.0 - ( g_flBIntensity * base.b ) ) ) ) *
+					  pulse;
+	float alpha = base.a * color.a + intensity;
+	float3 unmultColor = color.rgb + ( intensity * ( 1.0 - base.a ) );
+	resultColor = float4( unmultColor.r, unmultColor.g, unmultColor.b, alpha );
+}
+
+// ns2/shaders/guimousewheelicon.surface_shader
+void GuiMouseWheelIcon( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+	float pulse = saturate( 0.5 - ( cos( g_flTime * 3.14159265 * 2 ) * 0.5 ) );
+	float4 base = g_tBaseTexture.Sample( g_sSparkWrap, texCoord );
+	float intensity = ( 1.0 - ( ( 1.0 - ( g_flRIntensity * base.r ) ) * ( 1.0 - ( g_flGIntensity * base.g ) ) ) ) * pulse;
+	float alpha = base.b * color.a + intensity;
+	float3 unmultColor = color.rgb + ( intensity * ( 1.0 - base.b ) );
+	resultColor = float4( unmultColor.r, unmultColor.g, unmultColor.b, alpha );
+}
+
+// ns2/shaders/guiobjectivedisplay.surface_shader
+void GuiObjectiveDisplay( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+
+	float trans_i = saturate( ( g_flTime - g_flStartTime ) / ( g_flEndTime - g_flStartTime ) );
+	float trans_pos = g_flStartPosition * ( 1.0 - trans_i ) + g_flEndPosition * trans_i;
+	float2 trans_coords = float2( texCoord.x, ( texCoord.y * 0.2 ) + ( 0.4 * trans_pos ) );
+	float trans_val = g_tTransitionMap.Sample( g_sSparkWrap, trans_coords ).a * 3.984375;
+
+	float4 scanlines =
+		g_tScanlineTex.Sample( g_sSparkWrap, float2( texCoord.x, ( texCoord.y * 0.5021 ) + g_flTime * 0.01 ) );
+	scanlines.a *= g_tMask.Sample( g_sSparkWrap, texCoord ).a * 0.20;
+	scanlines.rgb *= scanlines.a;
+
+	float4 frame = g_tBaseTexture.Sample( g_sSparkWrap, texCoord );
+
+	float4 composite;
+	composite.rgb = scanlines.rgb + frame.rgb * ( 1.0 - scanlines.a );
+	composite.a = scanlines.a * ( 1.0 - frame.a ) + frame.a;
+
+	composite.rgb = saturate( composite.rgb / ( saturate( composite.a ) + 0.0001 ) );
+
+	composite.a *= trans_val;
+
+	resultColor = composite;
+}
+
+// ns2/shaders/guiplaymenublur.surface_shader
+void GuiPlayMenuBlur( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+
+	const float exp = 2.71828182846f;
+	const float pi = 3.14159265359f * 2.0f;
+
+	float radiusPx = g_flBlurRadius * g_flResScale;
+	int stepCount = min( ceil( radiusPx ), 64 );
+	float2 maxOffset = float2( g_flXFactor * g_flRcpFrameX * radiusPx, g_flYFactor * g_flRcpFrameY * radiusPx );
+	float maxDist = maxOffset.x + maxOffset.y;
+	float maxDistSq = maxDist * maxDist;
+	float maxPxDistSq = 1.0 * stepCount * stepCount;
+
+	float totalWeight = 1.0;
+	float sum = g_tBaseTexture.Sample( g_sSparkWrap, texCoord ).r;
+	for ( int i = 1; i < stepCount; ++i )
+	{
+		float weight = pow( exp, -0.5 * i * i / ( maxPxDistSq ) );
+
+		float2 co1 = texCoord + ( maxOffset * i ) / stepCount;
+		float2 co2 = texCoord - ( maxOffset * i ) / stepCount;
+		sum += g_tBaseTexture.Sample( g_sSparkWrap, co1 ).r * weight;
+		sum += g_tBaseTexture.Sample( g_sSparkWrap, co2 ).r * weight;
+
+		totalWeight += weight * 2.0;
+	}
+
+	float blurResult = sum / totalWeight;
+
+	resultColor = float4( blurResult, 0.0, 0.0, 1.0 );
+}
+
+// ns2/shaders/guiplaymenurollover.surface_shader
+void GuiPlayMenuRollover( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+
+	const float flashSpeed = 25.0;
+	const float flashStrength = 0.5;
+
+	float alpha = g_tBaseTexture.Sample( g_sSparkWrap, texCoord ).a;
+	float flash = alpha / ( ( g_flTime - g_flOverTime ) * flashSpeed + 1.0 );
+	float flashColor = flashStrength * flash;
+
+	resultColor = float4( flashColor, flashColor, flashColor, 1.0 );
+}
+
+// ns2/shaders/guiplaymenuscanlines.surface_shader
+void GuiPlayMenuScanlines( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+
+	const float scanlineSpeed = 0.01f;
+	const float scanlineFreq = 2.0f;
+
+	float angle = texCoord.y * scanlineFreq / g_flRcpFrameY + g_flTime * scanlineSpeed / g_flRcpFrameY;
+	float scanlines1 = sin( angle ) * 0.5 + 0.5;
+	float scanlines2 = ( 0.125 * sin( angle * 2 ) * 0.5 + 0.5 ) + 0.875;
+	float scanlines3 = ( 0.5 * sin( angle * 4 ) * 0.5 + 0.5 ) + 0.5;
+	float scanlines4 = ( 0.25 * sin( angle * 8 ) * 0.5 + 0.5 ) + 0.75;
+	float scanlines5 = ( 0.25 * sin( angle * 16 ) * 0.5 + 0.5 ) + 0.75;
+
+	float scanlines = pow( ( scanlines1 * scanlines2 * scanlines3 * scanlines4 * scanlines5 ), 0.8 );
+	resultColor = float4( color.rgb * scanlines * color.a * g_tBaseTexture.Sample( g_sSparkWrap, texCoord ).a, 1.0 );
+}
+
+// ns2/shaders/guiplaymenuscanlinesmult.surface_shader
+void GuiPlayMenuScanlinesMult( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+
+	const float scanlineSpeed = 0.01f;
+	const float scanlineFreq = 2.0f;
+
+	float angle = texCoord.y * scanlineFreq / g_flRcpFrameY + g_flTime * scanlineSpeed / g_flRcpFrameY;
+	float scanlines1 = sin( angle ) * 0.5 + 0.5;
+	float scanlines2 = ( 0.125 * sin( angle * 2 ) * 0.5 + 0.5 ) + 0.875;
+	float scanlines3 = ( 0.5 * sin( angle * 4 ) * 0.5 + 0.5 ) + 0.5;
+	float scanlines4 = ( 0.25 * sin( angle * 8 ) * 0.5 + 0.5 ) + 0.75;
+	float scanlines5 = ( 0.25 * sin( angle * 16 ) * 0.5 + 0.5 ) + 0.75;
+
+	float scanlines = pow( ( scanlines1 * scanlines2 * scanlines3 * scanlines4 * scanlines5 ), 0.8 );
+	float alpha = scanlines * color.a * g_tBaseTexture.Sample( g_sSparkWrap, texCoord ).a;
+	resultColor = float4( float3( 1, 1, 1 ) * ( 1.0 - alpha ) + color.rgb * alpha, 0.0 );
+}
+
+// ns2/shaders/guiplaymenutextglow.surface_shader
+void GuiPlayMenuTextGlow( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+
+	const float4 glowColor = pow( float4( 0.0, 102.0 / 255.0, 1.0, 1.0 ), 1.0 / 2.2 );
+
+	const float4 textColor0 = float4( 56.0 / 255.0, 239.0 / 255.0, 1.0, 1.0 );
+	const float4 textColor1 = float4( 0.510, 1.23, 1.0, 1.0 );
+
+	float glowRead = pow( g_tGlowMap.Sample( g_sSparkWrap, texCoord ).r, 1.0 / 2.2 );
+	float4 glow = glowColor * float4( 1.0, 1.0, 1.0, glowRead );
+
+	float base = g_tBaseTexture.Sample( g_sSparkWrap, texCoord ).r;
+	float4 baseColor = saturate( float4( textColor1.rgb * texCoord.y + textColor0.rgb * ( 1.0 - texCoord.y ), base ) );
+	baseColor = float4( baseColor.rgb * baseColor.a, baseColor.a );
+
+	glow.a *= 1.0 - base;
+	glow = float4( glow.rgb * glow.a, glow.a );
+	float4 composite = baseColor + glow;
+
+	if ( composite.a <= 0.0 )
+	{
+		composite = float4( 0, 0, 0, 0 );
+	}
+	else
+	{
+		composite = float4( composite.rgb / composite.a, composite.a );
+	}
+
+	resultColor = composite;
+}
+
+// ns2/shaders/guisidebysidergbavideo.surface_shader
+void GuiSideBySideRgbaVideo( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+	float3 rgbRead = g_tBaseTexture.Sample( g_sSparkWrap, float2( texCoord.x * 0.5, texCoord.y ) ).rgb;
+	float alphaRead = g_tBaseTexture.Sample( g_sSparkWrap, float2( texCoord.x * 0.5 + 0.5, texCoord.y ) ).r;
+
+	resultColor = float4( rgbRead, alphaRead );
+}
+
+// ns2/shaders/guismoke.surface_shader
+// ns2/shaders/guismokehud.surface_shader (the same code)
+void GuiSmoke( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+	float t = 2.5 * g_flTime;
+	const float4 tint = float4( 4.1, 2.2, 1.3, 1.1 );
+	const float4 tintoffset = float4( .16, .12, .05, 1 );
+
+	const float2 correction = float2( g_flCorrectionX, g_flCorrectionY );
+
+	float2 scrollingTexCoord = texCoord * correction * float2( 0.5, 0.5 );
+	scrollingTexCoord.x += ( ( t * 0.003 ) );
+	scrollingTexCoord.y += ( t * 0.002 );
+	float4 noiseMap = g_tNoise.Sample( g_sSparkWrap, scrollingTexCoord );
+
+	const float2 correction2 = float2( g_flCorrectionX + 0.6, g_flCorrectionY + 0.5 );
+	float2 scrollingTexCoord2 = texCoord * correction2 * float2( 0.7, 0.7 );
+	scrollingTexCoord2.x += ( ( t * -0.005 ) );
+	scrollingTexCoord2.y += ( t * 0.005 );
+	float4 noiseMap2 = g_tNoise.Sample( g_sSparkWrap, scrollingTexCoord2 );
+
+	const float2 correction3 = float2( g_flCorrectionX + 0.7, g_flCorrectionY + 0.7 );
+	float2 scrollingTexCoord3 = texCoord * correction3 * float2( .6, .8 );
+	scrollingTexCoord3.x += ( ( t * 0.01 ) );
+	scrollingTexCoord3.y += ( t * 0.01 );
+	float4 noiseMap3 = g_tNoise.Sample( g_sSparkWrap, scrollingTexCoord3 );
+
+	float4 maskMap = g_tBaseTexture.Sample( g_sSparkWrap, texCoord );
+	resultColor = ( ( noiseMap3 * tintoffset ) + ( noiseMap * noiseMap2 * tint ) );
+	resultColor.a *= maskMap.a * color.a;
+}
+
+// ns2/shaders/guismokealpha.surface_shader
+void GuiSmokeAlpha( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+
+	float t = 2.5 * ( g_flTime + g_flTimeOffset );
+	const float4 tint = float4( 4.1, 2.2, 1.3, 1.1 );
+	const float4 tintoffset = float4( .16, .12, .05, 1 );
+
+	const float2 correction = float2( g_flCorrectionX, g_flCorrectionY );
+
+	float2 scrollingTexCoord = texCoord * correction * float2( 0.5, 0.5 );
+	scrollingTexCoord.x += ( ( t * 0.003 ) );
+	scrollingTexCoord.y += ( t * 0.002 );
+	float4 noiseMap = g_tNoise.Sample( g_sSparkWrap, scrollingTexCoord );
+
+	const float2 correction2 = float2( g_flCorrectionX + 0.6, g_flCorrectionY + 0.5 );
+	float2 scrollingTexCoord2 = texCoord * correction2 * float2( 0.7, 0.7 );
+	scrollingTexCoord2.x += ( ( t * -0.005 ) );
+	scrollingTexCoord2.y += ( t * 0.005 );
+	float4 noiseMap2 = g_tNoise.Sample( g_sSparkWrap, scrollingTexCoord2 );
+
+	const float2 correction3 = float2( g_flCorrectionX + 0.7, g_flCorrectionY + 0.7 );
+	float2 scrollingTexCoord3 = texCoord * correction3 * float2( .6, .8 );
+	scrollingTexCoord3.x += ( ( t * 0.01 ) );
+	scrollingTexCoord3.y += ( t * 0.01 );
+	float4 noiseMap3 = g_tNoise.Sample( g_sSparkWrap, scrollingTexCoord3 );
+
+	float startOpacity = 1.0 - g_flFadeTarget;
+	float endOpacity = g_flFadeTarget;
+	float fraction = saturate( ( g_flTime - g_flFadeStartTime ) / ( g_flFadeEndTime - g_flFadeStartTime ) );
+
+	float opacityFraction = fraction * fraction;
+	float gammaFraction = 2 * fraction - fraction * fraction;
+
+	const float lowGamma = 0.01;
+	float startGamma = min( 1.0, startOpacity + lowGamma );
+	float endGamma = min( 1.0, endOpacity + lowGamma );
+
+	float gamma = startGamma * ( 1.0 - gammaFraction ) + endGamma * gammaFraction;
+	float opacityMult = startOpacity * ( 1.0 - opacityFraction ) + endOpacity * opacityFraction;
+
+	float maskMap = pow( g_tBaseTexture.Sample( g_sSparkWrap, texCoord ).r, 2.2 / gamma );
+
+	float4 result = ( ( noiseMap3 * tintoffset ) + ( noiseMap * noiseMap2 * tint ) );
+	result.a *= maskMap * color.a * opacityMult;
+
+	resultColor = result;
+}
+
+// ns2/shaders/guismokesaturation.surface_shader
+void GuiSmokeSaturation( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+	float t = 2.5 * ( g_flTime + g_flTimeOffset );
+	const float4 tint = float4( 4.1, 2.2, 1.3, 1.1 );
+	const float4 tintoffset = float4( .16, .12, .05, 1 );
+
+	const float2 correction = float2( g_flCorrectionX, g_flCorrectionY );
+
+	float2 scrollingTexCoord = texCoord * correction * float2( 0.5, 0.5 );
+	scrollingTexCoord.x += ( ( t * 0.003 ) );
+	scrollingTexCoord.y += ( t * 0.002 );
+	float4 noiseMap = g_tNoise.Sample( g_sSparkWrap, scrollingTexCoord );
+
+	const float2 correction2 = float2( g_flCorrectionX + 0.6, g_flCorrectionY + 0.5 );
+	float2 scrollingTexCoord2 = texCoord * correction2 * float2( 0.7, 0.7 );
+	scrollingTexCoord2.x += ( ( t * -0.005 ) );
+	scrollingTexCoord2.y += ( t * 0.005 );
+	float4 noiseMap2 = g_tNoise.Sample( g_sSparkWrap, scrollingTexCoord2 );
+
+	const float2 correction3 = float2( g_flCorrectionX + 0.7, g_flCorrectionY + 0.7 );
+	float2 scrollingTexCoord3 = texCoord * correction3 * float2( .6, .8 );
+	scrollingTexCoord3.x += ( ( t * 0.01 ) );
+	scrollingTexCoord3.y += ( t * 0.01 );
+	float4 noiseMap3 = g_tNoise.Sample( g_sSparkWrap, scrollingTexCoord3 );
+
+	float maskMap = g_tBaseTexture.Sample( g_sSparkWrap, texCoord ).r;
+	float4 result = ( ( noiseMap3 * tintoffset ) + ( noiseMap * noiseMap2 * tint ) );
+	result.a *= maskMap * color.a;
+
+	float lum = result.r * 0.21f + result.g * 0.72f + result.b * 0.07f;
+	result.rgb = ( result.rgb * g_flSaturation ) + ( lum * ( 1.0f - g_flSaturation ) );
+
+	resultColor = result;
+}
+
+// ns2/shaders/guiwavy.surface_shader
+void GuiWavy( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+	float t = g_flTime * 2;
+	float amount = g_tWavyMask.Sample( g_sSparkWrap, texCoord ).r;
+	float2 coord = texCoord;
+	float2 resultCoord;
+
+	resultCoord.x = GuiWave( coord.x, cos( t ), amount, coord.y ) / GuiWave( 1.0, cos( t ), amount, coord.y );
+	resultCoord.y = GuiWave( coord.y, 1.2 * sin( t ), amount, coord.x ) / GuiWave( 1.0, 1.2 * sin( t ), amount, coord.x );
+
+	resultColor = g_tBaseTexture.Sample( g_sSparkWrap, resultCoord ) * color;
+}
+
+// ns2/shaders/guiwavyhueshift.surface_shader
+void GuiWavyHueShift( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+	float4 readIn = g_tBaseTexture.Sample( g_sSparkWrap, texCoord );
+	float t = ( g_flTime + g_flTimeOffset ) * 2;
+	const float amountMult = 3.0f;
+
+	float amount = ( readIn.r * 0.21f + readIn.g * 0.72f + readIn.b * 0.07f ) * readIn.a * amountMult;
+	float2 resultCoord;
+	resultCoord.x = GuiWave( texCoord.x, cos( t ), amount, texCoord.y ) / GuiWave( 1.0, cos( t ), amount, texCoord.y );
+	resultCoord.y =
+		GuiWave( texCoord.y, 1.2 * sin( t ), amount, texCoord.x ) / GuiWave( 1.0, 1.2 * sin( t ), amount, texCoord.x );
+	float4 result = g_tBaseTexture.Sample( g_sSparkWrap, resultCoord );
+
+	float3 hsv = GuiRgbToHsv( result.rgb );
+	hsv.x += g_flHueOffset;
+	hsv.x = hsv.x - floor( hsv.x );
+	result.rgb = GuiHsvToRgb( hsv );
+
+	resultColor = result;
+}
+
+// ns2/shaders/guiwavynomask.surface_shader
+void GuiWavyNoMask( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+
+	float wavyAmount = 1;
+	float2 resultCoord = texCoord;
+	resultCoord.x +=
+		( ( sin( ( resultCoord.y + cos( g_flTime ) ) * wavyAmount * 10 ) * 0.002 + 0.002 ) / ( 1.0 + 2 * 0.002 ) ) *
+		resultCoord.y;
+	resultCoord.y +=
+		( ( sin( ( resultCoord.x + cos( g_flTime - 0.5 ) ) * wavyAmount * 10 ) * 0.002 + 0.002 ) / ( 1.0 + 2 * 0.002 ) ) *
+		resultCoord.x;
+
+	resultColor = g_tBaseTexture.Sample( g_sSparkWrap, resultCoord ) * color;
+}
+
+// ns2/shaders/guiwavysaturation.surface_shader
+void GuiWavySaturation( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+	float t = g_flTime * 2;
+	float amount = g_tWavyMask.Sample( g_sSparkWrap, texCoord ).r;
+	float2 coord = texCoord;
+	float2 resultCoord;
+
+	resultCoord.x = GuiWave( coord.x, cos( t ), amount, coord.y ) / GuiWave( 1.0, cos( t ), amount, coord.y );
+	resultCoord.y = GuiWave( coord.y, 1.2 * sin( t ), amount, coord.x ) / GuiWave( 1.0, 1.2 * sin( t ), amount, coord.x );
+	float4 result = g_tBaseTexture.Sample( g_sSparkWrap, resultCoord ) * color;
+	float lum = result.r * 0.21f + result.g * 0.72f + result.b * 0.07f;
+	result.rgb = ( result.rgb * g_flSaturation ) + ( lum * ( 1.0 - g_flSaturation ) );
+	resultColor = result;
+}
+
+// ns2/shaders/infested_marines/guiairpurifiericon.surface_shader
+void GuiAirPurifierIcon( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+	const float pi = 3.14159265359f;
+
+	float intensity = ( sin( g_flTime * g_flPulseFreq * pi * 2 ) * 0.5f + 0.5f ) * g_flPulseInfluence;
+
+	float4 icon = g_tBaseTexture.Sample( g_sSparkWrap, texCoord );
+	float4 result = icon * ( 1.0f - intensity ) + color * intensity;
+	result.a = icon.a;
+
+	resultColor = result;
+}
+
+// ns2/ui/badges/nsl_open_tournament_2019_animated.surface_shader
+void GuiNslOpenTournament2019Animated( bool textured, float2 texCoord, float4 color, inout float4 resultColor )
+{
+
+	const float pause = 5.0f;
+	const float fps = 10.0f;
+
+	const float totalTime = ( g_flFrameCount / fps ) + pause;
+	const float frac = g_flTime / totalTime;
+	const float cycle = totalTime * ( frac - floor( frac ) );
+	const float progress = ( fps * max( 0.0f, cycle - pause ) ) / g_flFrameCount;
+	const float currentFrame = min( floor( progress * g_flFrameCount ), g_flFrameCount - 1 );
+
+	const float2 texCoordFactor = float2( 1.0f, 1.0f / g_flFrameCount );
+	const float2 texCoordPer = float2( 0.0f, texCoordFactor.y );
+	const float2 texCoordAnimated = texCoord * texCoordFactor + texCoordPer * currentFrame;
+
+	resultColor = g_tBaseTexture.Sample( g_sSparkWrap, texCoordAnimated ) * color;
+}

@@ -15,7 +15,7 @@ internal sealed class BspPakArchive : IContentArchive
 	private readonly object _lock = new();
 	private bool _disposed;
 
-	public BspPakArchive( Stream stream, Func<Stream> open, BspHeader header )
+	public BspPakArchive( Stream stream, Func<Stream> open, BspHeader header, string mapPath )
 	{
 		_open = open;
 		var start = header.Start;
@@ -30,7 +30,7 @@ internal sealed class BspPakArchive : IContentArchive
 		_pakOffset = start + offset;
 		_pakLength = length;
 		using var pak = ArchiveFile.OpenSlice( stream, _pakOffset, _pakLength );
-		ReadDirectory( pak );
+		ReadDirectory( pak, mapPath );
 	}
 
 	public IEnumerable<string> GetFilePaths() => _files.Keys;
@@ -84,7 +84,7 @@ internal sealed class BspPakArchive : IContentArchive
 
 	// The central directory already contains every offset and size used for random access.
 	// Avoid constructing a second ZIP object graph for each map.
-	private void ReadDirectory( Stream pak )
+	private void ReadDirectory( Stream pak, string mapPath )
 	{
 		var (offset, size, count) = GetDirectory( pak );
 		const int maxEntrySize = 46 + 3 * ushort.MaxValue;
@@ -93,6 +93,7 @@ internal sealed class BspPakArchive : IContentArchive
 		{
 			Span<byte> directory = default;
 			IReadOnlyList<ZipArchiveEntry> extended = null;
+			string firstDuplicate = null;
 			_files.EnsureCapacity( count );
 			for ( int i = 0; i < count; i++ )
 			{
@@ -134,9 +135,14 @@ internal sealed class BspPakArchive : IContentArchive
 				var path = name.Replace( '\\', '/' ).TrimStart( '/' );
 				if ( path.EndsWith( '/' ) ) continue;
 				var entry = new PakEntry( name, length, compressed, headerOffset == uint.MaxValue ? -1 : headerOffset, method, crc );
+
+				// Source sorts by hash with no tie-breaker. Keep the first entry, as ZipArchive.GetEntry does.
 				if ( !_files.TryAdd( path, entry ) )
-					throw new InvalidDataException( $"Duplicate BSP pak entry '{path}'." );
+					firstDuplicate ??= path;
 			}
+
+			if ( firstDuplicate is not null )
+				Log.Trace( $"{mapPath}: Duplicate BSP pak entry '{firstDuplicate}'. Keeping the first entry for each path." );
 		}
 		finally
 		{

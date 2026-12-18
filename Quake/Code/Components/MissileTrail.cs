@@ -2,6 +2,29 @@ using System;
 
 namespace Quake;
 
+// EF_DIMLIGHT and EF_BRIGHTLIGHT vary the radius each frame. Only the trail particles use palette colours.
+[Hide]
+public sealed class ProjectileLight : PointLight
+{
+	[Property] public bool Bright { get; set; }
+
+	internal static void Attach( GameObject projectile, bool bright = false )
+	{
+		var source = bright ? new GameObject( projectile, true, "Plasma light" )
+			{ WorldPosition = projectile.WorldPosition + Vector3.Up * 16 } : projectile;
+		var light = source.AddComponent<ProjectileLight>();
+		light.Bright = bright;
+		light.Radius = bright ? 400 : 200;
+		light.Shadows = false;
+	}
+
+	protected override void OnUpdate()
+	{
+		base.OnUpdate();
+		if ( !Application.IsHeadless ) Radius = (Bright ? 400 : 200) + Game.Random.Int( 0, 31 );
+	}
+}
+
 [Hide]
 public sealed class TrailModelRenderer : ModelRenderer
 {

@@ -1,0 +1,415 @@
+// Methods of Ns2Emissive2 (emissive2.shader): one per ported surface_shader, Effects 15..35.
+//
+// All of them write only emissive (and opacity), so Spark draws them with its WriteEmissive technique alone: no G-buffer,
+// no depth write, src_alpha/one (additive by opacity). elec_trails is one/one: additive with opacity 1. Textures are
+// linear fields: where the old port read sRGB (SrgbRead or SampleSrgb) the texel is decoded with Ns2SrgbToLinear, where
+// it read raw (Tex2DS of a Linear texture) it stays raw, as the port had it.
+
+// Spark's -vsNormal.z: how squarely the (interpolated) normal faces the camera
+float Emissive2Facing( SurfaceInput<Varyings> i )
+{
+	return max( -Ns2SparkViewVector( normalize( i.Normal ) ).z, 0.0 );
+}
+
+// The view-model shells' Spark osPosition: the mesh's object position in Spark's axes, in metres
+void Emissive2SetSparkPosition( WorldVertexInput v, inout Varyings values )
+{
+	values.Emissive2SparkPosition = v.ObjectPosition.yzx / NS2_METRE;
+}
+
+// ns2/cinematics/vfx_materials/elec_trails.surface_shader
+// Electric arcs running along a cable: every scroll is very fast in V and slow in U. seqMask, sampled at 0.05x
+// vertically and scrolled 22/s, gates the noise into discrete arcs. tint (4, 36, 200) claws back the product of three
+// 0..1 textures. f and fresnel are computed and never used in the original (dropped). Blend one/one.
+void ElecTrails( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float3 tint = float3( 4.0, 36.0, 200.0 );
+	float2 uv = i.Uv;
+	float t = i.Time;
+
+	float3 mask   = Ns2SrgbToLinear( i.Sample( MaskMap, uv, Ns2Wrap ).rgb );
+	float3 seq    = Ns2SrgbToLinear( i.Sample( SeqMask, uv * float2( 1.0, 0.05 ) + float2( 0.0, t * 22.0 ), Ns2Wrap ).rgb );
+	float3 noise1 = Ns2SrgbToLinear( i.Sample( NoiseMap, uv * float2( 0.2, 0.1 ) + float2( t * 0.2, t * 6.0 ), Ns2Wrap ).rgb );
+	float3 noise2 = Ns2SrgbToLinear( i.Sample( NoiseMap, uv * float2( 0.8, 0.2 ) + float2( t * 0.5, t * 5.0 ), Ns2Wrap ).rgb );
+
+	o.Emission = ( noise1 + noise2 ) * tint * mask * seq;
+	o.Opacity = 1.0;
+	o.Additive = true;
+}
+
+// ns2/cinematics/vfx_materials/Emissive_glow.surface_shader
+//     float4 tex = tex2D(emissiveMap, input.texCoord);
+//     material.emissive = tex.rgb * 40 * input.color.rgb;
+//     material.opacity  = tex.a * input.color.a;
+// Emissive.surface_shader with a hard coded 40x gain and no hiddenAmount; input.color is the mesh's vertex colour.
+void EmissiveGlow( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float4 tex = i.Sample( EmissiveMap, i.Uv, Ns2Wrap );
+	float4 color = i.Varyings.Color;
+
+	o.Emission = Ns2SrgbToLinear( tex.rgb ) * 40.0 * color.rgb;
+	o.Opacity = tex.a * color.a;
+	o.Additive = true;
+}
+
+// ns2/cinematics/vfx_materials/energy_flow.surface_shader
+//     float4 tex2 = tex2D(emissiveMap, input.texCoord*.3 + float2(time * -.2, time * -.5));
+//     float4 tex  = tex2D(emissiveMap, input.texCoord*1.5 + float2(time * .5, time * -0.8)
+//                 + DecodeNormal( tex2D(normalMap, input.texCoord*3 + float2(time * -1, time * 2)) ).xy * .1 );
+//     material.emissive = (tex.rgb + tex2.rgb) * tint;   // tint (1, 3, 20)
+//     material.opacity  = (tex.rgb + tex2.rgb);          // float3 truncated to .x
+// Two copies of one texture scrolling opposite ways, added, the fast one jittered by a scrolling normal map. cloudMap's
+// tex3 is never used (dropped). Opacity is an unclamped additive gain (the sum exceeds 1), so it is folded into the
+// emission with opacity 1: the same src * a + dst. Culling off.
+void EnergyFlow( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float3 tint = float3( 1.0, 3.0, 20.0 );
+	float2 uv = i.Uv;
+	float t = i.Time;
+
+	float2 jitter = Ns2DecodeNormal( i.Sample( NormalMap, uv * 3.0 + float2( t * -1.0, t * 2.0 ), Ns2Wrap ) ).xy * 0.1;
+	float3 tex2 = Ns2SrgbToLinear( i.Sample( EmissiveMap, uv * 0.3 + float2( t * -0.2, t * -0.5 ), Ns2Wrap ).rgb );
+	float3 tex  = Ns2SrgbToLinear( i.Sample( EmissiveMap, uv * 1.5 + float2( t * 0.5, t * -0.8 ) + jitter, Ns2Wrap ).rgb );
+	float3 sum = tex + tex2;
+
+	o.Emission = sum * tint * sum.x;
+	o.Opacity = 1.0;
+	o.Additive = true;
+}
+
+// ns2/cinematics/vfx_materials/energy_flow_red.surface_shader
+// energy_flow in red: tint (255, 3, 1), opacity tex.r + tex2.r (unclamped, folded into the emission as in energy_flow).
+// cloudMap's tex3 is never used (dropped). Culling off.
+void EnergyFlowRed( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float3 tint = float3( 255.0, 3.0, 1.0 );
+	float2 uv = i.Uv;
+	float t = i.Time;
+
+	float2 jitter = Ns2DecodeNormal( i.Sample( NormalMap, uv * 3.0 + float2( t * -1.0, t * 2.0 ), Ns2Wrap ) ).xy * 0.1;
+	float3 tex2 = Ns2SrgbToLinear( i.Sample( EmissiveMap, uv * 0.3 + float2( t * -0.2, t * -0.5 ), Ns2Wrap ).rgb );
+	float3 tex  = Ns2SrgbToLinear( i.Sample( EmissiveMap, uv * 1.5 + float2( t * 0.5, t * -0.8 ) + jitter, Ns2Wrap ).rgb );
+
+	o.Emission = ( tex + tex2 ) * tint * ( tex.r + tex2.r );
+	o.Opacity = 1.0;
+	o.Additive = true;
+}
+
+// ns2/cinematics/vfx_materials/enzyme_view.surface_shader
+// Two scrolling noise layers multiplied, tinted red (4, 0, 0). t = time - enzymeTime is computed and never used.
+void EnzymeView( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float3 tint = float3( 4.0, 0.0, 0.0 );
+	float t = i.Time;
+
+	float3 noise  = i.Sample( NoiseMap, ( i.Uv + float2( t * -0.07, t * 0.1 ) ) * float2( 2.0, 2.5 ), Ns2Wrap ).rgb;
+	float3 noise2 = i.Sample( NoiseMap, ( i.Uv + float2( t * 0.17, t * -0.1 ) ) * float2( 4.0, 5.3 ), Ns2Wrap ).rgb;
+
+	o.Emission = ( noise2 * noise ) * tint;
+	o.Opacity = 1.0;
+	o.Additive = true;
+}
+
+// ns2/cinematics/vfx_materials/exo_plating.surface_shader
+// The vertex shader pushes the shell 0.08 m out along the normal; greebles times scrolling noise plus circuits, lit
+// only where the surface faces the camera (fresnel^10), tinted (0.8, 2, 2).
+void ExoPlatingVertex( inout WorldVertexInput v, inout Varyings values )
+{
+	v.Position += v.Normal * ( NS2_METRE * 0.08 );
+}
+
+void ExoPlating( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float3 tint = float3( 0.8, 2.0, 2.0 );
+
+	float3 greeb    = Ns2SrgbToLinear( i.Sample( GreebMap, i.Uv * 6.0, Ns2Wrap ).rgb );
+	float3 circuit2 = Ns2SrgbToLinear( i.Sample( CircuitMap, i.Uv * float2( 10.0, 9.0 ), Ns2Wrap ).rgb );
+	float fresnel = pow( Emissive2Facing( i ), 10.0 );
+	float3 noise = i.Sample( NoiseMap, ( i.Uv + float2( 0.0, i.Time ) ) * float2( 1.0, 0.5 ), Ns2Wrap ).rgb;
+
+	o.Emission = ( ( greeb * noise + circuit2 ) * fresnel ) * tint;
+	o.Opacity = 1.0;
+	o.Additive = true;
+}
+
+// ns2/cinematics/vfx_materials/exo_plating_view.surface_shader
+// The first-person exo arms: pushed 0.01 m out, fresnel^2, greebles at 8x, masked by the object position: full above
+// osPosition.z 0.6, else clamp( abs( y ) - 0.05 / 0.5 ) (Spark's precedence: abs( y ) - 0.1).
+void ExoPlatingViewVertex( inout WorldVertexInput v, inout Varyings values )
+{
+	Emissive2SetSparkPosition( v, values );
+	v.Position += v.Normal * ( NS2_METRE * 0.01 );
+}
+
+void ExoPlatingView( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float3 tint = float3( 0.8, 2.0, 2.0 );
+	float3 position = i.Varyings.Emissive2SparkPosition;
+
+	float3 greeb    = Ns2SrgbToLinear( i.Sample( GreebMap, i.Uv * 8.0, Ns2Wrap ).rgb );
+	float3 circuit2 = Ns2SrgbToLinear( i.Sample( CircuitMap, i.Uv * float2( 10.0, 9.0 ), Ns2Wrap ).rgb );
+	float fresnel = pow( Emissive2Facing( i ), 2.0 );
+	float3 noise = i.Sample( NoiseMap, ( i.Uv + float2( 0.0, i.Time ) ) * float2( 1.0, 0.5 ), Ns2Wrap ).rgb;
+	float mask = position.z > 0.6 ? 1.0 : clamp( abs( position.y ) - 0.05 / 0.5, 0.0, 1.0 );
+
+	o.Emission = ( ( greeb * noise + circuit2 ) * fresnel ) * tint * mask;
+	o.Opacity = 1.0;
+	o.Additive = true;
+}
+
+// ns2/cinematics/vfx_materials/fade_blink.surface_shader
+//     opacity = blinkAmount; emission = -tint * blinkAmount * noise;   // tint (1, 0.2, 0)
+// A negative emission: the blink darkens what's behind it, by blinkAmount (Fade.Blink.cs sets Ns2BlinkAmount).
+void FadeBlink( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float3 tint = float3( 1.0, 0.2, 0.0 );
+	float t = i.Time;
+
+	float3 noise = i.Sample( NoiseMap, i.Uv * 2.0 + float2( t, t ), Ns2Wrap ).rgb;
+
+	o.Emission = -tint * BlinkAmount * noise;
+	o.Opacity = BlinkAmount;
+	o.Additive = true;
+}
+
+// ns2/cinematics/vfx_materials/forcefield.surface_shader
+//     material.emissive = ( noise * ash * noise3 * 10 * noise2 + (0.0008 * mask)) * tint;   // tint (16, 38, 55)
+// The marine forcefield membrane (materials/effects/forcefield_tile). glowpoints is read three times at very different
+// tilings; their product is mostly black with bright moving knots, 10x brings it back, and the 0.0008 * mask wash keeps
+// the field faintly visible. fresnel is computed and never used (dropped).
+void Forcefield( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float3 tint = float3( 16.0, 38.0, 55.0 );
+	float2 uv = i.Uv;
+	float t = i.Time;
+
+	float3 mask   = Ns2SrgbToLinear( i.Sample( MaskMap, uv * 6.0 + float2( 0.0, t * 0.2 ), Ns2Wrap ).rgb );
+	float3 ash    = Ns2SrgbToLinear( i.Sample( Glowpoints, uv * 2.0, Ns2Wrap ).rgb );
+	float3 noise  = Ns2SrgbToLinear( i.Sample( NoiseMap, uv * 0.02 + float2( t * -0.04, t * -0.1 ), Ns2Wrap ).rgb );
+	float3 noise2 = Ns2SrgbToLinear( i.Sample( Glowpoints, uv * float2( 0.02, 0.5 ) + float2( t * -0.01, t * 0.05 ), Ns2Wrap ).rgb );
+	float3 noise3 = Ns2SrgbToLinear( i.Sample( Glowpoints, uv * float2( 1.2, 1.1 ) + float2( 0.0, t * 0.02 ), Ns2Wrap ).rgb );
+
+	o.Emission = ( noise * ash * noise3 * 10.0 * noise2 + ( 0.0008 * mask ) ) * tint;
+	o.Opacity = 1.0;
+	o.Additive = true;
+}
+
+// ns2/cinematics/vfx_materials/fusion_tanith.surface_shader
+//     float3 DecodeNormal(const float4 n) { return (n * 3 - 1).xyz; }   // *3, not *2
+//     material.emissive = (tex.rgb + tex2.rgb) * tint;   // tint (5, 3, 10)
+//     material.opacity  = (tex.rgb + tex2.rgb) * 0.05;   // .x
+// ns2_tanith's fusion reactor glow: energy_flow, purple and slow, each layer with its own jitter sample. The local
+// DecodeNormal's *3 - 1 (likely a typo, but visible) pushes the jitter one way, so it is kept. cloudMap is never used.
+// Culling off.
+float2 Emissive2FusionJitter( float4 texNormal )
+{
+	return ( texNormal.xyz * 3.0 - 1.0 ).xy * 0.1;
+}
+
+void FusionTanith( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float3 tint = float3( 5.0, 3.0, 10.0 );
+	float2 uv = i.Uv;
+	float t = i.Time;
+
+	float2 jitter2 = Emissive2FusionJitter( i.Sample( NormalMap, uv * 3.0 + float2( t * 0.25, t * 1.0 ), Ns2Wrap ) );
+	float2 jitter  = Emissive2FusionJitter( i.Sample( NormalMap, uv * 3.0 + float2( t * -0.5, t * 1.0 ), Ns2Wrap ) );
+	float3 tex2 = Ns2SrgbToLinear( i.Sample( EmissiveMap, uv * 0.3 + float2( t * -0.02, t * -0.05 ) + jitter2, Ns2Wrap ).rgb );
+	float3 tex  = Ns2SrgbToLinear( i.Sample( EmissiveMap, uv * 1.5 + float2( t * 0.05, t * -0.08 ) + jitter, Ns2Wrap ).rgb );
+	float3 sum = tex + tex2;
+
+	o.Emission = sum * tint;
+	o.Opacity = sum.x * 0.05;
+	o.Additive = true;
+}
+
+// The hive-sight / ghost structure scan: a band texture mapped on Spark's world height (wsPosition.yzx.y, metres),
+// scrolling diagonally
+float3 Emissive2Scan( SurfaceInput<Varyings> i )
+{
+	float height = i.Position.z / NS2_METRE;
+	return Ns2SrgbToLinear( i.Sample( ScanMap, height * float2( 2.0, 0.25 ) + float2( i.Time, -i.Time ), Ns2Wrap ).rgb );
+}
+
+// ns2/cinematics/vfx_materials/ghoststructurenobuild.surface_shader
+// A structure ghost where it can't be built: scan bands over the circuits (tint 10), glowing circuits at grazing angles
+// (fresnel = (1 - facing)^4) times scrolling noise, over a faint blue base.
+void Ghoststructurenobuild( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float3 tint = float3( 10.0, 10.0, 10.0 );
+
+	float3 scan = Emissive2Scan( i );
+	float3 circuit1 = Ns2SrgbToLinear( i.Sample( GlowcircuitMap, i.Uv * 12.0, Ns2Wrap ).rgb );
+	float3 circuit2 = Ns2SrgbToLinear( i.Sample( CircuitMap, i.Uv * float2( 5.0, 4.0 ), Ns2Wrap ).rgb );
+	float3 noise = Ns2SrgbToLinear( i.Sample( NoiseMap, i.Uv * 0.4 + float2( 0.0, i.Time * 0.52 ), Ns2Wrap ).rgb );
+	float fresnel = pow( 1.0 - Emissive2Facing( i ), 4.0 );
+
+	o.Emission = float3( 0.0, 0.05, 0.1 ) + ( circuit2 * scan + scan * 0.05 ) * tint + ( circuit1 * fresnel * noise ) * 2.0;
+	o.Opacity = 1.0;
+	o.Additive = true;
+}
+
+// ns2/cinematics/vfx_materials/hallucination.surface_shader
+// No textures: lit from above by the world normal's up (wsNormal.yzx.y), purple with a little green where it points up.
+// The greeb, circuit and noise maps it declares are never read.
+void Hallucination( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float up = normalize( i.Normal ).z;
+	float3 tint = float3( 0.5, pow( up + 1.0, 2.0 ) * 0.05, 1.0 );
+
+	o.Emission = tint * clamp( up, 0.0, 1.0 ) * 3.0;
+	o.Opacity = 1.0;
+	o.Additive = true;
+}
+
+// Spark's heal flash: 1 at the heal, fading to 0 over duration seconds
+float Emissive2HealFade( float t, float duration )
+{
+	return 1.0 - clamp( t / duration, 0.0, 1.0 );
+}
+
+// ns2/cinematics/vfx_materials/heal_alien.surface_shader
+// A green vein glow that fades over 2 s after a heal, with a brighter pulse over the first 0.7 s. t is the time since
+// timeLastHealed, or the overlay's Ns2HealAge where the game sets one (Ns2Npc.Healing.cs).
+void HealAlien( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float3 tint = float3( 0.2, 0.4, 0.05 );
+	float t = HealAge >= 0.0 ? HealAge : i.Time - TimeLastHealed;
+	float animFraction = Emissive2HealFade( t, 2.0 );
+	float pulseAnimFraction = Emissive2HealFade( t, 0.7 );
+
+	float3 noise = i.Sample( NoiseMap, i.Uv + float2( 0.3, -0.3 ) * i.Time, Ns2Wrap ).rgb;
+	float3 veins = i.Sample( NoiseMap, i.Uv * 1.2, Ns2Wrap ).rgb;
+
+	o.Emission = ( veins * 0.35 + pow( veins * noise, 2.0 ) * 30.0 * pulseAnimFraction * float3( 1.0, 1.0, 0.0 ) ) * tint * animFraction;
+	o.Opacity = 1.0;
+	o.Additive = true;
+}
+
+// ns2/cinematics/vfx_materials/heal_alien_view.surface_shader
+// heal_alien for the first-person view: veins at 1.4x, timed from timeLastHealed only.
+void HealAlienView( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float3 tint = float3( 0.2, 0.4, 0.05 );
+	float t = i.Time - TimeLastHealed;
+	float animFraction = Emissive2HealFade( t, 2.0 );
+	float pulseAnimFraction = Emissive2HealFade( t, 0.7 );
+
+	float3 noise = i.Sample( NoiseMap, i.Uv + float2( 0.3, -0.3 ) * i.Time, Ns2Wrap ).rgb;
+	float3 veins = i.Sample( NoiseMap, i.Uv * 1.4, Ns2Wrap ).rgb;
+
+	o.Emission = ( veins * 0.35 + pow( veins * noise, 2.0 ) * 30.0 * pulseAnimFraction * float3( 1.0, 1.0, 0.0 ) ) * tint * animFraction;
+	o.Opacity = 1.0;
+	o.Additive = true;
+}
+
+// ns2/cinematics/vfx_materials/heal_exo_view.surface_shader
+// heal_marine_view on the exo's arms, cut off below osPosition.z 0.55.
+void HealExoViewVertex( inout WorldVertexInput v, inout Varyings values )
+{
+	Emissive2SetSparkPosition( v, values );
+}
+
+void HealExoView( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float3 tint = float3( 0.02, 0.02, 0.3 );
+	float t = i.Time - TimeLastHealed;
+	float animFraction = Emissive2HealFade( t, 2.0 );
+	float pulseAnimFraction = Emissive2HealFade( t, 0.6 );
+
+	float3 noise = i.Sample( Particles, i.Uv * 12.0 + float2( i.Time, 1.3 * i.Time ), Ns2Wrap ).rgb;
+	float3 circuit = i.Sample( NoiseMap, i.Uv * 0.8 + float2( 2.0, 2.0 ), Ns2Wrap ).rgb;
+	float mask = i.Varyings.Emissive2SparkPosition.z < 0.55 ? 0.0 : 1.0;
+
+	o.Emission = ( circuit * tint + pow( circuit * noise, 2.3 ) * 5.0 * pulseAnimFraction * float3( 0.5, 0.8, 1.0 ) ) * animFraction * mask;
+	o.Opacity = 1.0;
+	o.Additive = true;
+}
+
+// ns2/cinematics/vfx_materials/heal_marine.surface_shader
+// A blue circuit glow fading over 2 s after a heal, sparkling particles over the first 0.6 s. t as heal_alien's.
+void HealMarine( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float3 tint = float3( 0.02, 0.02, 0.3 );
+	float t = HealAge >= 0.0 ? HealAge : i.Time - TimeLastHealed;
+	float animFraction = Emissive2HealFade( t, 2.0 );
+	float pulseAnimFraction = Emissive2HealFade( t, 0.6 );
+
+	float3 noise = i.Sample( Particles, i.Uv * 15.0 + float2( i.Time, 1.3 * i.Time ), Ns2Wrap ).rgb;
+	float3 circuit = i.Sample( NoiseMap, i.Uv * 5.0 + float2( 2.0, 2.0 ), Ns2Wrap ).rgb;
+
+	o.Emission = ( circuit * tint + pow( circuit * noise, 2.3 ) * 5.0 * pulseAnimFraction * float3( 0.5, 0.8, 1.0 ) ) * animFraction;
+	o.Opacity = 1.0;
+	o.Additive = true;
+}
+
+// ns2/cinematics/vfx_materials/heal_marine_view.surface_shader
+// heal_marine for the first-person view: particles at 12x, circuits at 0.8x, timed from timeLastHealed only.
+void HealMarineView( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	const float3 tint = float3( 0.02, 0.02, 0.3 );
+	float t = i.Time - TimeLastHealed;
+	float animFraction = Emissive2HealFade( t, 2.0 );
+	float pulseAnimFraction = Emissive2HealFade( t, 0.6 );
+
+	float3 noise = i.Sample( Particles, i.Uv * 12.0 + float2( i.Time, 1.3 * i.Time ), Ns2Wrap ).rgb;
+	float3 circuit = i.Sample( NoiseMap, i.Uv * 0.8 + float2( 2.0, 2.0 ), Ns2Wrap ).rgb;
+
+	o.Emission = ( circuit * tint + pow( circuit * noise, 2.3 ) * 5.0 * pulseAnimFraction * float3( 0.5, 0.8, 1.0 ) ) * animFraction;
+	o.Opacity = 1.0;
+	o.Additive = true;
+}
+
+// ns2/cinematics/vfx_materials/highlightmodel.surface_shader
+//     material.emissive = intensity * 0.5;
+void Highlightmodel( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	o.Emission = Intensity * 0.5;
+	o.Opacity = 1.0;
+	o.Additive = true;
+}
+
+// The hive-sight outlines: emission = intensity * ( color + ( circuit2 * scan + scan * 0.05 ) * tint
+// + ( circuit1 * fresnel * noise ) * 2 ), the circuits tinted by color, fresnel = (1 - facing)^4
+float3 Emissive2Hivesight( SurfaceInput<Varyings> i, float3 color, float3 tint )
+{
+	float3 scan = Emissive2Scan( i );
+	float3 circuit1 = color * Ns2SrgbToLinear( i.Sample( GlowcircuitMap, i.Uv * 12.0, Ns2Wrap ).rgb );
+	float3 circuit2 = color * Ns2SrgbToLinear( i.Sample( CircuitMap, i.Uv, Ns2Wrap ).rgb );
+	float3 noise = Ns2SrgbToLinear( i.Sample( NoiseMap, i.Uv * 0.4 + float2( 0.0, i.Time * 0.52 ), Ns2Wrap ).rgb );
+	float fresnel = pow( 1.0 - Emissive2Facing( i ), 4.0 );
+
+	return Intensity * ( color + ( circuit2 * scan + scan * 0.05 ) * tint + ( circuit1 * fresnel * noise ) * 2.0 );
+}
+
+// ns2/cinematics/vfx_materials/hivesight_friendly.surface_shader
+// color (0, 0.2, 0) * 0.2: a dim green outline
+void HivesightFriendly( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	o.Emission = Emissive2Hivesight( i, float3( 0.0, 0.2, 0.0 ) * 0.2, 1.0 );
+	o.Opacity = 1.0;
+	o.Additive = true;
+}
+
+// ns2/cinematics/vfx_materials/hivesight_friendlyattacked.surface_shader
+//     float3 color = float3(0, 0.5, 0) + float3(0.5 * (1 + cos(time * 5)), 0, 0);
+//     color *= color * 0.2;
+// The friendly outline pulsing towards yellow while it is under attack.
+void HivesightFriendlyattacked( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	float3 color = float3( 0.0, 0.5, 0.0 ) + float3( 0.5 * ( 1.0 + cos( i.Time * 5.0 ) ), 0.0, 0.0 );
+	color *= color * 0.2;
+
+	o.Emission = Emissive2Hivesight( i, color, 1.0 );
+	o.Opacity = 1.0;
+	o.Additive = true;
+}
+
+// ns2/cinematics/vfx_materials/hivesight_parasited.surface_shader
+// color (0.5, 0.15, 0) * 0.2: an orange outline for parasited enemies (tint (1, 1, 1))
+void HivesightParasited( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+{
+	o.Emission = Emissive2Hivesight( i, float3( 0.5, 0.15, 0.0 ) * 0.2, float3( 1.0, 1.0, 1.0 ) );
+	o.Opacity = 1.0;
+	o.Additive = true;
+}

@@ -1,5 +1,0 @@
-Layer0
-{
-	shader "shaders/ns2/shaders/guisidebysidergbavideo.shader"
-	BaseTexture "[1 1 1 1]"
-}

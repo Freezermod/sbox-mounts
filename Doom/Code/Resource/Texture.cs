@@ -21,6 +21,14 @@ public sealed class PictureTextureLoader( Lazy<Palette> palette, Func<Picture>[]
 
 		int width = pictures[0].Width;
 		int height = pictures[0].Height;
+		if ( !array && !indexed )
+		{
+			var picture = pictures[0];
+			var colors = palette.Value;
+			return Texture.Create( width, height ).WithName( Path )
+				.WithPixelSource( pixels => picture.WriteRgba( colors, pixels ) ).WithMips().Finish();
+		}
+
 		var format = indexed ? ImageFormat.R16 : ImageFormat.RGBA8888;
 		int slice = width * height * (indexed ? 2 : 4);
 		var data = new byte[slice * pictures.Length];
@@ -39,15 +47,6 @@ public sealed class PictureTextureLoader( Lazy<Palette> palette, Func<Picture>[]
 				}
 			}
 			else picture.WriteRgba( palette.Value, pixels );
-		}
-
-		if ( !array )
-		{
-			return Texture.Create( width, height, ImageFormat.RGBA8888 )
-				.WithName( Path )
-				.WithData( data )
-				.WithStaticUsage()
-				.Finish();
 		}
 
 		return Texture.CreateArray( width, height, pictures.Length, format )
