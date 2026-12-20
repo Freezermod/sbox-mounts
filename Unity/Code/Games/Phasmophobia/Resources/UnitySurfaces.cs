@@ -9,8 +9,8 @@ namespace UnityMount.Resources;
 
 internal sealed class UnitySurfaces( Workspace content, string prefix, Action<string> warn )
 {
-	const string Shader = "shaders/phasmophobia_surface.shader";
-	const string GroundShader = "shaders/phasmophobia_ground.shader";
+	const string Shader = "shaders/unity/phasmophobia_surface.shader";
+	const string GroundShader = "shaders/unity/phasmophobia_ground.shader";
 	readonly Dictionary<(Asset?, Asset?), Material> materials = [];
 	readonly Dictionary<(Asset Asset, int Slice), (Texture Texture, int Usage, string Name)> textures = [];
 	readonly Dictionary<Asset, UnityMesh> meshes = [];
@@ -87,7 +87,7 @@ internal sealed class UnitySurfaces( Workspace content, string prefix, Action<st
 			Texture( normal ) is not { Texture: { IsError: false } bump, Usage: var usage, Name: var normalName } ||
 			Texture( foam ).Texture is not { IsError: false } froth ) return null;
 
-		var material = Sandbox.Material.Create( $"{prefix}/water/{asset.File.Name}/{asset.Id}", "shaders/phasmophobia_water.shader" );
+		var material = Sandbox.Material.Create( $"{prefix}/water/{asset.File.Name}/{asset.Id}", "shaders/unity/phasmophobia_water.shader" );
 		if ( material is not { IsError: false } ) return null;
 		float Value( string key, float fallback ) => input.Floats.GetValueOrDefault( key, fallback );
 		// The lake and ocean carry both legacy colour fields and the newer

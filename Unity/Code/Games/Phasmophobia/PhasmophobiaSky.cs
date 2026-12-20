@@ -84,7 +84,7 @@ public sealed class PhasmophobiaSky : Component, Component.ExecuteInEditor
 
 	Material CreateNightSky()
 	{
-		const string shader = "shaders/phasmophobia_sky.shader";
+		const string shader = "shaders/unity/phasmophobia_sky.shader";
 		// The renderer searches mount asset paths even when the active game's
 		// FileSystem.Mounted cannot see their compiled shaders.
 		var stars = Texture.Load( StarsPath );

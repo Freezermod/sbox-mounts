@@ -91,10 +91,8 @@ Games are ordered within each engine by the share of applicable features support
 | Game | Ident | Maps | NPCs | Weapons | Models | Anims | Sounds | Materials |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | [Little Kitty, Big City](https://store.steampowered.com/app/1177980) | `littlekitty` | ✅ | ✅ | ➖ | ✅ | ✅ | ⚠️ | ✅ |
-| [Phasmophobia](https://store.steampowered.com/app/739630) | `phasmophobia` | ⚠️ | ❌ | ➖ | ⚠️ | ❌ | ⚠️ | ⚠️ |
+| [Phasmophobia](https://store.steampowered.com/app/739630) | `phasmophobia` | ⚠️ | ❌ | ➖ | ⚠️ | ⚠️ | ⚠️ | ⚠️ |
 | [Rust](https://store.steampowered.com/app/252490) | `rust` | ❌ | ❌ | ❌ | ⚠️ | ❔ | ❌ | ⚠️ |
-
-Loads maps from your local Phasmophobia installation. Start with `mount://phasmophobia/maps/tanglewood_street_house.scene`.
 
 ### id Tech 1 (Doom engine)
 
