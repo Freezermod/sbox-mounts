@@ -89,7 +89,8 @@ internal sealed class EntityPrefab( GameObject root, SourceGameMount mount, Enti
 
 	public void AddModel( GameObject target, bool bones = false )
 	{
-		Renderer = target.AddComponent<SkinnedModelRenderer>();
+		// MountedModel enables this after assignment. Thumbnail scenes only fill the preview renderer.
+		Renderer = target.AddComponent<SkinnedModelRenderer>( false );
 		Renderer.UseAnimGraph = false;
 		if ( bones )
 		{
@@ -121,7 +122,6 @@ internal sealed class EntityPrefab( GameObject root, SourceGameMount mount, Enti
 		var dropped = new GameObject( root, true, "standalone_wm" );
 		var model = dropped.AddComponent<BaseWeaponModel>();
 		AddModel( dropped, bones: true );
-		Renderer.Enabled = false;
 		if ( skin is not null ) Renderer.MaterialGroup = skin;
 		Model.Collider = collider;
 		model.EjectBrass = model.TracerEffect = null;

@@ -314,7 +314,7 @@ public sealed partial class MountedPawn
 		return Animal || Zombie ? GetSchedule<WanderSchedule>() : GetSchedule<BystanderWanderSchedule>();
 	}
 
-	Vector3? FindStepDestination( Vector3 goal, GameObject ignore = null )
+	Vector3? FindStepDestination( Vector3 goal, GameObject ignore = null, bool followWall = false )
 	{
 		var agent = GetComponent<NavMeshAgent>();
 		if ( !agent.IsValid() ) return null;
@@ -323,10 +323,25 @@ public sealed partial class MountedPawn
 			.IgnoreGameObjectHierarchy( GameObject ).WithoutTags( "trigger" );
 		if ( ignore.IsValid() ) ray = ray.IgnoreGameObjectHierarchy( ignore );
 		var trace = ray.Run();
-		return trace.StartedSolid ? null : Scene.NavMesh.GetClosestPoint( trace.EndPosition - center, agent.Radius );
+		if ( trace.StartedSolid ) return null;
+		var end = trace.EndPosition - center;
+		if ( !followWall ) return Scene.NavMesh.GetClosestPoint( end, agent.Radius );
+
+		// LambController.GetMovePointOrHugWalls spends the remaining distance along the clearer side.
+		float remaining = goal.Distance( WorldPosition ) * (1 - trace.Fraction);
+		if ( trace.Hit && remaining > EscapeSchedule.EndRadius + agent.Radius )
+		{
+			var along = Vector3.Cross( Vector3.Up, trace.Normal ).Normal * remaining;
+			var start = trace.EndPosition + trace.Normal * agent.Radius;
+			var left = ray.FromTo( start, start + along ).Run();
+			var right = ray.FromTo( start, start - along ).Run();
+			bool goLeft = left.Fraction == right.Fraction ? Game.Random.Float() < 0.5f : left.Fraction > right.Fraction;
+			end = (goLeft ? left : right).EndPosition - center;
+		}
+		return Movement.ProjectPoint( end );
 	}
 
-	sealed class BystanderWanderSchedule : WanderSchedule
+	sealed class BystanderWanderSchedule : BaseSchedule
 	{
 		protected override void OnStart()
 		{
@@ -355,7 +370,10 @@ public sealed partial class MountedPawn
 					return;
 				}
 			}
-			base.OnStart();
+			// WalkToTarget stays at walking pace even on long paths.
+			if ( Npc.Scene.NavMesh.GetRandomPoint( Npc.WorldPosition, 300f ) is { } target )
+				AddTask( new MoveToTask( target, 20f ) { Speed = Npc.Movement.WalkSpeed } );
+			AddTask( new WaitTask( Game.Random.Float( 1f, 3f ) ) );
 			if ( !Npc.Renderer.Animation.Parameters.TryGetFloat( "glance_direction", out _ ) ) return;
 			int roll = Game.Random.Int( 0, 9 );
 			if ( roll < 4 ) AddTask( new GlanceTask( System.Math.Min( roll, 2 ) ) );
@@ -402,6 +420,8 @@ public sealed partial class MountedPawn
 
 	class EscapeSchedule : BaseSchedule
 	{
+		public const float EndRadius = 70 * Units.InchesPerUnit;
+		bool FleeingAttacker => !NoisePosition.HasValue && Npc is MountedPawn { Animal: false };
 		public GameObject Attacker { get; set; }
 		public bool Hissing { get; set; }
 		public Vector3? NoisePosition { get; set; }
@@ -438,22 +458,58 @@ public sealed partial class MountedPawn
 			{
 				var pawn = (MountedPawn)Npc;
 				if ( pawn.Renderer.Animation.Parameters.TryGetFloat( "scared_run", out _ ) )
-				{
-					var threat = (origin - pawn.WorldPosition).Normal;
-					pawn.ScaredRun = pawn.Animal || threat.Dot( pawn.WorldRotation.Forward ) < -0.5f ? 1 : Game.Random.Int( 2, 3 );
-				}
-				AddEscapeMove( new MoveToTask( target ) { Speed = Npc.Movement.RunSpeed } );
+					UpdateRunStyle( pawn, origin );
+				if ( FleeingAttacker )
+					AddTask( new FleeAttackerTask( target, Attacker ) { Speed = Npc.Movement.RunSpeed } );
+				else
+					AddEscapeMove( new MoveToTask( target ) { Speed = Npc.Movement.RunSpeed } );
 			}
 		}
 
 		protected virtual void AddEscapeMove( MoveToTask move ) => AddTask( move );
 
+		static void UpdateRunStyle( MountedPawn pawn, Vector3 origin )
+		{
+			var threat = (origin - pawn.WorldPosition).Normal;
+			if ( pawn.Animal || threat.Dot( pawn.WorldRotation.Forward ) < -0.5f )
+				pawn.ScaredRun = 1;
+			else if ( pawn.ScaredRun <= 1 )
+				pawn.ScaredRun = Game.Random.Int( 2, 3 );
+		}
+
 		protected virtual Vector3? FindDestination( Vector3 origin )
 		{
 			var offset = (Npc.WorldPosition - origin).WithZ( 0 );
-			if ( offset.Length >= Distance ) return null;
 			var away = offset.Length > 0 ? offset.Normal : Npc.WorldRotation.Forward;
-			return Npc.Movement.ProjectPoint( Npc.WorldPosition + away * (Distance - offset.Length) );
+			// FleeFromAttacker requests a run from the pawn, even when the shot came from far away.
+			if ( FleeingAttacker )
+			{
+				var start = Npc.WorldPosition;
+				var pawn = (MountedPawn)Npc;
+				if ( pawn.FindStepDestination( start + away * Distance, followWall: true ) is { } point && point.Distance( start ) > EndRadius )
+					return point;
+				return Npc.Scene.NavMesh.GetRandomPoint( start, Distance );
+			}
+			return offset.Length >= Distance ? null : Npc.Movement.ProjectPoint( Npc.WorldPosition + away * (Distance - offset.Length) );
+		}
+
+		sealed class FleeAttackerTask( Vector3 target, GameObject attacker ) : MoveToTask( target, EndRadius )
+		{
+			protected override TaskResult OnUpdate()
+			{
+				// CalcScaredRunAnim changes as the escape route turns relative to the attacker.
+				var pawn = (MountedPawn)Npc;
+				if ( pawn.ScaredRun != 0 ) UpdateRunStyle( pawn, attacker.WorldPosition );
+				return base.OnUpdate();
+			}
+
+			protected override void OnEnd()
+			{
+				base.OnEnd();
+				if ( Status != TaskResult.Success || !IsLiveTarget( attacker ) ) return;
+				var pawn = (MountedPawn)Npc;
+				pawn.observation ??= pawn.Watch( attacker.WorldPosition, attacker );
+			}
 		}
 	}
 }

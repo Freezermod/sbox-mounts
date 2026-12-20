@@ -1,11 +1,67 @@
 using System;
+using Sandbox.Npcs;
 
 namespace Source1.Tf2;
 
 [Title( "TF2 Character" )]
 [Category( "Team Fortress 2" )]
-public sealed partial class Character : CreatureNpc
+public sealed partial class Character : CreatureNpc, BaseCombatWeapon.IHolder
 {
+	Mercenary _fighter;
+
+	protected override void OnStart()
+	{
+		_fighter = GetComponent<Mercenary>();
+		base.OnStart();
+	}
+
+	protected override void SetupRelationships()
+	{
+		base.SetupRelationships();
+		if ( Passive ) return;
+		SetRelationship( Faction, Disposition.Friendly );
+		if ( Faction != Factions.Monster ) SetRelationship( Factions.Monster, Disposition.Hostile );
+		if ( Friendly ) SetRelationship( Factions.Player, Disposition.Friendly );
+	}
+
+	Ray BaseCombatWeapon.IHolder.CalculateAimRay( BaseCombatWeapon weapon ) =>
+		_fighter.IsValid() ? _fighter.Aim( weapon ) : weapon.GetMuzzleTransform().ForwardRay;
+
+	protected override void OnDamaging( Component.IDamageable.DamageEvent damage )
+	{
+		base.OnDamaging( damage );
+		if ( !Passive && damage.Instigator.IsValid() && damage.Instigator != GameObject
+			&& GetDisposition( damage.Instigator ) == Disposition.Friendly )
+			damage.Cancelled = true;
+		if ( !damage.Cancelled ) GetComponent<SentryBuster>()?.OnHit( damage );
+	}
+
+	protected override void OnDeath( Component.IDamageable.DeathEvent death )
+	{
+		if ( _fighter.IsValid() ) _fighter.Retire();
+		if ( PlayerClass is not null )
+		{
+			var cue = death.DamageInfo.Tags.Has( DamageTags.Explosion ) ? "ExplosionDeath" :
+				death.DamageInfo.Tags.Has( DamageTags.Melee ) ? "MeleeDeath" : "Death";
+			PlayCreatureSound( $"{PlayerClass}.{VoicePrefix}{cue}" );
+		}
+		else if ( GetComponent<MonsterAttack>() is { } monster )
+		{
+			var sound = monster.Attack switch
+			{
+				MonsterAttack.Style.Skeleton => "Halloween.skeleton_break",
+				MonsterAttack.Style.Horsemann => "Halloween.HeadlessBossDeath",
+				MonsterAttack.Style.Monoculus => "Halloween.EyeballBossDie",
+				MonsterAttack.Style.Merasmus => "Halloween.Merasmus_Death",
+				_ => null
+			};
+			if ( sound is not null ) PlayCreatureSound( sound );
+		}
+		base.OnDeath( death );
+	}
+
+	[Property] public bool Blue { get; set; }
+	internal bool IsRobot => !string.IsNullOrEmpty( VoicePrefix );
 	[Property] public string Footstep { get; set; }
 	[Property] public bool TimedFootsteps { get; set; }
 
@@ -17,7 +73,7 @@ public sealed partial class Character : CreatureNpc
 	protected override void OnUpdate()
 	{
 		base.OnUpdate();
-		if ( !Networking.IsHost || PlayerClass is null || !string.IsNullOrEmpty( VoicePrefix ) || Health <= 0 ) return;
+		if ( !Networking.IsHost || PlayerClass is null || IsRobot || Health <= 0 ) return;
 		var hurt = Health < MaxHealth * 0.25f;
 		if ( _hurtExpression == hurt || !Source1.Speech.Rules( "tf2" ).TryGetValue( "tlk_player_expression", out var rules ) ) return;
 		_hurtExpression = hurt;
@@ -46,12 +102,13 @@ public sealed partial class Character : CreatureNpc
 	private protected override void PlayLocomotion( AnimationPlayer player, SourceModelSequenceData sequence, string clip, Vector3 velocity, float rate )
 	{
 		// Player sequences without contact markers use TF2's speed-based step interval.
-		if ( !Application.IsDedicatedServer && TimedFootsteps && clip == Move
+		if ( !Application.IsDedicatedServer && TimedFootsteps && (clip == Move || sequence?.BlendAxes.Length == 2)
 			&& Animation.IsGrounded && _nextStep <= 0 )
 		{
 			PlayFootstep( _left = !_left );
 			_nextStep = MoveSpeed.Remap( 200, 450, 0.4f, 0.2f ) + (velocity.WithZ( 0 ).Length < MoveSpeed * 0.8f ? 0.1f : 0);
 		}
+		if ( _fighter.IsValid() ) _fighter.AimPose( player );
 		if ( sequence?.BlendAxes.Length == 2 )
 		{
 			var local = WorldRotation.Inverse * velocity.WithZ( 0 );

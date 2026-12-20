@@ -22,7 +22,7 @@ partial class MapLoader
 		return volume;
 	}
 
-	internal static void ConfigureTonemapping( PostProcessVolume volume, SourcePostProcessing.TonemapSettings settings, bool hdr, float rate )
+	internal static (Tonemapping Tonemapping, Bloom Bloom) ConfigureTonemapping( PostProcessVolume volume, SourcePostProcessing.TonemapSettings settings, bool hdr, float rate )
 	{
 		var tonemapping = volume.GameObject.AddComponent<Tonemapping>();
 		tonemapping.Mode = Tonemapping.TonemappingMode.Linear;
@@ -35,17 +35,40 @@ partial class MapLoader
 		bloom.Mode = SceneCamera.BloomAccessor.BloomMode.Additive;
 		bloom.Strength = hdr ? settings.BloomScale : 0;
 		bloom.Threshold = 0;
+		return (tonemapping, bloom);
+	}
+
+	private sealed class TonemapControllerLoader : EntityLoader
+	{
+		public override bool SupportsSkybox => false;
+		public override void Load( EntityBuilder builder, MapEntity entity ) => builder.BuildTonemapController( entity );
 	}
 
 	private sealed partial class EntityBuilder
 	{
 		private SourcePostProcessing postProcessing;
+		private readonly Dictionary<MapEntity, MapTonemapController> tonemapControllers = [];
+
+		public void BuildTonemapController( MapEntity entity )
+		{
+			var go = new GameObject( World, true, entity.Get( "targetname", "env_tonemap_controller" ) );
+			var controller = go.AddComponent<MapTonemapController>();
+			tonemapControllers[entity] = controller;
+			RegisterEntityIO( entity, controller );
+		}
+
+		private void AttachTonemapController( MapEntity entity, (Tonemapping Tonemapping, Bloom Bloom) target )
+		{
+			if ( entity is null || !tonemapControllers.TryGetValue( entity, out var controller ) ) return;
+			controller.Tonemappers.Add( target.Tonemapping );
+			if ( bsp.Hdr ) controller.Blooms.Add( target.Bloom );
+		}
 
 		private void BuildPostProcessing()
 		{
 			postProcessing = SourcePostProcessing.Read( bsp.Entities );
 			var volume = CreatePostProcessVolume( World, "source post processing", new SceneVolume { Type = SceneVolume.VolumeTypes.Infinite } );
-			ConfigureTonemapping( volume, postProcessing.Global, bsp.Hdr, postProcessing.Rate );
+			AttachTonemapController( postProcessing.Master, ConfigureTonemapping( volume, postProcessing.Global, bsp.Hdr, postProcessing.Rate ) );
 			var globalCorrections = postProcessing.Corrections.Values.Where( correction => correction.IsGlobal && correction.Enabled && correction.Weight > 0 ).ToArray();
 			if ( globalCorrections.Length > 0 )
 			{
@@ -71,7 +94,7 @@ partial class MapLoader
 					continue;
 				}
 				var local = CreateBrushPostProcessVolume( entity );
-				ConfigureTonemapping( local, postProcessing.Controllers[controller], bsp.Hdr, postProcessing.Rate );
+				AttachTonemapController( controller, ConfigureTonemapping( local, postProcessing.Controllers[controller], bsp.Hdr, postProcessing.Rate ) );
 				local.GameObject.Enabled = true;
 			}
 

@@ -13,14 +13,19 @@ public sealed partial class SentryGun
 	GameObject _enemy;
 	static readonly TagSet BulletTags = new( ["bullet"] );
 
-	void Think()
+	protected override void Think()
 	{
-		if ( Building || _nextThink > 0 || Renderer?.Model is null ) return;
+		AdvanceAim();
+		if ( _nextThink > 0 || Renderer?.Model is null ) return;
 		_nextThink = 0.05f;
-		var target = FindTarget();
-		var tracking = target.IsValid();
-		var point = tracking ? AimPoint( target ) : default;
-		if ( tracking && target != _enemy )
+		var controller = Wrangler;
+		var directed = controller.IsValid();
+		if ( directed ) _shield = 3;
+		else if ( Shielded ) return;
+		var target = directed ? null : FindTarget();
+		var tracking = directed || target.IsValid();
+		var point = directed ? controller.AimPoint() : tracking ? AimPoint( target ) : default;
+		if ( target.IsValid() && target != _enemy )
 		{
 			PlaySound( "Building_Sentrygun.Alert" );
 			_nextShot = 0.05f;
@@ -32,16 +37,18 @@ public sealed partial class SentryGun
 		_desired = desired;
 		if ( !tracking ) return;
 		var error = (desired - Aim).Normal;
-		if ( error.pitch * error.pitch + error.yaw * error.yaw > 100 || _nextShot > 0 ) return;
-		if ( Level == 3 && Rockets > 0 && _nextRocket <= 0 && Renderer.GetAttachment( "rocket_l" ) is { } port )
+		if ( error.pitch * error.pitch + error.yaw * error.yaw > 100 ) return;
+		if ( (!directed || controller.Rockets) && Level == 3 && Rockets > 0 && _nextRocket <= 0 && Renderer.GetAttachment( "rocket_l" ) is { } port )
 		{
 			Projectile.Spawn<SentryRocket>( GameObject, "tf2", port.Position, (point - port.Position).Normal * 1100, 100, 146,
-				"models/buildables/sentry3_rockets.mdl", "rockettrail" );
+				"models/buildables/sentry3_rockets.mdl", SourceWaterMap.IsUnderwater( Scene, port.Position ) ? "rockettrail_underwater" : "rockettrail" );
 			Rockets--;
-			_nextRocket = 3;
+			_nextRocket = directed ? 2.25f : 3;
 			RocketFired();
 		}
+		if ( _nextShot > 0 || (directed && !controller.Firing) ) return;
 		_nextShot = Shells == 0 || Level == 1 ? 0.2f : 0.1f;
+		if ( directed ) _nextShot = Level == 1 ? 0.1f : 0.05f;
 		if ( Shells == 0 )
 		{
 			EmptyFire();
@@ -59,7 +66,7 @@ public sealed partial class SentryGun
 		ShowShot( attachment, new( hit.EndPosition, hit.Hit, hit.Normal, hit.GameObject, hit.Surface, muzzle.Position ) );
 	}
 
-	static Vector3 AimPoint( GameObject obj ) => obj.GetComponent<SentryGun>() is { } sentry ? sentry.EyePosition : Npcs.CapturePoint( obj );
+	static Vector3 AimPoint( GameObject obj ) => obj.GetComponent<Building>() is { } sentry ? sentry.EyePosition : Npcs.CapturePoint( obj );
 
 	GameObject FindTarget()
 	{
@@ -81,14 +88,19 @@ public sealed partial class SentryGun
 		if ( Blue )
 			foreach ( var player in Scene.GetAllComponents<PlayerController>() )
 				if ( BaseNpc.IsLiveTarget( player.GameObject ) ) Consider( player.GameObject );
-		foreach ( var building in Scene.GetAllComponents<SentryGun>() ) if ( building.Health > 0 ) Consider( building.GameObject );
+		foreach ( var building in Scene.GetAllComponents<Building>() ) if ( building.Health > 0 ) Consider( building.GameObject );
 		return best;
+	}
+
+	protected override void AnimateActive()
+	{
+		_animation.SetPoseParameter( "aim_yaw", -Aim.yaw );
+		_animation.SetPoseParameter( "aim_pitch", -Aim.pitch );
 	}
 
 	// Sensing runs at the sentry's think rate. Move the pose continuously between those decisions.
 	void AdvanceAim()
 	{
-		if ( Building ) return;
 		var tracking = State == BuildingState.Attacking;
 		var desired = tracking ? _desired : new Angles( 0, _scanLimit, 0 );
 		var error = (desired - Aim).Normal;
@@ -134,20 +146,20 @@ public sealed partial class SentryGun
 			MountedEffects.Attach( Level == 1 ? "muzzle_sentry" : "muzzle_sentry2", anchor, "tf2" );
 		MountedEffects.Spawn( Blue ? "bullet_tracer01_blue" : "bullet_tracer01_red", new Transform( origin ), "tf2", shot.HitPosition );
 	}
-
-	[Rpc.Broadcast( NetFlags.HostOnly )]
-	static void ShowDestruction( Vector3 origin )
-	{
-		if ( Application.IsDedicatedServer ) return;
-		MountedEffects.Spawn( "ExplosionCore_buildings", new Transform( origin ), "tf2" );
-		if ( Sounds.Sound( "Building_Sentry.Explode", "tf2" ) is { } sound ) Sound.Play( sound, origin );
-	}
 }
 
 public sealed class SentryRocket : Projectile
 {
 	protected override float TraceRadius => 0;
 	protected internal override BlastMode Blast => BlastMode.Traced;
+
+	protected override void AttachTrail( Vector3 tail )
+	{
+		base.AttachTrail( tail );
+		// MONOCULUS has a critical effect at the projectile's center in addition to its tail.
+		if ( Attacker?.GetComponent<MonsterAttack>()?.Attack == MonsterAttack.Style.Monoculus )
+			MountedEffects.Attach( "eyeboss_projectile", Visual, MountName );
+	}
 
 	protected override float BlastDamageAt( GameObject target, Vector3 origin, Vector3 center, out Vector3 position )
 	{

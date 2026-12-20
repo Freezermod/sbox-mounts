@@ -137,7 +137,7 @@ public sealed partial class AnimationPlayer : IDisposable
 
 	/// <summary>The overlay that follows the base sequence's animation cycle.</summary>
 	public string SynchronizedOverlay { get; set; }
-	internal string TimeControlledOverlay { get; set; }
+	internal IReadOnlyCollection<string> TimeControlledOverlays { get; set; } = [];
 	internal string SynchronizedMovementOverlay { get; set; }
 
 	/// <summary>
@@ -479,10 +479,10 @@ public sealed partial class AnimationPlayer : IDisposable
 		return true;
 	}
 
-	internal void SampleOverlay( string clip, float cycle )
+	internal void SampleOverlay( string layer, string clip, float cycle, float weight = 1 )
 	{
-		if ( PlayOverlay( TimeControlledOverlay, clip, loop: true, fade: false ) )
-			_renderer.Animation.Parameters.TrySet( $"overlay_cycle:{TimeControlledOverlay}", Math.Clamp( cycle, 0, 1 ) );
+		if ( PlayOverlay( layer, clip, loop: true, fade: false, weight: weight ) )
+			_renderer.Animation.Parameters.TrySet( $"overlay_cycle:{layer}", Math.Clamp( cycle, 0, 1 ) );
 	}
 
 	/// <summary>Fades the named overlay layer out.</summary>
@@ -691,6 +691,8 @@ public sealed partial class AnimationPlayer : IDisposable
 			return _eventSounds[name] = Sounds.Sound( name, _soundMount, _femaleSounds );
 		return sound is null || sound.IsValid() ? sound : _eventSounds[name] = Sounds.Refresh( sound );
 	}
+
+	internal void OverrideSound( string name, SoundEvent sound ) => _eventSounds[name] = sound;
 
 	internal bool PlaysSound( string clip, SoundEvent sound ) =>
 		_sequences?.Get( clip )?.Events.Any( evt => EventSound( evt ) == sound ) == true;

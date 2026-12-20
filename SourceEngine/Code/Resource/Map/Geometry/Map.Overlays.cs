@@ -6,6 +6,28 @@ partial class MapLoader
 {
 	readonly record struct OverlayPoint( Vector2 Plane, Vector2 UV );
 
+	// The engine selects the static overlay pass for the entire model. Keep ordinary
+	// surfaces separate and batch overlays by their authored BSP render order.
+	void BuildOverlayModels( WorldModel model, Dictionary<(int Texture, int Page, int Order), MeshGroup> overlays, int modelIndex, bool skybox )
+	{
+		var layers = overlays.Where( pair => pair.Value.Indices.Count > 0 ).GroupBy( pair => pair.Key.Order, pair => pair.Value );
+		foreach ( var layer in layers )
+		{
+			var builder = Model.Builder;
+			BBox? bounds = null;
+			foreach ( var mesh in layer )
+			{
+				// The same material can also be used by an ordinary face.
+				var material = mesh.Material.CreateCopy();
+				material.Attributes.Set( "overlay", 1 );
+				var (box, _) = BuildWorldMesh( builder, material, [mesh], addTraceMesh: false );
+				bounds = bounds?.AddBBox( box ) ?? box;
+			}
+			var name = $"{(skybox ? "skybox_" : "")}overlays_{modelIndex}_{layer.Key}.vmdl";
+			model.Overlays.Add( (CreateWorldModel( builder.WithViewBounds( bounds.Value ), name ), layer.Key) );
+		}
+	}
+
 	static void ClipOverlay( BspFile.Overlay overlay, in BlendLightmapVertex a, in BlendLightmapVertex b, in BlendLightmapVertex c, MeshGroup mesh )
 	{
 		Vector2 Project( Vector3 world ) => new( Vector3.Dot( world - overlay.Origin, overlay.U ), Vector3.Dot( world - overlay.Origin, overlay.V ) );

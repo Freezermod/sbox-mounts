@@ -1,16 +1,11 @@
 import sbox.surface.v1;
 
-public struct LightmapUvs
-{
-	public float2 LightmapUv : TEXCOORD3;
-}
-
 #include "lightmap.slangh"
 
-[VertexLayout( VertexLayout.Common ), Stream( Stream.SecondaryUv ), ShaderFlag( "NeedsLightProbe" ), ShaderFlag( "SupportsLightmapping" )]
+[VertexLayout( VertexLayout.Common ), Stream( Stream.SecondaryUv ), StreamWhen( Stream.Color, PaintVertexColors ), ShaderFlag( "NeedsLightProbe" ), ShaderFlag( "SupportsLightmapping" )]
 public struct Pbr : ISurface
 {
-	typealias Varyings = LightmapUvs;
+	typealias Varyings = WorldVaryings;
 
 	[Srgb, Opacity] Texture2D Color;
 	Texture2D NormalRoughness;
@@ -23,6 +18,7 @@ public struct Pbr : ISurface
 	[Feature, Blend( BlendMode.Additive )] bool AdditiveBlend;
 	[Feature, TwoSided] bool RenderBackfaces;
 	[Feature] bool UseNprLighting;
+	[Feature] bool PaintVertexColors;
 	[Feature] bool SelfIllum;
 	[Feature] bool Unlit;
 	bool MaskColorTint1 = true;
@@ -37,6 +33,11 @@ public struct Pbr : ISurface
 	float2 SelfIllumScrollSpeed1;
 	float AlphaTestReference = 0.5;
 
+	public void Vertex( inout WorldVertexInput v, inout Varyings values )
+	{
+		values.Paint.rgb = PaintVertexColors && values.HasPaint > 0 ? SrgbGammaToLinear( values.Paint.rgb ) : 1;
+	}
+
 	public float4 Shade<L : ISurfaceLighting>( SurfaceInput<Varyings> i, L lighting, inout SurfaceOutput o )
 	{
 		Evaluate( i, o );
@@ -50,7 +51,7 @@ public struct Pbr : ISurface
 		float3 normalRoughness = i.Sample( NormalRoughness, i.Uv + frac( NormalAndRoughnessScrollSpeed1 * i.Time ) ).rgb;
 		float tintMask = UseNprLighting ? i.Sample( TintMaskRimLightMask, uv ).r : i.Sample( TintMask, uv ).r;
 		o.Albedo = color.rgb * lerp( 1.0, SrgbGammaToLinear( ColorTint1 ), MaskColorTint1 ? tintMask : 1.0 );
-		o.Albedo *= lerp( 1.0, i.VertexTint.rgb, MaskVertexColorTint1 ? tintMask : 1.0 );
+		o.Albedo *= lerp( 1.0, i.VertexTint.rgb * i.Varyings.Paint.rgb, MaskVertexColorTint1 ? tintMask : 1.0 );
 		o.Normal = i.NormalFromHemiOctahedron( normalRoughness.rg );
 		o.Roughness = normalRoughness.b;
 		bool usesOpacity = AlphaTest || Translucent || AdditiveBlend;

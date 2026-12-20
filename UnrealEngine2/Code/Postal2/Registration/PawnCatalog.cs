@@ -473,6 +473,8 @@ internal sealed partial class PawnCatalog
 				if ( family is null ) continue;
 				var person = family == "BasePeople/PersonPawn";
 				var data = Resolve( key );
+				// PersonPawn.PossessedBy scales both ground speed and the animation reference speed.
+				if ( person ) data = data with { Speed = data.Speed * (data.Authority ? 0.92f : 0.9f) };
 				var rigidHead = data.HeadClass is not null && entries.ContainsKey( data.HeadClass ) && Resolve( data.HeadClass ).DrawType == 8;
 				var set = person && !rigidHead && (data.Head is null || data.HeadSkin is null) ? appearances.Choices( data ) : null;
 				if ( set is null )

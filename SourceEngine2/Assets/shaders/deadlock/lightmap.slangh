@@ -1,5 +1,18 @@
 #include "sbox/lighting.slangh"
 
+public struct WorldVaryings
+{
+	public float2 LightmapUv : TEXCOORD3;
+	public float4 Paint : COLOR0;
+	public float HasPaint : HAS_COLOR0;
+}
+
+// Environment materials use vertex alpha as paint coverage, independent of object opacity.
+float3 EnvironmentPaint( WorldVaryings v )
+{
+	return lerp( 1.0, SrgbGammaToLinear( v.Paint.rgb ), v.HasPaint * v.Paint.a );
+}
+
 // Deadlock stores RGB DC and a shared first-order SH vector in world space.
 // The three signed coefficients are ordered -Y, Z, -X. Reconstruct the zonal
 // second-order term from the magnitude of the first band.
@@ -16,7 +29,7 @@ float3 LightmapIrradiance( float2 uv, float3 normal )
 	return dc * max( 0, 0.282095 + 0.325735 * projection + second );
 }
 
-float4 ShadeWorld<L : ISurfaceLighting>( SurfaceInput<LightmapUvs> i, L lighting, inout SurfaceOutput o )
+float4 ShadeWorld<L : ISurfaceLighting>( SurfaceInput<WorldVaryings> i, L lighting, inout SurfaceOutput o )
 {
 	o = lighting.ApplyDecals( o );
 	float3 color = o.Albedo + o.Emission;

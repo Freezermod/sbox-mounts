@@ -131,8 +131,8 @@ internal sealed class PawnSetup( GameMount host, string title, string pawnClass,
 		if ( data.Mass > 0 ) body.MassOverride = data.Mass;
 		// A charging cow applies its authored damage through CowContact.
 		if ( data.PickTargetFreq > 0 && data.ChargeSpeed > 0 ) body.EnableImpactDamage = false;
-		body.AngularDamping = 2;
-		body.Locking = new() { Pitch = true, Roll = true };
+		// The controller owns facing. Off-centre hits should push the pawn without turning it.
+		body.Locking = new() { Pitch = true, Yaw = true, Roll = true };
 		var agent = root.AddComponent<NavMeshAgent>();
 		agent.Radius = radius;
 		agent.Height = height;

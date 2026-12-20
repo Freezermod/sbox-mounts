@@ -241,7 +241,7 @@ internal sealed class RespawnBsp
 		return pages.ToArray();
 	}
 
-	public readonly record struct StaticProp( Vector3 Origin, Angles Angles, float Scale, int Model, int Skin );
+	public readonly record struct StaticProp( Vector3 Origin, Angles Angles, float Scale, int Model, byte Solid, int Skin );
 
 	/// <summary>Static props from the "sprp" game lump (version 13: names, then three counts, then 64-byte props).</summary>
 	public (string[] Models, StaticProp[] Props) StaticProps()
@@ -273,7 +273,7 @@ internal sealed class RespawnBsp
 				var origin = ReadVector3( prop );
 				var angles = ReadVector3( prop[12..] );
 				result[p] = new StaticProp( origin, new Angles( angles.x, angles.y, angles.z ),
-					BinaryPrimitives.ReadSingleLittleEndian( prop[24..] ), BinaryPrimitives.ReadUInt16LittleEndian( prop[28..] ),
+					BinaryPrimitives.ReadSingleLittleEndian( prop[24..] ), BinaryPrimitives.ReadUInt16LittleEndian( prop[28..] ), prop[30],
 					BinaryPrimitives.ReadInt16LittleEndian( prop[32..] ) );
 			}
 			return (names, result);
@@ -748,7 +748,8 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 			renderer.Model = model;
 			if ( prop.Skin > 0 )
 				renderer.MaterialGroup = $"Skin {prop.Skin}";
-			go.AddComponent<ModelCollider>().Model = model;
+			if ( prop.Solid != 0 )
+				go.AddComponent<ModelCollider>().Model = model;
 		}
 	}
 
@@ -881,7 +882,8 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 			if ( float.TryParse( entity.GetValueOrDefault( "modelscale" ), System.Globalization.CultureInfo.InvariantCulture, out var scale ) && scale > 0 )
 				go.WorldScale = scale;
 			go.AddComponent<ModelRenderer>().Model = resource;
-			go.AddComponent<ModelCollider>().Model = resource;
+			if ( entity.GetValueOrDefault( "solid" ) != "0" )
+				go.AddComponent<ModelCollider>().Model = resource;
 		}
 
 		if ( !skybox && entities.FirstOrDefault( e => e.GetValueOrDefault( "classname" ) is "info_spawnpoint_human_start" or "info_spawnpoint_human" or "info_player_start" ) is { } spawn )

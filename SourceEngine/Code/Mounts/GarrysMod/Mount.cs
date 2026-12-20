@@ -7,6 +7,8 @@ public sealed partial class Mount : SourceGameMount
 	protected internal override string FallbackCubemap => "materials/engine/defaultcubemap.vtf";
 	protected override string ContentDirectory => "garrysmod";
 	protected override string WeaponScriptPrefix => "scripts/weapons/";
+	// Addons from different Source branches can use either VTX layout even at MDL v49.
+	internal override bool HasMixedVtxLayouts => true;
 	public override string Ident => "gmod";
 	public override string Title => "Garry's Mod";
 	public override long AppId => SteamId;

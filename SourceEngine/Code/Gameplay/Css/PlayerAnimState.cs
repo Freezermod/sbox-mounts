@@ -19,7 +19,7 @@ public sealed class PlayerAnimState : NpcAnimator
 		if ( grenade.NpcReleased && age >= animation.Duration )
 			player.StopOverlay( WeaponActionLayer );
 		else
-			player.SampleOverlay( clip, age / animation.Duration );
+			player.SampleOverlay( WeaponActionLayer, clip, age / animation.Duration );
 	}
 
 	protected override NpcWeaponLayers ResolveWeaponLayers( Model model, ModelSequences sequences, BaseCombatWeapon weapon, Model worldModel, NpcWeaponLayers legs ) =>

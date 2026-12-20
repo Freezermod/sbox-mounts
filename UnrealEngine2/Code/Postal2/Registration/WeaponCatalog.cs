@@ -461,7 +461,8 @@ internal sealed partial class WeaponCatalog
 		if ( Inherited( "EDStuff/GrenadeLauncherWeapon", e => e.CatRocketClass ) is { Length: > 0 } catGrenade )
 		{
 			var round = Projectile( catGrenade, [ $"materials/{Inherited( "EDStuff/GrenadeLauncherWeapon", e => e.CatSkin )}.vmat" ] );
-			round.MaxBounces = Inherited( catGrenade, e => e.MaxBounces ).Value;
+			if ( Inherited( catGrenade, e => e.MaxBounces ) is { } maxBounces )
+				round.MaxBounces = maxBounces;
 			// The M79 raises MaxSpeed after launch, preserving the initial velocity.
 			round.MaxSpeed = 6000;
 			context.Add( ResourceType.PrefabFile, $"entities/projectiles/{catGrenade}.prefab", round );

@@ -54,6 +54,8 @@ internal sealed class SourceMaterial : IDisposable
 	internal float DepthFeather => EffectParameters.DepthFeather( Source.ShaderName );
 	internal bool SamplesLinear => EffectParameters.Boolean( "$nosrgb", Source.ShaderName.Equals( "Sprite", StringComparison.OrdinalIgnoreCase ) );
 	internal string BaseTexturePath => EffectParameters.String( "$basetexture" );
+	internal bool RefractiveBeam => Source.ShaderName.Equals( "Refract", StringComparison.OrdinalIgnoreCase );
+	internal string BeamTexturePath => RefractiveBeam ? EffectParameters.String( "$normalmap" ) : BaseTexturePath;
 
 	internal Sprite GetSprite( Texture firstFrame )
 	{
@@ -89,6 +91,11 @@ internal sealed class SourceMaterial : IDisposable
 			if ( beamMaterial is not { IsValid: true, IsError: false } ) return null;
 			beamMaterial.Set( "g_tColor", texture );
 			beamMaterial.Set( "g_bSourceSrgb", !SamplesLinear );
+			if ( RefractiveBeam )
+			{
+				beamMaterial.SetFeature( "F_SOURCE_REFRACT", 1 );
+				beamMaterial.Set( "g_flSourceRefractAmount", parameters.Float( "$refractamount", 2 ) );
+			}
 			beamMaterial.SetFeature( "F_SOURCE_IGNORE_Z", parameters.Boolean( "$ignorez" ) ? 1 : 0 );
 			return beamMaterial;
 		}

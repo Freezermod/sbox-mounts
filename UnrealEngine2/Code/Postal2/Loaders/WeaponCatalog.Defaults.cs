@@ -8,32 +8,64 @@ namespace UnrealEngine2.Postal2.Weapons;
 
 internal sealed partial class WeaponCatalog
 {
+	// Classes whose defaults we read directly, in addition to descendants of DefaultsRoots.
+	static readonly HashSet<string> DefaultClasses = new( StringComparer.OrdinalIgnoreCase )
+	{
+		"AWEffects/VomitSplat", "AWEffects/VomitSplatMaker",
+		"AWInventory/AWGrenadeAltProjectile", "AWInventory/AWGrenadeProjectile", "AWInventory/GaryHeadBurnProjectile",
+		"AWInventory/GaryHeadHomingProjectile", "AWInventory/GaryHeadProjectile", "AWInventory/MacheteProjectile",
+		"AWInventory/ProjectileAlert", "AWInventory/ScytheProjectile", "AWInventory/SledgeProjectile",
+		"AWPStuff/CatRocket2", "AWPStuff/CatRocketPawn", "AWPStuff/FlameProjectile", "AWPStuff/MiniNukeExplosion",
+		"AWPStuff/NukeProjectile", "AWPStuff/NukeSeekingProjectile",
+		"AWPStuffToo/DynamicFireStarterRingSmall",
+		"BaseFX/Anth", "BaseFX/BulletHitPack", "BaseFX/Explosion", "BaseFX/FireEmitter", "BaseFX/MeatExplosion",
+		"BaseFX/Splat",
+		"BasePeople/BloodSpoutFeeder", "BasePeople/ThroatBloodSpoutFeeder", "BasePeople/VomitProjectile",
+		"EDStuff/CatRocketGrenade", "EDStuff/DynamiteAltProjectile", "EDStuff/DynamiteExplosion",
+		"EDStuff/DynamiteProjectile", "EDStuff/GrenadeLauncherProjectile",
+		"Engine/Actor", "Engine/Inventory", "Engine/InventoryAttachment", "Engine/KActor", "Engine/Pawn",
+		"Engine/Projectile", "Engine/Weapon",
+		"FPSGame/FPSPawn",
+		"FX/AnthBall", "FX/AnthCloud", "FX/AnthPuff", "FX/BloodBodyFeeder", "FX/BloodPuddle", "FX/BodyEffects",
+		"FX/BulletSparkPack", "FX/ChemPillar", "FX/DynamicFireStarterRing", "FX/FireMatch", "FX/FireNapalmPuddle",
+		"FX/FireNapalmStreak", "FX/FirePillar", "FX/FirePuddle", "FX/FireStarterFollow", "FX/FireStarterRing",
+		"FX/FireStreak", "FX/FluidFeeder", "FX/FluidPosFeeder", "FX/FluidPourFeeder", "FX/FluidPuddle", "FX/FluidTrail",
+		"FX/GasPourFeeder", "FX/GasPuddle", "FX/GasTrail", "FX/GrenadeExplosion", "FX/MachinegunBulletHitPack",
+		"FX/MachineGunBulletSplat", "FX/MolotovExplosion", "FX/NapalmExplosion", "FX/NapalmPourFeeder",
+		"FX/NapalmStarterFollow", "FX/NapalmTrail", "FX/PistolBulletHitPack", "FX/PistolBulletSplat",
+		"FX/PlagueExplosion", "FX/PoppedHeadEffects", "FX/PukePourFeeder", "FX/PuncturedHeadEffects",
+		"FX/RifleBulletHitPack", "FX/RocketExplosion", "FX/ShotgunBulletHitPack", "FX/ShotGunBulletSplat",
+		"FX/SmokeHitPuff", "FX/SteamEmitter", "FX/StumpBlood", "FX/UrineBodyFeeder", "FX/UrinePourFeeder",
+		"FX/UrinePuddle", "FX/UrinePuddleNoBubbles", "FX/VomitExplosion",
+		"Inventory/BouncyProjectile", "Inventory/BoxLauncherProjectile", "Inventory/CatInv", "Inventory/CatPickup",
+		"Inventory/CatRocket", "Inventory/CowHeadProjectile", "Inventory/GrenadeAltProjectile",
+		"Inventory/GrenadeProjectile", "Inventory/LauncherProjectile", "Inventory/LauncherSeekingProjectile",
+		"Inventory/LauncherSeekingProjectileTrad", "Inventory/MolotovAltProjectile", "Inventory/MolotovProjectile",
+		"Inventory/MrDKNadeAltProjectile", "Inventory/MrDKNadeExplosion", "Inventory/MrDKNadeProjectile",
+		"Inventory/NapalmProjectile", "Inventory/PlagueBounceProjectile", "Inventory/PlagueProjectile",
+		"Inventory/RifleProjectile", "Inventory/ScissorsAltProjectile", "Inventory/ScissorsProjectile",
+		"Inventory/xCatGrenadeProjectile",
+		"People/AWCatController", "People/CatGrenadePawn", "People/CatPawn",
+		"PLFX/PLVomitProjectile",
+		"PLGame/PLHud",
+		"PLInventory/BeanBagGunProjectile", "PLInventory/DualWieldInv", "PLInventory/DualWieldPickup",
+		"PLInventory/EnsmallenHelper", "PLInventory/FGrenadeAltProjectile", "PLInventory/FGrenadeExplosion",
+		"PLInventory/FGrenadeProjectile",
+		"Postal2Game/AnimalPawn", "Postal2Game/BloodDripSplat", "Postal2Game/BloodExplosionSplat",
+		"Postal2Game/BloodMachineGunSplat", "Postal2Game/DayBlocker", "Postal2Game/FireTorsoEmitter",
+		"Postal2Game/P2Explosion", "Postal2Game/P2Pawn", "Postal2Game/P2PowerupPickup", "Postal2Game/P2Projectile",
+		"Postal2Game/P2Weapon", "Postal2Game/ShockerSteamEmitter", "Postal2Game/xCatSilencer",
+		"Postal2Holidays/BoneExplosion", "Postal2Holidays/SkeletonProjectileZombie",
+	};
+
 	void ReadDefaults( BaseFileSystem files )
 	{
 		bool NeedsDefaults( KeyValuePair<string, Entry> pair )
 		{
 			if ( pair.Value.Export.Size == 0 ) return false;
-			if ( pair.Key is "Postal2Game/P2PowerupPickup" or "Postal2Game/DayBlocker" ) return true;
-			if ( pair.Value.Parent == "Postal2Game/xCatSilencer" ) return true;
-			if ( pair.Key is "AWEffects/VomitSplatMaker" or "AWEffects/VomitSplat" ) return true;
-			if ( pair.Key is "BasePeople/VomitProjectile" or "PLFX/PLVomitProjectile" or "Postal2Holidays/SkeletonProjectileZombie" or "FX/VomitExplosion" or "Postal2Holidays/BoneExplosion" ) return true;
-			if ( pair.Key is "BasePeople/BloodSpoutFeeder" or "BasePeople/ThroatBloodSpoutFeeder" or "Postal2Game/BloodExplosionSplat" or "FX/StumpBlood" or "FX/PoppedHeadEffects" or "FX/BloodPuddle" or "Postal2Game/BloodDripSplat" or "FX/BodyEffects" or "FX/PuncturedHeadEffects" or "Inventory/BouncyProjectile" ) return true;
-			if ( pair.Key is "BaseFX/MeatExplosion" or "Postal2Game/ShockerSteamEmitter" or "FX/UrineBodyFeeder" or "FX/BloodBodyFeeder" or "FX/UrinePuddleNoBubbles" ) return true;
-			if ( pair.Key is "PLInventory/DualWieldInv" or "PLInventory/DualWieldPickup" ) return true;
-			if ( pair.Key.Equals( "Inventory/CatInv", StringComparison.OrdinalIgnoreCase ) || pair.Key == "Inventory/CatPickup" ) return true;
-			if ( pair.Key is "Postal2Game/BloodMachineGunSplat" or "BaseFX/BulletHitPack" or "BaseFX/Splat" or "FX/PistolBulletSplat" or "FX/MachineGunBulletSplat" or "FX/ShotGunBulletSplat"
-				or "FX/BulletSparkPack" or "FX/PistolBulletHitPack" or "FX/MachinegunBulletHitPack" or "FX/ShotgunBulletHitPack" or "FX/RifleBulletHitPack" or "FX/SmokeHitPuff" ) return true;
-			if ( pair.Key is "Postal2Game/xCatSilencer" or "Postal2Game/AnimalPawn" or "People/AWCatController" or "People/CatPawn" or "AWPStuff/CatRocketPawn" or "Inventory/CatRocket" or "AWPStuff/CatRocket2" or "People/CatGrenadePawn" or "Engine/Pawn" or "FPSGame/FPSPawn" or "Inventory/xCatGrenadeProjectile" or "EDStuff/CatRocketGrenade" or "AWPStuff/NukeProjectile" or "AWPStuff/NukeSeekingProjectile" or "AWPStuff/MiniNukeExplosion" or "FX/RocketExplosion" or "FX/DynamicFireStarterRing" or "FX/FirePillar" or "FX/NapalmExplosion" or "FX/FireNapalmPuddle" or "FX/MolotovExplosion" or "Inventory/MolotovProjectile" or "Inventory/MolotovAltProjectile" ) return true;
-			if ( pair.Key is "FX/ChemPillar" or "FX/PlagueExplosion" or "Inventory/PlagueProjectile" or "Inventory/PlagueBounceProjectile" ) return true;
-			if ( pair.Key is "AWPStuff/FlameProjectile" or "AWPStuffToo/DynamicFireStarterRingSmall" or "FX/FireStarterRing" or "FX/FirePuddle" ) return true;
-			if ( pair.Key is "AWInventory/GaryHeadProjectile" or "AWInventory/GaryHeadHomingProjectile" or "AWInventory/GaryHeadBurnProjectile" ) return true;
-			if ( pair.Key is "BaseFX/Anth" or "FX/AnthBall" or "FX/AnthCloud" or "FX/AnthPuff" ) return true;
-			if ( pair.Key is "Postal2Game/FireTorsoEmitter" or "BaseFX/FireEmitter" or "FX/FireMatch" or "EDStuff/DynamiteExplosion" or "EDStuff/DynamiteProjectile" or "EDStuff/DynamiteAltProjectile" ) return true;
-			if ( pair.Key is "FX/FireNapalmStreak" or "FX/FireStreak" or "FX/NapalmPourFeeder" or "FX/FluidTrail" or "FX/FireStarterFollow" or "FX/NapalmStarterFollow" or "FX/NapalmTrail" or "FX/GasTrail" or "FX/FluidPosFeeder" or "FX/FluidFeeder" or "FX/GasPourFeeder" or "FX/PukePourFeeder" or "FX/UrinePourFeeder" or "FX/GasPuddle" or "FX/FluidPuddle" or "FX/UrinePuddle" or "FX/SteamEmitter" or "FX/FluidPourFeeder" or "Inventory/NapalmProjectile" or "Inventory/BoxLauncherProjectile" or "EDStuff/GrenadeLauncherProjectile" or "Inventory/LauncherSeekingProjectile" or "Inventory/LauncherSeekingProjectileTrad" or "PLInventory/EnsmallenHelper" ) return true;
-			if ( pair.Key is "PLGame/PLHud" or "Inventory/MrDKNadeExplosion" or "PLInventory/FGrenadeExplosion" or "FX/GrenadeExplosion" or "BaseFX/Explosion" or "Postal2Game/P2Explosion" ) return true;
-			if ( pair.Key is "AWInventory/ProjectileAlert" or "AWInventory/MacheteProjectile" or "Inventory/GrenadeProjectile" or "AWInventory/AWGrenadeProjectile" or "AWInventory/AWGrenadeAltProjectile" or "Inventory/GrenadeAltProjectile" or "Inventory/MrDKNadeProjectile" or "Inventory/MrDKNadeAltProjectile" or "PLInventory/FGrenadeProjectile" or "PLInventory/FGrenadeAltProjectile" ) return true;
-			if ( pair.Key is "Inventory/CowHeadProjectile" or "Inventory/ScissorsProjectile" or "Inventory/ScissorsAltProjectile" or "Engine/Projectile" or "Engine/InventoryAttachment" or "Engine/KActor" or "Postal2Game/P2Pawn" or "Engine/Actor" ) return true;
-			if ( pair.Key is "Engine/Pawn" or "Engine/Inventory" or "Engine/Weapon" or "Postal2Game/P2Weapon" or "AWInventory/ScytheProjectile" or "AWInventory/SledgeProjectile" or "Inventory/RifleProjectile" or "PLInventory/BeanBagGunProjectile" or "Inventory/LauncherProjectile" or "Postal2Game/P2Projectile" ) return true;
+			if ( DefaultClasses.Contains( pair.Key ) ) return true;
+			if ( string.Equals( pair.Value.Parent, "Postal2Game/xCatSilencer", StringComparison.OrdinalIgnoreCase ) ) return true;
+
 			var entry = pair.Value;
 			do
 			{

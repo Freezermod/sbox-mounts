@@ -9,10 +9,9 @@ public sealed class SourceParticleTravel : Component, ITargetedEffect
 	[Property] public float StartOffset { get; set; }
 	[Property] public float EndOffset { get; set; }
 
-	public void SetTarget( SceneAnchor target ) => SetEndPoint( target.Position );
-
-	internal void SetEndPoint( Vector3 end )
+	public void SetTarget( SceneAnchor target )
 	{
+		var end = target.Position;
 		var effect = GetComponent<ParticleEffect>( true );
 		var direction = (end - WorldPosition).Normal;
 		end += direction * EndOffset;

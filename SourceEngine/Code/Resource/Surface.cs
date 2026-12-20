@@ -9,7 +9,8 @@ internal sealed class SourceSurfaceLoader( SourceSurfaceDefinition definition, s
 		{
 			Description = $"{definition.Name} ({Host.Title}, {definition.SourcePath})",
 			Friction = parameters.Float( "friction" ),
-			Elasticity = parameters.Float( "elasticity" ),
+			// Source allows values above one, which add energy on every bounce in s&box.
+			Elasticity = parameters.Float( "elasticity" ).Clamp( 0f, 1f ),
 			Density = parameters.Float( "density" ),
 			Tags = definition.GameMaterial switch
 			{

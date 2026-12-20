@@ -6,6 +6,10 @@ public partial class ViewModel
 {
 	int[] _eventAttachments = [];
 	bool _attachmentsResolved;
+	Model _mergedModel;
+
+	/// <summary>A separate bone-merged mesh can supply the named ports missing from the animated mesh.</summary>
+	internal SkinnedModelRenderer MergedRenderer => _separateHands.IsValid() ? _separateHands.Renderer : null;
 
 	GameObject _muzzle;
 	GameObject _worldMuzzle;
@@ -21,7 +25,7 @@ public partial class ViewModel
 		{
 			// The event takes a weapon type and attachment name, or a one-based muzzle index.
 			var attachment = e.Options?.Split( ' ', StringSplitOptions.RemoveEmptyEntries ).ElementAtOrDefault( 1 );
-			MuzzleFlash( attachment is null ? EventAttachment( e.Options ) : Renderer.GetAttachmentObject( attachment ), WeaponEffects.FlashType( e.Options ) );
+			MuzzleFlash( attachment is null ? EventAttachment( e.Options ) : NamedAttachment( attachment ), WeaponEffects.FlashType( e.Options ) );
 		}
 		// CL_EVENT_MUZZLEFLASH0-3 imply attachments 1-4. Counter-Strike's option numbers its attachment instead.
 		else if ( AnimEvents.IsMuzzleFlash( e.Id ) )
@@ -38,11 +42,11 @@ public partial class ViewModel
 		else if ( e.Id == AnimEvents.EjectBrass1 )
 			EjectShell( new( WeaponEffects.ShellModel( int.TryParse( e.Options, out var shell ) ? shell : 0 ), null ), AttachmentObject( 1 ) );
 		else if ( _weapon is Weapon weapon && weapon.BrassForEvent( e ) is { } casing )
-			EjectShell( new( casing, null ), AttachmentObject( 1 ) );
+			EjectShell( new( casing, ShellAttachment ), ShellAttachment is null ? AttachmentObject( 1 ) : ShellEjectGameObject );
 	}
 
-	/// <summary>Titanfall's events name their attachment.</summary>
-	GameObject NamedAttachment( string name ) => name is not null && Renderer.Model.Attachments.All.Any( a => a.Name == name ) ? Renderer.GetAttachmentObject( name ) : null;
+	GameObject NamedAttachment( string name ) => name is null ? null
+		: Renderer.GetAttachmentObject( name ) ?? MergedRenderer?.GetAttachmentObject( name );
 
 	/// <summary>An event's attachment by its 1-based number, as Source's GetAttachment( int ) reads it.</summary>
 	GameObject EventAttachment( string option )
@@ -78,6 +82,9 @@ public partial class ViewModel
 	/// <summary>The muzzle where the world camera shows it, for tracers and projectiles.</summary>
 	public Vector3 WorldMuzzlePosition => _muzzle.IsValid() ? DrawnPosition( _muzzle ) : GameObject.WorldPosition;
 
+	/// <summary>Effects that stay on the gun share the viewmodel's depth layer.</summary>
+	internal GameObject MuzzleEffectAnchor => _muzzle.IsValid() ? EffectAnchor( _muzzle ) : null;
+
 	internal bool TryFinishShotEffects()
 	{
 		if ( _animation?.HasPendingEvent( "AE_CL_CREATE_PARTICLE_BRASS" ) == true ) return false;
@@ -89,7 +96,7 @@ public partial class ViewModel
 	{
 		foreach ( var (particle, attachment, end) in _worldParticles )
 		{
-			var pose = attachment is null ? null : Renderer.GetAttachment( attachment );
+			var pose = attachment is null ? null : Renderer.GetAttachment( attachment ) ?? MergedRenderer?.GetAttachment( attachment );
 			if ( end.HasValue )
 				MountedEffects.Spawn( particle, new Transform( pose.HasValue ? DrawnPoint( pose.Value.Position ) : GetTracerOrigin().Position ), _mount, end );
 			else if ( pose is { } port )
@@ -143,7 +150,7 @@ public partial class ViewModel
 		// Non-bullet weapons have muzzle flashes only when their sequence authors a particle.
 		if ( !weapon.IsValid() || (weapon is not BulletWeapon && particle is null)
 			|| weapon is BulletWeapon { Silenced: true } || GameObject.Tags.Has( "sniper_scoped" ) ) return;
-		if ( weapon.ViewMuzzleAttachment is { } port ) attachment = Renderer.GetAttachmentObject( port ) ?? attachment;
+		if ( weapon.ViewMuzzleAttachment is { } port ) attachment = NamedAttachment( port ) ?? attachment;
 		attachment ??= _muzzle;
 		type ??= _flashType ?? weapon.Setup.FlashType;
 		if ( !attachment.IsValid() ) return;
@@ -182,12 +189,12 @@ public partial class ViewModel
 	/// <summary>Resolved once per model, after the renderer has built its attachment objects.</summary>
 	void ResolveAttachments()
 	{
-		if ( _attachmentsResolved ) return;
+		var merged = MergedRenderer;
+		if ( _attachmentsResolved && _mergedModel == merged?.Model ) return;
+		_mergedModel = merged?.Model;
 		_attachmentsResolved = true;
 		// Source's default muzzle is attachment 1; muzzle events may name another.
-		_muzzle = MuzzleAttachment is null ? (NamedAttachment( "muzzle_flash" ) ?? AttachmentObject( 0 )) : Renderer.GetAttachmentObject( MuzzleAttachment );
-		ShellEjectGameObject = ShellAttachment is null ? (NamedAttachment( "shell" ) ?? AttachmentObject( 1 )) : Renderer.GetAttachmentObject( ShellAttachment );
+		_muzzle = MuzzleAttachment is null ? (NamedAttachment( "muzzle_flash" ) ?? AttachmentObject( 0 )) : NamedAttachment( MuzzleAttachment );
+		ShellEjectGameObject = ShellAttachment is null ? (NamedAttachment( "shell" ) ?? AttachmentObject( 1 )) : NamedAttachment( ShellAttachment );
 	}
-
-	/// <summary>The only entry point for the replacement hands; they configure themselves whenever the model changes.</summary>
 }

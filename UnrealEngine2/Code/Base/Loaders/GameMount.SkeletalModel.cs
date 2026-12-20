@@ -24,6 +24,7 @@ public abstract partial class GameMount
 	{
 		[VertexLayout.Position] public Vector3 Position;
 		[VertexLayout.Normal] public Vector3 Normal;
+		[VertexLayout.Tangent] public Vector4 Tangent;
 		[VertexLayout.TexCoord] public Vector2 Uv;
 		[VertexLayout.BlendIndices] public Color32 Bones;
 		[VertexLayout.BlendWeight] public Color32 Weights;
@@ -196,7 +197,7 @@ public abstract partial class GameMount
 					uint n = BitConverter.ToUInt32( data, point + 12 );
 					var normal = new Vector3( (n & 1023) - 511f, ((n >> 10) & 1023) - 511f, ((n >> 20) & 1023) - 511f );
 					vertex.Position = basis * ToEngine( (position - source.Origin) * source.Scale ) * unitsToInches;
-					vertex.Normal = basis * ToEngine( normal / source.Scale ).Normal;
+					(vertex.Normal, vertex.Tangent) = VertexFrame( basis * ToEngine( normal / source.Scale ).Normal );
 					point += 16;
 					int count = (kind & 7) + 1;
 					for ( int j = 0; j < count; j++, offset += 4 )

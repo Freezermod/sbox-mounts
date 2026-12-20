@@ -42,6 +42,9 @@ public partial class ViewModel : BaseWeaponModel
 	[Property] public string Reload { get; set; } = "reload";
 	[Property] public string EmptyIdle { get; set; }
 	[Property] public float ReloadPlaybackRate { get; set; } = 1;
+	[Property] public bool UseScriptReloadSound { get; set; } = true;
+	/// <summary>Replace this animation sound with the item's reload sound at the authored frame.</summary>
+	[Property] public string ReloadSoundEvent { get; set; }
 	[Property] public bool UseEmptyReload { get; set; }
 	[Property] public string ReloadInsert { get; set; }
 	[Property] public string ReloadEnd { get; set; }
@@ -214,6 +217,7 @@ public partial class ViewModel : BaseWeaponModel
 		go.NetworkMode = NetworkMode.Never;
 		var arms = go.AddComponent<SkinnedModelRenderer>();
 		arms.UseAnimGraph = false;
+		arms.CreateAttachments = MuzzleAttachment is not null || ShellAttachment is not null;
 		arms.BoneMergeTarget = Renderer;
 		arms.RenderType = ModelRenderer.ShadowRenderType.Off;
 		arms.RenderOptions.Game = visible && Renderer.RenderOptions.Game;
@@ -229,6 +233,9 @@ public partial class ViewModel : BaseWeaponModel
 	protected override void OnUpdate()
 	{
 		if ( !Renderer.IsValid() || !Renderer.SceneModel.IsValid() ) return;
+		// Merge bones at their authored scale. Last frame's lens stretch would skew
+		// child bones as the camera turns. ApplyLens restores it after animation.
+		WorldScale = Vector3.One;
 		ConfigureSequences();
 		UpdateMirror();
 		var data = WeaponSetup.Of( _weapon )?.Data;
@@ -331,7 +338,7 @@ public partial class ViewModel : BaseWeaponModel
 
 	internal bool Mirrored => Renderer.IsValid() && Renderer.GameObject.LocalScale.y < 0;
 
-	/// <summary>Counter-Strike hides the viewmodel, hands included, while looking through a scope.</summary>
+	/// <summary>Hide the viewmodel, hands included, while looking through a scope.</summary>
 	void UpdateScopeVisibility()
 	{
 		var scoped = GameObject.Tags.Has( "sniper_scoped" );
@@ -346,8 +353,9 @@ public partial class ViewModel : BaseWeaponModel
 	/// <summary>Places the animated attachment at the viewmodel's final transform for this frame.</summary>
 	internal Vector3 DrawnPosition( GameObject attachment )
 	{
-		if ( !Renderer.IsValid() || attachment.Parent != Renderer.GameObject
-			|| Renderer.GetAttachment( attachment.Name ) is not { } pose ) return attachment.WorldPosition;
+		var mesh = attachment.Parent == Renderer?.GameObject ? Renderer : MergedRenderer;
+		if ( !mesh.IsValid() || attachment.Parent != mesh.GameObject || mesh.GetAttachment( attachment.Name ) is not { } pose )
+			return attachment.WorldPosition;
 		return DrawnPoint( pose.Position );
 	}
 
@@ -544,8 +552,9 @@ public partial class ViewModel : BaseWeaponModel
 
 	void PlayReloadSound( string clip )
 	{
-		if ( Sounds.WeaponSound( _weapon, "reload" ) is { } sound && _animation?.PlaysSound( clip, sound ) != true )
-			Sounds.PlayWeaponSound( _weapon, sound );
+		if ( !UseScriptReloadSound || Sounds.WeaponSound( _weapon, "reload" ) is not { } sound ) return;
+		if ( ReloadSoundEvent is not null ) _animation?.OverrideSound( ReloadSoundEvent, sound );
+		if ( _animation?.PlaysSound( clip, sound ) != true ) Sounds.PlayWeaponSound( _weapon, sound );
 	}
 
 	public override void OnReloadFinish()

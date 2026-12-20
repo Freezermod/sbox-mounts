@@ -35,10 +35,9 @@ partial class MapLoader
 		};
 		content.Tags.Add( "skybox" );
 		content.Tags.Add( "source1_skybox3d" );
-		var (surfaces, _, aggregates) = BuildWorldModel( bsp, skybox: true );
-		if ( surfaces is not null )
-			content.AddComponent<ModelRenderer>().Model = surfaces;
-		foreach ( var aggregate in aggregates )
+		var model = BuildWorldModel( bsp, skybox: true );
+		model.AddRenderers( content, Color.White );
+		foreach ( var aggregate in model.Aggregates )
 		{
 			var child = new GameObject( true, aggregate.Model.ResourceName )
 			{

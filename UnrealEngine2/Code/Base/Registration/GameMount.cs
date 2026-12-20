@@ -65,7 +65,7 @@ public abstract partial class GameMount : BaseGameMount
 			string name = System.IO.Path.GetFileNameWithoutExtension( path );
 			string editionOwner = root.Length == 0 ? name : $"{root}/{name}";
 			string sounds = null, editionSounds = null, models = null, editionModels = null, textures = null;
-			if ( first && pattern == "*.u" && name == "Engine" ) ReadAmbientDefaults( stream, package );
+			if ( first && pattern == "*.u" && name.Equals( "Engine", StringComparison.OrdinalIgnoreCase ) ) ReadAmbientDefaults( stream, package );
 			if ( first && pattern == "*.u" ) RegisterScriptPackage( context, name, path, stream, package );
 			Dictionary<int, UnrealPackage.Export> meshPhysics = null;
 			for ( int i = 0; i < package.Exports.Length; i++ )

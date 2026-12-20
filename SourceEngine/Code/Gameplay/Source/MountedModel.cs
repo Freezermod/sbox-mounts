@@ -16,6 +16,8 @@ public sealed class MountedModel : Component
 	[Property] public string FallbackModelPath { get; set; }
 	[Property] public SkinnedModelRenderer Renderer { get; set; }
 	[Property] public ModelCollider Collider { get; set; }
+	/// <summary>Single-body props inherit their physics settings from the mounted model.</summary>
+	[Property] public Rigidbody PropBody { get; set; }
 	string _loadError;
 	BoxCollider _bounds;
 
@@ -117,6 +119,17 @@ public sealed class MountedModel : Component
 	void AssignCollider( Model model )
 	{
 		Collider.Model = model;
+		// Like Prop, keep these on the component so they survive freezing and unfreezing.
+		if ( PropBody.IsValid() && model.Physics?.Parts is [var part] )
+		{
+			PropBody.MassOverride = part.Mass;
+			PropBody.LinearDamping = part.LinearDamping;
+			PropBody.AngularDamping = part.AngularDamping;
+			PropBody.OverrideMassCenter = part.OverrideMassCenter;
+			PropBody.MassCenterOverride = part.MassCenterOverride;
+			PropBody.GravityScale = part.GravityScale;
+		}
+
 		if ( model.Physics?.Parts.Count > 0 )
 		{
 			if ( _bounds.IsValid() ) _bounds.Destroy();

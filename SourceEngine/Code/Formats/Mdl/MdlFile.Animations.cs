@@ -567,7 +567,7 @@ internal sealed partial class MdlFile
 				(metadata.Movement, metadata.GroundSpeed) = GroundMotion( source, index, null );
 				if ( !metadata.Movement.IsNearlyZero() )
 					(metadata.MovementPath, metadata.MovementYaw) = MovementPath( source, index, frameCount, metadata.Movement );
-				var ramp = delta ? null : PoseBlend( source, index );
+				var ramp = PoseBlend( source, index );
 				if ( delta && IsBlendGrid( source, index ) )
 					metadata.IkTargets = LayerLocks( source, index );
 				else if ( !delta || (sequence.NumIkRules > 0 && metadata.Activity?.StartsWith( "ACT_VM_" ) == true) )
@@ -575,7 +575,13 @@ internal sealed partial class MdlFile
 				var mask = BoneMask( source, index, metadata.IkTargets );
 				masked = mask >= 0;
 				metadata.BoneMask = masked ? $"weights/{mask}" : null;
-				if ( masked ) metadata.PoseBlend = ramp;
+				if ( masked )
+				{
+					// A delta gesture can layer absolute poses onto selected bones (e.g. TF2 reloads).
+					// Play those through the mask and keep the remaining motion additive.
+					metadata.Delta = false;
+					metadata.PoseBlend = ramp;
+				}
 				var deltaLayers = DeltaLayers( source, index );
 				liveLayers = delta ? [] : deltaLayers.Where( layer => IsBlendGrid( layer.Source, layer.Index )
 					&& (layer.Source.Sequences[layer.Index].Flags & SequencePost) != 0 ).ToHashSet();
@@ -601,7 +607,7 @@ internal sealed partial class MdlFile
 				liveLayers.ExceptWith( bakedLayers );
 				metadata.AdditiveLayers = deltaLayers.Where( x => !bakedLayers.Contains( x ) && (!masked || IsBlendGrid( x.Source, x.Index )) ).Select( x => x.Source.SequenceName( x.Index ) )
 					.Where( x => !string.IsNullOrWhiteSpace( x ) ).Distinct().ToArray();
-				if ( masked && deltaLayers.Any( x => !IsBlendGrid( x.Source, x.Index ) && ReachesPast( x.Source, x.Index, boneMasks[mask].Weights ) ) )
+				if ( masked && (delta || deltaLayers.Any( x => !IsBlendGrid( x.Source, x.Index ) && ReachesPast( x.Source, x.Index, boneMasks[mask].Weights ) )) )
 				{
 					// The clip of a masked sequence has its delta layers baked in on the bones it weights. What they
 					// do to the other bones would be lost behind the mask, so it is offered as an additive clip of its own.
@@ -624,7 +630,7 @@ internal sealed partial class MdlFile
 					&& metadata.Activity.EndsWith( "_LAYER" ) && sequenceSlots.TryGetValue( "idle", out var idleSlot )
 					? new[] { sequences[idleSlot] } : null;
 				names.Add( name );
-				result.Add( new( name, rate, looping, frameCount, () => Bake( source, index, frameCount, null, NoParameters, masked, underlying: actionBase ), metadata, Delta: delta ) );
+				result.Add( new( name, rate, looping, frameCount, () => Bake( source, index, frameCount, null, NoParameters, masked, underlying: actionBase ), metadata, Delta: metadata.Delta ) );
 				if ( liveLayers.Count > 0 )
 					AddUnlayeredClip( name, rate, looping, frameCount, () => Bake( source, index, frameCount, null, NoParameters, masked, omit: liveLayers, underlying: actionBase ) );
 			}
@@ -683,7 +689,7 @@ internal sealed partial class MdlFile
 
 			// Cells that share an animation are the same clip unless a layer could tell them apart.
 			var sameAnimation = sequence.NumAutoLayers == 0 && autoplay.Count == 0 ? new Dictionary<int, string>() : null;
-			var delta = (sequence.Flags & SequenceDelta) != 0;
+			var delta = metadata.Delta;
 			var clips = new string[width * height];
 			var movement = new Vector3[clips.Length];
 			var speeds = new float[clips.Length];
@@ -801,13 +807,14 @@ internal sealed partial class MdlFile
 			if ( depth > MaxLayerDepth || (uint)index >= source.Sequences.Length )
 				return weights;
 			var sequence = source.Sequences[index];
-			if ( (sequence.Flags & SequenceDelta) != 0 )
-				return weights;
-			for ( var bone = 0; bone < weights.Length; bone++ )
+			if ( (sequence.Flags & SequenceDelta) == 0 )
 			{
-				var mapped = source.BoneMap[bone];
-				if ( mapped >= 0 )
-					weights[bone] = source.Weight( index, mapped );
+				for ( var bone = 0; bone < weights.Length; bone++ )
+				{
+					var mapped = source.BoneMap[bone];
+					if ( mapped >= 0 )
+						weights[bone] = source.Weight( index, mapped );
+				}
 			}
 			if ( sequence.NumAutoLayers is < 0 or > 64 )
 				return weights;
@@ -896,18 +903,21 @@ internal sealed partial class MdlFile
 		}
 
 		// The bone mask for a sequence that poses only part of the skeleton, or -1 when it needs none:
-		// a delta sequence is baked already scaled by its weights, and full weights mask nothing.
+		// Pure deltas apply their weights when baked. Only absolute poses need a mask.
 		private int BoneMask( AnimationSource source, int index, SourceModelSequenceData.IkTarget[] targets )
 		{
-			if ( (source.Sequences[index].Flags & SequenceDelta) != 0 )
+			var sequence = source.Sequences[index];
+			if ( (sequence.Flags & SequenceDelta) != 0 && sequence.NumAutoLayers == 0 )
 				return -1;
 			var weights = AbsoluteWeights( source, index, 0 );
 			var partial = false;
+			var posed = false;
 			for ( var bone = 0; bone < weights.Length; bone++ )
 			{
 				partial |= source.BoneMap[bone] >= 0 && weights[bone] < 1;
+				posed |= weights[bone] > 0;
 			}
-			if ( !partial )
+			if ( !partial || (!posed && (sequence.Flags & SequenceDelta) != 0) )
 				return -1;
 			var names = targets.Select( t => t.TargetBone ).ToArray();
 			var existing = boneMasks.FindIndex( x => x.Weights.AsSpan().SequenceEqual( weights ) && x.Targets.AsSpan().SequenceEqual( names ) );
@@ -1035,7 +1045,7 @@ internal sealed partial class MdlFile
 		private BakedClip Bake( AnimationSource source, int index, int frameCount, (int X, int Y)? cell, Dictionary<string, float> parameters, bool masked = false, bool solveIk = true, HashSet<(AnimationSource, int)> omit = null, (AnimationSource Source, int Index, string Name)[] underlying = null )
 		{
 			decoded.Clear();
-			var delta = underlying is null && (source.Sequences[index].Flags & SequenceDelta) != 0;
+			var delta = !masked && underlying is null && (source.Sequences[index].Flags & SequenceDelta) != 0;
 			var buffers = new PoseBuffers( bind.Length );
 			var frames = new Transform[frameCount][];
 			// Appending IK targets or ground contacts copies the pose into the output frame.
@@ -1145,7 +1155,7 @@ internal sealed partial class MdlFile
 					return null;
 				blend = ramp;
 			}
-			return blend.HasValue && !source.BoneMap.Any( bone => bone >= 0 && source.Weight( index, bone ) > 0 ) ? blend : null;
+			return blend.HasValue && ((sequence.Flags & SequenceDelta) != 0 || !source.BoneMap.Any( bone => bone >= 0 && source.Weight( index, bone ) > 0 )) ? blend : null;
 		}
 
 		private void AddLayers( Transform[] pose, PoseBuffers buffers, AnimationSource source, int index, float cycle, float weight, int depth, bool local, Dictionary<string, float> parameters, bool[] covered = null, List<IkRule>[] ik = null, bool deltasOnly = false, HashSet<(AnimationSource, int)> omit = null )
@@ -1169,7 +1179,13 @@ internal sealed partial class MdlFile
 					var driven = (flags & LayerPose) != 0;
 					var position = driven ? ParameterValue( source, BinaryPrimitives.ReadInt16LittleEndian( layer[2..] ), parameters ) : cycle;
 					if ( position < blend.Start || position >= blend.End )
-						continue;
+					{
+						// A masked pose fades at playback. Its boundary frames must still contain
+						// the arm pose, otherwise interpolation pulls the arms toward bind pose.
+						if ( covered is null || driven || sequence.NumAutoLayers != 1 || blend.End <= blend.Start )
+							continue;
+						position = Math.Clamp( position, blend.Start, blend.End );
+					}
 					var ramp = blend.Weight( position );
 					if ( (flags & LayerCrossfade) != 0 && position > blend.Tail )
 						layerWeight = ramp * weight / (1 - weight + ramp * weight);
@@ -1178,7 +1194,7 @@ internal sealed partial class MdlFile
 					else
 						layerWeight = weight * ramp;
 					if ( !driven )
-						layerCycle = (cycle - blend.Start) / (blend.End - blend.Start);
+						layerCycle = (position - blend.Start) / (blend.End - blend.Start);
 				}
 				int child = BinaryPrimitives.ReadInt16LittleEndian( layer );
 				if ( Defined( source, child ) is not { } resolved || omit?.Contains( resolved ) == true )

@@ -105,7 +105,8 @@ public abstract partial class GameMount
 				for ( int i = 0; i < vertices.Length; i++ )
 				{
 					var wedge = source.Wedges[i];
-					vertices[i] = new SkinVertex { Position = Position( wedge.Point ), Normal = Normal( wedge.Point ), Uv = wedge.Uv, Weights = new( 255, 0, 0, 0 ) };
+					vertices[i] = new SkinVertex { Position = Position( wedge.Point ), Uv = wedge.Uv, Weights = new( 255, 0, 0, 0 ) };
+					(vertices[i].Normal, vertices[i].Tangent) = VertexFrame( Normal( wedge.Point ) );
 					bounds = bounds.AddPoint( vertices[i].Position );
 				}
 				mesh.CreateVertexBuffer<SkinVertex>( vertices.Length, vertices );

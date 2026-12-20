@@ -414,7 +414,10 @@ public sealed partial class MountedPawn : BaseNpc, Component.IDamageable
 				Renderer.Animation.Parameters.TrySet( "pistol_aim", pose );
 			}
 			if ( Animal ) Renderer.Animation.Parameters.TrySet( "airborne", !Animation.IsGrounded );
-			Renderer.Animation.Parameters.TrySet( "move_groundspeed", Animation.MoveVelocity.WithZ( 0 ).Length );
+			var velocity = Animation.MoveVelocity.WithZ( 0 );
+			Renderer.Animation.Parameters.TrySet( "move_groundspeed", velocity.Length );
+			if ( inventory.IsValid() && !Animal )
+				Renderer.Animation.Parameters.TrySet( "move_side", velocity.Normal.Dot( Renderer.WorldRotation.Left ) );
 			float yaw = Renderer.WorldRotation.Yaw();
 			float delta = Angles.NormalizeAngle( yaw - lastYaw );
 			lastYaw = yaw;

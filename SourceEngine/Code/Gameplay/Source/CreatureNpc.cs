@@ -404,7 +404,7 @@ public class CreatureNpc : BaseNpc, Component.IPressable
 			// First sight only records the serial, so late joiners don't replay old gestures
 			if ( _observedGestures.TryGetValue( behaviour, out var seen ) && seen != behaviour.GestureSerial
 				&& !_animation.PlayGesture( behaviour.Gesture ) )
-				_animation.PlayOverlay( GestureLayer, behaviour.Gesture, restart: true );
+				_animation.PlayOverlay( GestureLayer, behaviour.Gesture, restart: true, loop: false );
 			_observedGestures[behaviour] = behaviour.GestureSerial;
 		}
 

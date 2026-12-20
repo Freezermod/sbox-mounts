@@ -19,7 +19,9 @@ internal sealed class SourceSceneSounds
 		input.CopyTo( buffer );
 		_data = buffer.ToArray();
 		int Int( int offset ) => BinaryPrimitives.ReadInt32LittleEndian( _data.AsSpan( offset, 4 ) );
-		if ( _data.Length < 20 || Int( 0 ) != 0x46495356 || Int( 4 ) != 2 ) return;
+		if ( _data.Length < 20 || Int( 0 ) != 0x46495356 || Int( 4 ) is not (2 or 3) ) return;
+		// Version 3 inserts the end time of the last speech before the sound count.
+		int countOffset = Int( 4 ) == 3 ? 8 : 4;
 		int scenes = Int( 8 ), strings = Int( 12 ), entries = Int( 16 );
 		if ( scenes < 0 || strings < 0 || 20L + 4L * strings > entries || entries + 16L * scenes > _data.Length ) return;
 
@@ -32,8 +34,8 @@ internal sealed class SourceSceneSounds
 			if ( offset >= 0 && size > 0 && (long)offset + size <= _data.Length )
 				_entries[unchecked((uint)Int( entry ))] = (offset, size);
 			int summary = Int( entry + 12 );
-			if ( summary < 0 || summary > _data.Length - 12 || Int( summary + 4 ) != 1 ) continue;
-			if ( StringAt( Int( summary + 8 ) ) is { Length: > 0 } sound )
+			if ( summary < 0 || summary > _data.Length - countOffset - 8 || Int( summary + countOffset ) != 1 ) continue;
+			if ( StringAt( Int( summary + countOffset + 4 ) ) is { Length: > 0 } sound )
 				_sounds[unchecked((uint)Int( entry ))] = (sound, Int( summary ) / 1000f);
 		}
 	}

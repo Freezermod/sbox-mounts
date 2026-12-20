@@ -42,6 +42,7 @@ public abstract partial class Projectile : Component
 	protected GameObject Visual { get; private set; }
 	protected SkinnedModelRenderer Renderer { get; private set; }
 	Vector3 _visualOffset;
+	GameObject _trail;
 	bool _trailAttached;
 
 	static (TypeDescription Type, WeaponProjectileAttribute Attribute) Definition( Kinds kind ) =>
@@ -178,12 +179,10 @@ public abstract partial class Projectile : Component
 	protected virtual void AttachTrail( Vector3 tail )
 	{
 		if ( string.IsNullOrWhiteSpace( TrailParticle ) ) return;
-		var trail = MountedEffects.Attach( TrailParticle, Visual, MountName, new Transform( tail ) );
-		if ( !trail.IsValid() ) return;
-		var linger = trail.AddComponent<TemporaryEffect>();
-		linger.BecomeOrphan = true;
-		linger.DestroyAfterSeconds = 0;
+		_trail = MountedEffects.Attach( TrailParticle, Visual ?? GameObject, MountName, new Transform( tail ) );
 	}
+
+	protected override void OnDestroy() => MountedEffects.StopEmission( _trail );
 
 	protected override void OnFixedUpdate()
 	{

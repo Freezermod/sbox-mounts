@@ -544,6 +544,11 @@ public class BulletWeapon : Weapon
 	protected override void ModifyCamera( CameraComponent camera, ref CameraView view )
 	{
 		base.ModifyCamera( camera, ref view );
+		ApplyZoom( camera, ref view );
+	}
+
+	protected virtual void ApplyZoom( CameraComponent camera, ref CameraView view )
+	{
 		if ( ZoomLevel <= 0 ) return;
 		if ( ZoomLevels is not { Count: > 0 } levels )
 		{

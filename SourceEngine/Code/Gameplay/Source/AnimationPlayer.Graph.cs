@@ -92,7 +92,8 @@ public sealed partial class AnimationPlayer
 			};
 			_overlays[name] = overlay;
 			var keys = SlotKeys( playable );
-			if ( UseBlendGrids && name != TimeControlledOverlay )
+			var sampled = TimeControlledOverlays.Contains( name );
+			if ( UseBlendGrids && !sampled )
 				foreach ( var axis in playable.Select( _sequences.Get ).Where( s => !s.Delta && HasGrid( s ) ).SelectMany( s => s.BlendAxes ) )
 					Parameter( axis );
 			var companions = playable.ToDictionary( x => x, x => _sequences.Get( x ).AdditiveLayers.Select( _sequences.Get )
@@ -102,7 +103,7 @@ public sealed partial class AnimationPlayer
 			overlayParameters.Add( (keys, builder.IdParameter( overlay.IdKey, keys ),
 				builder.AddControlParameter( overlay.WeightKey, GraphBuilder.NodeKind.Float, new() { DefaultFloat = 0, Min = 0, Max = 1 } ),
 				overlay.RateKeys.Select( key => builder.AddControlParameter( key, GraphBuilder.NodeKind.Float, new() { DefaultFloat = 1, Min = 0, Max = 4 } ) ).ToArray(),
-				name == TimeControlledOverlay ? builder.AddControlParameter( $"overlay_cycle:{name}", GraphBuilder.NodeKind.Float ) : null,
+				sampled ? builder.AddControlParameter( $"overlay_cycle:{name}", GraphBuilder.NodeKind.Float ) : null,
 				companions, name == SynchronizedOverlay || name == SynchronizedMovementOverlay) );
 		}
 
@@ -271,7 +272,7 @@ public sealed partial class AnimationPlayer
 			// as a one-shot fades out before its end and a caller may loop a non-looping clip.
 			// The inactive state must use the same pose space as the clips.
 			var additive = _sequences.Get( ClipOf( overlay.Keys[1] ) ).Delta;
-			var machine = Selector( overlay.Id, overlay.Keys, i =>
+			GraphBuilder.Node Pose( int i )
 			{
 				if ( i == 0 ) return additive ? builder.ZeroPose() : builder.ReferencePose();
 				var clip = ClipOf( overlay.Keys[i] );
@@ -283,7 +284,12 @@ public sealed partial class AnimationPlayer
 				var pose = UseBlendGrids && !sequence.Delta && HasGrid( sequence ) ? Grid( sequence, clip == unlayered )
 					: builder.Clip( ResolveClip( clip ), new() { Looping = true, SampleRootMotion = false } );
 				return builder.SpeedScale( pose, overlay.Rates[SlotOf( overlay.Keys[i] )] );
-			}, ( from, to ) => from == 0 || to == 0 ? 0 : 0.15f );
+			}
+			// Sampled clips already have an explicit time and weight. They don't need transitions
+			// between every pair of gestures, which can exceed the state machine's 64 states.
+			var machine = overlay.Cycle is not null
+				? builder.IdBasedSelector( overlay.Id, overlay.Keys.Select( ( key, i ) => (key, Pose( i )) ) )
+				: Selector( overlay.Id, overlay.Keys, Pose, ( from, to ) => from == 0 || to == 0 ? 0 : 0.15f ).Build();
 			layers.AddLayer( machine, new() { BlendMode = additive ? GraphBuilder.LayerBlendMode.Additive : GraphBuilder.LayerBlendMode.Overlay, Synchronized = overlay.Synchronized, IgnoreEvents = true, Weight = overlay.Weight, BoneMask = OverlayMask( builder, overlay.Keys, overlay.Id ) } );
 
 			// A masked clip's additive layers (the spine of an arm gesture, an aim matrix) play beside it, keyed by the overlay's selection

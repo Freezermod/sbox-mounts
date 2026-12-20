@@ -89,7 +89,7 @@ internal sealed partial class MapLoader : SceneLoader<SourceGameMount>
 			return;
 		}
 
-		var (surfaces, _, aggregates) = BuildWorldModel( bsp );
+		var model = BuildWorldModel( bsp );
 		var world = new GameObject( true, "worldspawn" );
 		world.AddComponent<MapClipRules>();
 		var geometry = new GameObject( true, "world" )
@@ -98,9 +98,8 @@ internal sealed partial class MapLoader : SceneLoader<SourceGameMount>
 			IsStatic = true
 		};
 		geometry.Tags.Add( "world" );
-		if ( surfaces is not null )
-			geometry.AddComponent<ModelRenderer>().Model = surfaces;
-		foreach ( var aggregate in aggregates )
+		model.AddRenderers( geometry, Color.White );
+		foreach ( var aggregate in model.Aggregates )
 		{
 			var child = new GameObject( true, aggregate.Model.ResourceName );
 			child.Parent = geometry;
@@ -115,7 +114,8 @@ internal sealed partial class MapLoader : SceneLoader<SourceGameMount>
 
 		var atmosphere = BuildFog( bsp, world );
 		BuildWater( bsp, geometry, atmosphere );
-		BuildWorldPhysics( bsp, geometry );
+		// Clips are siblings of the geometry so they don't inherit its world tag.
+		BuildWorldPhysics( bsp, geometry, clipParent: world );
 		var worldBrushes = GetModelBrushes( bsp, 0 );
 		BuildBrushLadders( bsp, world, worldBrushes );
 		AddShadowBlocker( BuildHiddenShadowModels( bsp, 0, worldBrushes ), geometry );

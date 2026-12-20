@@ -22,7 +22,7 @@ internal sealed partial class VtxFile
 	internal IReadOnlyList<LightingMesh> LightingMeshes { get; }
 
 	public VtxFile( Stream stream, MdlFile mdl, VvdFile vvd, int maxLods = 8, bool readLighting = false, bool topologyHeaders = false )
-		: this( stream, mdl, vvd, maxLods, readLighting, topologyHeaders, rejectSubdivision: topologyHeaders ) { }
+		: this( stream, mdl, vvd, maxLods, readLighting, topologyHeaders, mixedLayout: false ) { }
 
 	internal static VtxFile ReadMixedLayout( Stream stream, MdlFile mdl, VvdFile vvd, bool readLighting )
 	{
@@ -32,17 +32,17 @@ internal sealed partial class VtxFile
 		var start = stream.Position;
 		try
 		{
-			return new( stream, mdl, vvd, 8, readLighting, topologyHeaders: false );
+			return new( stream, mdl, vvd, 8, readLighting, topologyHeaders: false, mixedLayout: true );
 		}
 		catch ( InvalidDataException )
 		{
-			// Both versions use the same file header, and Jabroni ships both layouts.
+			// Both layouts use the same file header. Retry with the extra topology fields.
 			stream.Position = start;
-			return new( stream, mdl, vvd, 8, readLighting, topologyHeaders: true, rejectSubdivision: false );
+			return new( stream, mdl, vvd, 8, readLighting, topologyHeaders: true, mixedLayout: true );
 		}
 	}
 
-	private VtxFile( Stream stream, MdlFile mdl, VvdFile vvd, int maxLods, bool readLighting, bool topologyHeaders, bool rejectSubdivision )
+	private VtxFile( Stream stream, MdlFile mdl, VvdFile vvd, int maxLods, bool readLighting, bool topologyHeaders, bool mixedLayout )
 	{
 		if ( !stream.CanSeek )
 			throw new InvalidDataException( "VTX parsing requires a seekable stream." );
@@ -158,6 +158,8 @@ internal sealed partial class VtxFile
 							ReadStripHeaders<StripGroupHeader>( reader.BaseStream, topologyHeaders, mesh.NumStripGroups, stripGroup =>
 							{
 								var start = reader.BaseStream.Position;
+								if ( start + stripGroup.VertOffset < 0 || start + stripGroup.IndexOffset < 0 || start + stripGroup.StripOffset < 0 )
+									throw new InvalidDataException( "VTX strip group points before the start of the file." );
 								reader.BaseStream.Seek( start + stripGroup.VertOffset, SeekOrigin.Begin );
 								var verts = LumpReader<OptimizedVertex>.ReadLumpFromStream( reader.BaseStream, stripGroup.NumVerts );
 
@@ -175,13 +177,19 @@ internal sealed partial class VtxFile
 								var indices = LumpReader<ushort>.ReadLumpFromStream( reader.BaseStream, stripGroup.NumIndices );
 
 								reader.BaseStream.Seek( start + stripGroup.StripOffset, SeekOrigin.Begin );
+								// A wrong header stride can look like an empty strip. The strips must
+								// consume the group's raw indices in order, before triangle expansion.
+								var nextIndex = 0;
 								ReadStripHeaders<StripHeader>( reader.BaseStream, topologyHeaders, stripGroup.NumStrips, strip =>
 								{
 									if ( strip.IndexOffset < 0 || strip.NumIndices < 0 || strip.IndexOffset > indices.Length - strip.NumIndices
 										|| strip.VertOffset < 0 || strip.NumVerts < 0 || strip.VertOffset > verts.Length - strip.NumVerts )
 										throw new InvalidDataException( "VTX strip range is outside its strip group." );
+									if ( mixedLayout && strip.IndexOffset != nextIndex )
+										throw new InvalidDataException( "VTX strip indices are not contiguous." );
+									nextIndex = strip.IndexOffset + strip.NumIndices;
 									// Source only checks the tri-strip bit and draws everything else as a triangle list, so a strip with no flags set is a list.
-									if ( rejectSubdivision && strip.Flags == StripHeaderFlags.IsTriStrip )
+									if ( topologyHeaders && !mixedLayout && strip.Flags == StripHeaderFlags.IsTriStrip )
 										throw new NotSupportedException( "Subdivision quad strips are not supported." );
 									if ( strip.Flags is not (StripHeaderFlags.None or StripHeaderFlags.IsTriList or StripHeaderFlags.IsTriStrip) )
 										throw new InvalidDataException( "Unsupported VTX strip topology." );
@@ -211,6 +219,8 @@ internal sealed partial class VtxFile
 									indexCount += (int)count;
 									stripData.Add( (verts, indices, strip) );
 								} );
+								if ( mixedLayout && nextIndex != indices.Length )
+									throw new InvalidDataException( "VTX strips do not cover their strip group's indices." );
 							} );
 
 							meshData.IndexCount = indexCount - meshData.IndexOffset;

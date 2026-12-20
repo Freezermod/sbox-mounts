@@ -160,7 +160,7 @@ public class NpcAnimator : Component, BaseCombatWeapon.IEvents
 		_animation.EventFired += OnAnimationEvent;
 		_animation.PlaysEventSound = PlaysEventSound;
 		_animation.UseBlendGrids = true;
-		_animation.TimeControlledOverlay = WeaponActionLayer;
+		_animation.TimeControlledOverlays = [WeaponActionLayer];
 		_animation.SynchronizedOverlay = UpperLayer;
 		_animation.SynchronizedMovementOverlay = MovingUpperLayer;
 		_animation.Gestures = _sequences.All.Where( s => s.Delta && s.Activity?.Contains( "FLINCH", StringComparison.Ordinal ) == true ).Select( s => s.Name ).Concat( _layers.Shots.SelectMany( x => x ) ).Where( x => x is not null ).Distinct().ToArray();

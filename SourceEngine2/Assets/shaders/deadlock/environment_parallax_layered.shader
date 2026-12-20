@@ -1,16 +1,11 @@
 import sbox.surface.v1;
 
-public struct LightmapUvs
-{
-	public float2 LightmapUv : TEXCOORD3;
-}
-
 #include "lightmap.slangh"
 
-[VertexLayout( VertexLayout.Common ), Stream( Stream.SecondaryUv ), ShaderFlag( "NeedsLightProbe" ), ShaderFlag( "SupportsLightmapping" )]
+[VertexLayout( VertexLayout.Common ), Stream( Stream.SecondaryUv ), Stream( Stream.Color ), ShaderFlag( "NeedsLightProbe" ), ShaderFlag( "SupportsLightmapping" )]
 public struct EnvironmentParallaxLayered : ISurface
 {
-	typealias Varyings = LightmapUvs;
+	typealias Varyings = WorldVaryings;
 
 	[Srgb, ParameterKey( "Color" )] Texture2D FrontColor;
 	[Srgb] Texture2D Color2;
@@ -67,6 +62,11 @@ public struct EnvironmentParallaxLayered : ISurface
 		return ( useSecondary ? i.Uv2 : i.Uv ) - view * ( offset / ( 1024 * max( dot( i.View, i.Normal ), 0.001 ) ) );
 	}
 
+	public void Vertex( inout WorldVertexInput v, inout Varyings values )
+	{
+		values.Paint.rgb = EnvironmentPaint( values );
+	}
+
 	public float4 Shade<L : ISurfaceLighting>( SurfaceInput<Varyings> i, L lighting, inout SurfaceOutput o )
 	{
 		Evaluate( i, o );
@@ -85,9 +85,10 @@ public struct EnvironmentParallaxLayered : ISurface
 		float middle = i.Sample( Mask2, uv2 ).r;
 		float4 layer2 = i.Sample( Color2, uv2 );
 		float4 layer3 = i.Sample( Color3, uv3 );
-		float3 frontColor = LayerColor( i.Sample( FrontColor, i.Uv ).rgb, AlbedoContrastSaturationBrightness1, i.VertexTint.rgb, VertexColorStrength1 );
-		float3 middleColor = LayerColor( layer2.rgb, AlbedoContrastSaturationBrightness2, i.VertexTint.rgb, VertexColorStrength2 );
-		float3 backColor = LayerColor( layer3.rgb, AlbedoContrastSaturationBrightness3, i.VertexTint.rgb, VertexColorStrength3 );
+		float3 tint = i.VertexTint.rgb * i.Varyings.Paint.rgb;
+		float3 frontColor = LayerColor( i.Sample( FrontColor, i.Uv ).rgb, AlbedoContrastSaturationBrightness1, tint, VertexColorStrength1 );
+		float3 middleColor = LayerColor( layer2.rgb, AlbedoContrastSaturationBrightness2, tint, VertexColorStrength2 );
+		float3 backColor = LayerColor( layer3.rgb, AlbedoContrastSaturationBrightness3, tint, VertexColorStrength3 );
 		o.Albedo = lerp( lerp( backColor, middleColor, middle ), frontColor, front );
 		float3 emission2 = SrgbGammaToLinear( EmissiveTint2 ) * layer2.a * EmissiveLevel2;
 		float3 emission3 = SrgbGammaToLinear( EmissiveTint3 ) * layer3.a * EmissiveLevel3;

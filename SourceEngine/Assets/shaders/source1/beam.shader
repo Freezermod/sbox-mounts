@@ -1,9 +1,10 @@
-// HEADER: Description = "Source 1 additive beam";
+// HEADER: Description = "Source 1 beam";
 
 #include "sbox/pass.slangh"
 
 Mode( Forward );
 Feature( F_SOURCE_IGNORE_Z, 0..1, "Source 1" );
+Feature( F_SOURCE_REFRACT, 0..1, "Source 1" );
 
 #include "sbox/shared.slangh"
 
@@ -35,6 +36,13 @@ struct PixelInput
 #if ( PROGRAM == VFX_PROGRAM_PS )
 DynamicCombo( D_SOURCE_ALPHA_BLEND, 0..1, Sys( ALL ) );
 StaticCombo( S_SOURCE_IGNORE_Z, F_SOURCE_IGNORE_Z, Sys( ALL ) );
+StaticCombo( S_SOURCE_REFRACT, F_SOURCE_REFRACT, Sys( ALL ) );
+#if S_SOURCE_REFRACT
+	BoolAttribute( bWantsFBCopyTexture, true );
+	Texture2D g_tSourceScene < Attribute( "FrameBufferCopyTexture" ); SrgbRead( false ); >;
+	SamplerState g_sClamp < Filter( TRILINEAR ); AddressU( CLAMP ); AddressV( CLAMP ); >;
+	float g_flSourceRefractAmount < Default( 2 ); >;
+#endif
 CreateInputTexture2D( TextureColor, Srgb, 8, "", "_color", "Material", Default4( 1, 1, 1, 1 ) );
 Texture2D g_tColor < Channel( RGBA, Box( TextureColor ), Srgb ); SrgbRead( false ); OutputFormat( BC7 ); >;
 bool g_bSourceSrgb < Default( 1 ); >;
@@ -45,7 +53,7 @@ RenderState( DepthEnable, !S_SOURCE_IGNORE_Z );
 RenderState( DepthWriteEnable, false );
 RenderState( BlendEnable, true );
 RenderState( SrcBlend, SRC_ALPHA );
-#if D_SOURCE_ALPHA_BLEND
+#if D_SOURCE_ALPHA_BLEND || S_SOURCE_REFRACT
 	RenderState( DstBlend, INV_SRC_ALPHA );
 #else
 	RenderState( DstBlend, ONE );
@@ -54,7 +62,13 @@ RenderState( SrcBlend, SRC_ALPHA );
 [shader( "pixel" )] float4 MainPs( PixelInput i ) : SV_Target0
 {
 	float4 color = g_tColor.Sample( Bindless::GetSampler( SamplerIndex ), i.UV );
-	if ( g_bSourceSrgb ) color.rgb = SrgbGammaToLinear( color.rgb );
-	return color * i.Color;
+	#if S_SOURCE_REFRACT
+		float2 offset = (color.xy * 2 - 1) * g_flSourceRefractAmount * i.Color.a;
+		float2 uv = saturate( CalculateViewportUv( i.Position.xy ) + offset ) * g_vFrameBufferCopyInvSizeAndUvScale.zw;
+		return float4( g_tSourceScene.SampleLevel( g_sClamp, uv, 0 ).rgb, i.Color.a );
+	#else
+		if ( g_bSourceSrgb ) color.rgb = SrgbGammaToLinear( color.rgb );
+		return color * i.Color;
+	#endif
 }
 #endif

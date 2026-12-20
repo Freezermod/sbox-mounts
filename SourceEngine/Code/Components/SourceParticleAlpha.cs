@@ -68,6 +68,21 @@ public abstract class SourceParticleAlphaOperator : Component
 }
 
 [Category( "Source 1" )]
+public sealed class SourceParticleCreationAlpha : SourceParticleAlphaOperator
+{
+	[Property] public Vector2 Input { get; set; }
+	[Property] public Vector2 Output { get; set; }
+	float _age;
+
+	internal override void BeginStep( float age, float delta ) => _age = age;
+
+	internal override void Apply( Particle particle, float life, float initial, int index )
+	{
+		particle.Alpha = SourceParticleMath.RemapClamped( _age - particle.Age, Input.x, Input.y, Output.x, Output.y );
+	}
+}
+
+[Category( "Source 1" )]
 public sealed class SourceParticleAlphaDistance : SourceParticleAlphaOperator
 {
 	[Property] public Vector2 Distance { get; set; }

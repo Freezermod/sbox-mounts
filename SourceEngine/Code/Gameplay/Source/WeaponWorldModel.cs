@@ -108,7 +108,7 @@ public sealed class WeaponWorldModel : BaseWeaponModel
 		var owner = weapon.Owner;
 		var inherited = owner.IsValid() ? owner.Velocity : Vector3.Zero;
 		var eye = Rotation.LookAt( weapon.AimRay.Forward );
-		if ( Renderer.Model.Attachments.All.Any( a => a.Name == brass.Attachment ) && Renderer.GetAttachmentObject( brass.Attachment ) is { } port )
+		if ( brass.Attachment is { } name && Renderer.GetAttachmentObject( name ) is { } port )
 			brass.Eject( port, eye, inherited, mount );
 		else if ( MuzzleGameObject.IsValid() )
 			brass.EjectFromMuzzle( MuzzleGameObject, eye, inherited, mount );
@@ -236,7 +236,7 @@ public sealed class WeaponWorldModel : BaseWeaponModel
 			.FirstOrDefault( e => e.Name is "AE_NPC_MUZZLEFLASH" or "AE_MUZZLEFLASH" )?.Options?.Split( ' ', StringSplitOptions.RemoveEmptyEntries );
 		_ownFlashType = _weapon.IsValid() ? WeaponEffects.FlashType( flash?.FirstOrDefault() ) : null;
 		// Options are "<weapon type> <attachment>"; otherwise Source's default muzzle is attachment 1.
-		_muzzleName = flash?.ElementAtOrDefault( 1 ) ?? model.Attachments.All.FirstOrDefault()?.Name;
+		_muzzleName = (_weapon as Weapon)?.WorldMuzzleAttachment ?? flash?.ElementAtOrDefault( 1 ) ?? model.Attachments.All.FirstOrDefault()?.Name;
 		var muzzles = model.Attachments.All.Where( a => a.Name.StartsWith( "muzzle_flash_", StringComparison.OrdinalIgnoreCase ) ).Select( a => a.Name ).Order().ToArray();
 		_alternateMuzzles = muzzles.Length > 1 ? muzzles : [];
 	}

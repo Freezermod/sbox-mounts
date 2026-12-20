@@ -6,7 +6,7 @@ namespace Source1;
 
 partial class MapLoader
 {
-	float BuildWorldPhysics( BspFile bsp, GameObject world, bool skybox = false, int modelIndex = 0, bool staticCollider = true )
+	float BuildWorldPhysics( BspFile bsp, GameObject world, bool skybox = false, int modelIndex = 0, bool staticCollider = true, GameObject clipParent = null )
 	{
 		var fluids = new List<BspPhysicsFluid>();
 		var (hulls, meshes, virtualTerrain, mass) = bsp.ParsePhysicsGeometry( modelIndex, skybox ? null : fluids );
@@ -58,6 +58,7 @@ partial class MapLoader
 				var kind = group.Key;
 				var parts = group.Select( entry => entry.Value ).ToList();
 				var target = parent;
+				bool playerClip = kind is BspCollisionKind.PlayerClip or BspCollisionKind.ActorClip;
 				string clip = kind switch
 				{
 					BspCollisionKind.PlayerClip => MapClipRules.PlayerClip,
@@ -69,11 +70,12 @@ partial class MapLoader
 				{
 					target = new GameObject( false, clip ?? (kind == BspCollisionKind.Sky ? "sky collision" : "window collision") )
 					{
-						Parent = parent,
+						Parent = playerClip && parent == world && clipParent is not null ? clipParent : parent,
 						IsStatic = staticCollider
 					};
 					if ( clip is not null ) target.Tags.Add( clip );
 					else target.Tags.Add( "world" );
+					if ( playerClip ) target.Tags.Add( "playerclip" );
 					if ( kind == BspCollisionKind.Window ) target.Tags.Add( "source1_window" );
 					else target.Tags.Add( "passaudio" );
 					if ( kind == BspCollisionKind.Sky ) target.Tags.Add( "source1_sky" );
@@ -83,7 +85,8 @@ partial class MapLoader
 				var physics = PhysicsGroupDescription.Create( $"source1/{Host.Ident}/{FullPath}/{prefix}model_{modelIndex}{suffix}.vphys", parts, surfaces );
 				_worldPhysics.Add( physics );
 				var collider = target.AddComponent<PhysicsCollider>( false );
-				if ( clip is not null ) collider.ColliderFlags |= ColliderFlags.IgnoreTraces;
+				// The player controller traces its hull against player and shared clips.
+				if ( kind == BspCollisionKind.NpcClip ) collider.ColliderFlags |= ColliderFlags.IgnoreTraces;
 				collider.Static = staticCollider;
 				collider.Physics = physics;
 				collider.Enabled = true;

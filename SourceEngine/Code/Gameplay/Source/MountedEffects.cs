@@ -26,6 +26,14 @@ static class MountedEffects
 		return effect;
 	}
 
+	/// <summary>Stop timed emitters too. The prefab's TemporaryEffect lets existing particles fade.</summary>
+	public static void StopEmission( GameObject effect )
+	{
+		if ( !effect.IsValid() ) return;
+		foreach ( var emitter in effect.GetComponentsInChildren<ParticleEmitter>() )
+			emitter.Enabled = false;
+	}
+
 	public static GameObject Spawn( string name, Transform transform, string mountName, Vector3? endPoint = null )
 	{
 		var prefab = Prefab( name, mountName );
@@ -33,7 +41,7 @@ static class MountedEffects
 		var effect = prefab.Clone( new CloneConfig { Transform = transform, StartEnabled = false } );
 		effect.NetworkMode = NetworkMode.Never;
 		if ( endPoint is { } end )
-			foreach ( var travel in effect.GetComponentsInChildren<SourceParticleTravel>( true ) ) travel.SetEndPoint( end );
+			foreach ( var target in effect.GetComponentsInChildren<ITargetedEffect>( true ) ) target.SetTarget( end );
 		effect.Enabled = true;
 		return effect;
 	}
@@ -47,11 +55,11 @@ static class MountedEffects
 		var source = mount as SourceGameMount;
 		material = source?.GetByPath( $"mount://{mountName}/materials/{name}.vmt.vmat" ) is not null
 			? source.GetSourceMaterial( name ) : null;
-		var texture = material is null ? name : material.BaseTexturePath;
+		var texture = material is null ? name : forSprite ? material.BaseTexturePath : material.BeamTexturePath;
 		if ( string.IsNullOrWhiteSpace( texture ) ) return null;
 		var path = $"mount://{mountName}/{VmtFile.NormalizePath( texture, ".vtf" )}.vtex";
 		if ( mount?.GetByPath( path ) is null ) return null;
-		if ( forSprite && material?.SamplesLinear == true )
+		if ( material is not null && (forSprite ? material.SamplesLinear : material.RefractiveBeam) )
 			return source.GetSourceTexture( texture, material.ContentRoot ).GetLinearSprite();
 		return Texture.Load( path );
 	}
@@ -109,6 +117,7 @@ static class MountedEffects
 		var beam = go.AddComponent<LineRenderer>();
 		beam.UseVectorPoints = true;
 		beam.VectorPoints = [Vector3.Zero, Vector3.Zero];
+		beam.Color = Color.White;
 		beam.Additive = true;
 		beam.Opaque = false;
 		beam.CastShadows = false;

@@ -12,6 +12,15 @@ public abstract partial class GameMount
 	protected abstract float UnitsToInches { get; }
 	static Vector3 ToEngine( Vector3 v ) => new( v.x, -v.y, v.z );
 
+	// UE2 bitmaps have no normal map, but the standard shader still normalizes both tangents.
+	// Build a perpendicular frame from the mesh normal using the less aligned axis.
+	static (Vector3 Normal, Vector4 Tangent) VertexFrame( Vector3 normal )
+	{
+		if ( normal.IsNearZeroLength ) normal = Vector3.Up;
+		var axis = MathF.Abs( normal.x ) < MathF.Abs( normal.z ) ? Vector3.Forward : Vector3.Up;
+		return (normal, new Vector4( Vector3.Cross( axis, normal ).Normal, 1 ));
+	}
+
 	sealed class StaticModel( string file, UnrealPackage package, UnrealPackage.Export export, UnrealPackage.Export physics ) : ResourceLoader<GameMount>
 	{
 		int[] sectionSlots;
@@ -46,7 +55,8 @@ public abstract partial class GameMount
 			{
 				var src = source.Vertices[i];
 				ref var vertex = ref vertices[i];
-				vertex = new Vertex( ToEngine( src.Position ) * scale ) { Normal = ToEngine( src.Normal ) };
+				vertex = new Vertex( ToEngine( src.Position ) * scale );
+				(vertex.Normal, vertex.Tangent) = VertexFrame( ToEngine( src.Normal ) );
 				var uv = primary is null ? Vector2.Zero : primary[i];
 				vertex.TexCoord0 = new( uv.x, uv.y, i, 0 );
 				if ( secondary is not null ) vertex.TexCoord1 = new( secondary[i].x, secondary[i].y, 0, 0 );

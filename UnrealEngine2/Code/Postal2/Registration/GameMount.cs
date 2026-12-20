@@ -85,6 +85,8 @@ public sealed partial class GameMount : Base.GameMount
 
 	private protected override void RegisterScriptPackage( MountContext context, string name, string path, System.IO.Stream stream, Formats.UnrealPackage package )
 	{
+		// Keep script class paths consistent with references inside the package, regardless of filename casing.
+		name = package.Names.FirstOrDefault( n => string.Equals( n, name, System.StringComparison.OrdinalIgnoreCase ) ) ?? name;
 		catalog.Index( name, path, package, stream );
 		if ( name == "FX" ) ReadWindowDefaults( stream, package );
 		pawns.Index( name, path, package );

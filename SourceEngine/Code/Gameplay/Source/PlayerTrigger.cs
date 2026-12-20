@@ -23,6 +23,7 @@ public class PlayerTrigger : Component, Component.ITriggerListener, IMapInput
 	[Property] public Doo Last { get; set; }
 	[Property] public Doo Activate { get; set; }
 	[Property] public float Wait { get; set; }
+	[Property] public BBox? PlayerBounds { get; set; }
 
 	[Property] public Doo Touching { get; set; }
 	[Property] public Doo NotTouching { get; set; }
@@ -100,6 +101,11 @@ public class PlayerTrigger : Component, Component.ITriggerListener, IMapInput
 	void ITriggerListener.OnTriggerEnter( Collider self, Collider other )
 	{
 		if ( (!Networking.IsHost && !TrackClientTouches) || Disabled || ResolveActor( other ) is not { } actor || (Filter.IsValid() && !Filter.Accepts( actor )) || !_contacts.TryAdd( (self, other), actor ) ) return;
+		StartTouch( actor );
+	}
+
+	void StartTouch( GameObject actor )
+	{
 		_actors.TryGetValue( actor, out var count );
 		_actors[actor] = count + 1;
 		if ( count != 0 ) return;
@@ -126,8 +132,34 @@ public class PlayerTrigger : Component, Component.ITriggerListener, IMapInput
 		if ( _actors.Count == 0 ) Fire( Last, actor );
 	}
 
+	// Source tests the full player hull against the BSP brush. The physics hulls alone can
+	// miss a thin floor switch because grounded feet are raised and VPhysics shrinks brushes.
+	void CheckPlayers( BBox bounds )
+	{
+		bool Inside( PlayerController player ) => bounds.Overlaps( player.BodyBox().Translate( player.WorldPosition ) );
+
+		foreach ( var actor in Occupants )
+		{
+			if ( actor.IsValid() && actor.GetComponent<PlayerController>() is { Active: true } player && Inside( player ) ) continue;
+			EndTouch( actor );
+			if ( Disabled ) return;
+		}
+
+		foreach ( var player in Scene.GetAllComponents<PlayerController>() )
+		{
+			var actor = player.GameObject;
+			if ( _actors.ContainsKey( actor ) || !Inside( player ) || Npcs.HealthOf( actor ) is { Health: <= 0 } ) continue;
+			if ( Filter.IsValid() && !Filter.Accepts( actor ) ) continue;
+			StartTouch( actor );
+			if ( Disabled ) return;
+		}
+	}
+
 	protected override void OnFixedUpdate()
 	{
+		if ( Networking.IsHost && !Disabled && PlayerBounds is { } bounds )
+			CheckPlayers( bounds.Transform( WorldTransform ) );
+
 		if ( _next > 0 ) return;
 		if ( _spent )
 		{

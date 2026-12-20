@@ -35,6 +35,7 @@ internal sealed class LocomotionGraph( string model, float walkSpeed, float trot
 		bool dogBite = pounceRate > 0;
 		var biteTrigger = dogBite ? builder.BoolParameter( "bite" ) : default;
 		var style = armed ? builder.FloatParameter( "gun_style", 0, 6 ) : default;
+		var side = armed ? builder.FloatParameter( "move_side", -1, 1 ) : default;
 		var punchStyle = armed ? builder.FloatParameter( "punch", 0, 3 ) : default;
 		var gunWeight = armed || armedRunRate > 0 ? builder.FloatParameter( "gun_weight", 0, 1 ) : default;
 		var draw = armed ? builder.BoolParameter( "gun_draw" ) : default;
@@ -169,7 +170,7 @@ internal sealed class LocomotionGraph( string model, float walkSpeed, float trot
 			var frightened = ScaredClip( scaredRun );
 			if ( scaredRuns.Length > 1 )
 			{
-				var styles = builder.BlendSpace( fearStyle, looping: true );
+				var styles = builder.BlendSpace( builder.Spring( fearStyle, new() { Hertz = 4, DampingRatio = 1 } ), looping: true );
 				if ( fireRun is not null ) styles.Add( -1, onFire );
 				styles.Add( 0, frightened );
 				for ( int i = 1; i < scaredRuns.Length; i++ )
@@ -185,9 +186,20 @@ internal sealed class LocomotionGraph( string model, float walkSpeed, float trot
 			GraphBuilder.Node Pose( string name, Clip fallback, bool loop, float speed = 1 )
 				=> builder.Clip( (name is null ? null : FindClip( name )) ?? fallback, new() { Looping = loop, Speed = speed, SampleRootMotion = false } );
 
+			// P2MoCapPawn uses the same weapon-specific strafes for walking and running.
+			GraphBuilder.Node Directional( Clip fallback, string name, string prefix )
+			{
+				var forward = Pose( name, fallback, true );
+				if ( fallback == idle || FindClip( $"{prefix}_strafel" ) is not { } left || FindClip( $"{prefix}_strafer" ) is not { } right )
+					return forward;
+				var strafe = new GraphBuilder.ClipSettings { Looping = true, SampleRootMotion = false };
+				return builder.BlendSpace( side, looping: true )
+					.Add( -1, builder.Clip( right, strafe ) ).Add( 0, forward ).Add( 1, builder.Clip( left, strafe ) );
+			}
+
 			GraphBuilder.Node Gait( Clip fallback, string pistol, string longGun, string shovel, string bat, string toss, string punch = null )
 				=> builder.BlendSpace( style, looping: true )
-					.Add( 0, Pose( pistol, fallback, true ) ).Add( 1, Pose( longGun, fallback, true ) )
+					.Add( 0, Directional( fallback, pistol, "ss" ) ).Add( 1, Directional( fallback, longGun, "sd2" ) )
 					.Add( 2, Pose( shovel, fallback, true ) ).Add( 3, Pose( null, fallback, true ) ).Add( 4, Pose( bat, fallback, true ) ).Add( 5, Pose( toss, fallback, true ) ).Add( 6, Pose( punch, fallback, true ) );
 
 			var gait = builder.BlendSpace( groundSpeed, looping: true );

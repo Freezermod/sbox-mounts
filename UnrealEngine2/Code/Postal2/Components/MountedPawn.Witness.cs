@@ -712,7 +712,7 @@ public sealed partial class MountedPawn : Component.IDamageable.IEvents
 		{
 			var pawn = (MountedPawn)Npc;
 			if ( !Run ) pawn.remainingPatience = System.MathF.Max( 0, pawn.CurrentPatience - 0.05f );
-			AddTask( new MoveToTask( Destination ) { Speed = Run ? Npc.Movement.RunSpeed : Npc.Movement.WalkSpeed, FaceTarget = Run ? null : Source } );
+			AddTask( new MoveToTask( Destination ) { Speed = Run ? Npc.Movement.RunSpeed : Npc.Movement.WalkSpeed } );
 			AddTask( new LookAtTask( Source ) );
 			if ( WatchRank > 0 ) AddTask( new WatchThreatTask( Source, WatchRank ) );
 		}

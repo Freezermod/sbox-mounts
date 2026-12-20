@@ -81,7 +81,7 @@ partial class MapLoader
 
 	private sealed partial class EntityBuilder
 	{
-		private readonly Dictionary<int, (Model Surfaces, Model TwoSided)> brushModels = [];
+		private readonly Dictionary<int, WorldModel> brushModels = [];
 		private readonly Dictionary<int, List<Model>> shadowBrushModels = [];
 		private GameObject brushParent;
 		// VBSP writes these four corners for the visible face, including oblique windows.
@@ -139,8 +139,7 @@ partial class MapLoader
 				throw new InvalidDataException( $"{owner.FullPath}: brush entity '{entity.Get( "classname" )}' has invalid model '{path}'." );
 			if ( !brushModels.TryGetValue( index, out var model ) )
 			{
-				var (surfaces, twoSided, _) = owner.BuildWorldModel( bsp, useAggregates: false, modelIndex: index, skybox: skybox );
-				model = (surfaces, twoSided);
+				model = owner.BuildWorldModel( bsp, useAggregates: false, modelIndex: index, skybox: skybox );
 				brushModels.Add( index, model );
 			}
 
@@ -166,17 +165,7 @@ partial class MapLoader
 			var toggleable = loader is ToggleBrushEntityLoader or ToggleWallEntityLoader;
 			var receivesInputs = toggleable && !skybox && !string.IsNullOrEmpty( entity.Get( "targetname" ) );
 			var visible = prop.Visible && (entity.Integer( "effects" ) & 32) == 0 && enabled;
-			AddRenderer( model.Surfaces, false );
-			AddRenderer( model.TwoSided, (entity.Integer( "effects" ) & 16) == 0 );
-			void AddRenderer( Model surface, bool twoSided )
-			{
-				if ( surface is null ) return;
-				var renderer = instance.AddComponent<ModelRenderer>();
-				renderer.Model = surface;
-				if ( twoSided ) renderer.RenderType = ModelRenderer.ShadowRenderType.TwoSided;
-				renderer.Tint = prop.Tint;
-				renderer.Enabled = visible;
-			}
+			model.AddRenderers( instance, prop.Tint, visible, twoSided: (entity.Integer( "effects" ) & 16) == 0 );
 			if ( !skybox && className == "func_breakable_surf" && entity.Integer( "surfacetype" ) == 0
 				&& TryBuildGlassPane( entity, instance, bsp.Models[index] ) )
 				return;

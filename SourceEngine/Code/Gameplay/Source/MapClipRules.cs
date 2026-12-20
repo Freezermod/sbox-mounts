@@ -24,10 +24,24 @@ public sealed class MapClipRules : Component
 	{
 		public Rules( CollisionRules original )
 		{
-			Defaults = new( original.Defaults );
+			// PlayerController sweeps with every tag on the player. A default of Ignore
+			// would let an unrelated tag veto the player's collision with the ramp.
+			Defaults = new()
+			{
+				[PlayerClip] = Result.Collide,
+				[ActorClip] = Result.Collide
+			};
+			foreach ( var (tag, result) in original.Defaults )
+				Defaults.TryAdd( tag, result );
+			Defaults[CableKnot] = Defaults[NpcClip] = Result.Ignore;
+
 			Pairs = new( original.Pairs );
-			Defaults[CableKnot] = Defaults[PlayerClip] = Defaults[NpcClip] = Defaults[ActorClip] = Result.Ignore;
+			// Restrict the clips to the actor types in the BSP mask. Use the game's
+			// collision groups so custom weapons and projectiles obey the same rules.
+			foreach ( var tag in original.Tags.Append( Debris ).Append( WeaponPickup ) )
+				Pairs[(PlayerClip, tag)] = Pairs[(ActorClip, tag)] = Result.Ignore;
 			Pairs[(PlayerClip, "player")] = Pairs[(ActorClip, "player")] = Result.Collide;
+			Pairs[(PlayerClip, "npc")] = Result.Ignore;
 			Pairs[(NpcClip, "npc")] = Pairs[(ActorClip, "npc")] = Result.Collide;
 			// Source break debris can pass through other debris as the pieces separate.
 			Pairs[(Debris, Debris)] = Result.Ignore;

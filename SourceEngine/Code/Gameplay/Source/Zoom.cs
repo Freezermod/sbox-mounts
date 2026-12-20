@@ -36,19 +36,19 @@ public sealed class Zoom : Component, ICameraModifier, PlayerController.IEvents
 	void ICameraModifier.ModifyCamera( CameraComponent camera, ref CameraView view )
 	{
 		if ( IsProxy || camera != Scene.Camera ) return;
-		_lookScale = 1;
-		ViewModelFovOffset = 0;
-		var zoom = Fraction;
-		if ( zoom <= 0 ) return;
+		(ViewModelFovOffset, _lookScale) = Apply( camera, ref view, Fraction );
+	}
 
-		// Both Source lenses use horizontal degrees on a 4:3 reference screen.
+	/// <summary>Source specifies horizontal degrees on a 4:3 screen. Scale input with the same lens.</summary>
+	internal static (float Offset, float Sensitivity) Apply( CameraComponent camera, ref CameraView view, float zoom )
+	{
+		if ( zoom <= 0 ) return (0, 1);
 		var rect = camera.ScreenRect;
 		var aspect = rect.Height > 0 ? rect.Width / rect.Height : Screen.Aspect;
 		var scale = camera.FovAxis == CameraComponent.Axis.Horizontal ? aspect * 0.75f : 0.75f;
 		var unzoomed = Screen.CreateVerticalFieldOfView( view.FieldOfView, 1 / scale );
 		var zoomed = float.Lerp( unzoomed, FieldOfView, zoom );
 		view.FieldOfView = Screen.CreateVerticalFieldOfView( zoomed, scale );
-		ViewModelFovOffset = unzoomed - zoomed;
-		_lookScale = zoomed / unzoomed;
+		return (unzoomed - zoomed, zoomed / unzoomed);
 	}
 }

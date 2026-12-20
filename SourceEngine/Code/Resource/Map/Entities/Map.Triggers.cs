@@ -102,6 +102,20 @@ partial class MapLoader
 
 	private sealed partial class EntityBuilder
 	{
+		bool IsBoxBrush( int index )
+		{
+			var brushes = GetModelBrushes( bsp, index );
+			if ( brushes.Count != 1 ) return false;
+			var brush = bsp.collisionBrushes[brushes.First()];
+			if ( brush.SideCount != 6 ) return false;
+			foreach ( var side in bsp.collisionBrushSides.AsSpan( brush.FirstSide, brush.SideCount ) )
+			{
+				var normal = bsp.Planes[side.Plane].Normal.Abs();
+				if ( normal.x != 1 && normal.y != 1 && normal.z != 1 ) return false;
+			}
+			return true;
+		}
+
 		void WireTrigger( MapEntity entity, PlayerTrigger trigger )
 		{
 			trigger.Enter = BuildOutput( entity, "OnStartTouch", true );
@@ -146,11 +160,20 @@ partial class MapLoader
 			if ( trigger is TeleportTrigger { Relative: true } teleport )
 				teleport.LocalCenter = (bsp.Models[index].Mins + bsp.Models[index].Maxs) * 0.5f;
 			if ( trigger is HurtTrigger hazard ) hazard.LocalCenter = (bsp.Models[index].Mins + bsp.Models[index].Maxs) * 0.5f;
-			owner.BuildWorldPhysics( bsp, trigger.GameObject, modelIndex: index, staticCollider: string.IsNullOrEmpty( entity.Get( "parentname" ) ) );
-			foreach ( var collider in trigger.GetComponentsInChildren<PhysicsCollider>( true ) )
+			var stationary = string.IsNullOrEmpty( entity.Get( "parentname" ) );
+			if ( stationary && entity.Angles == default && trigger.ActorFlags == PlayerTrigger.Actors.Players
+				&& entity.Get( "classname" ) == "trigger_multiple" && IsBoxBrush( index ) )
 			{
-				collider.IsTrigger = true;
-				gravity?.Volumes.Add( collider );
+				trigger.PlayerBounds = new BBox( bsp.Models[index].Mins, bsp.Models[index].Maxs );
+			}
+			else
+			{
+				owner.BuildWorldPhysics( bsp, trigger.GameObject, modelIndex: index, staticCollider: stationary );
+				foreach ( var collider in trigger.GetComponentsInChildren<PhysicsCollider>( true ) )
+				{
+					collider.IsTrigger = true;
+					gravity?.Volumes.Add( collider );
+				}
 			}
 			trigger.GameObject.Enabled = true;
 			if ( entity.Integer( "StartDisabled" ) != 0 ) trigger.TurnOff();

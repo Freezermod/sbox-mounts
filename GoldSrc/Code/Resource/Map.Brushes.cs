@@ -23,6 +23,10 @@ partial class MapBuilder
 			return;
 		}
 
+		// Counter-Strike objective zones are invisible triggers, never solid brush models.
+		if ( className is "func_buyzone" or "func_bomb_target" or "func_hostage_rescue" or "func_escapezone" or "func_vip_safetyzone" )
+			return;
+
 		if ( className == "func_monsterclip" )
 		{
 			var clip = new GameObject( false, EntityName( entity ) ) { IsStatic = true, WorldPosition = entity.Origin };
@@ -112,7 +116,7 @@ partial class MapBuilder
 		}
 
 		var isStatic = className is "func_wall" or "func_illusionary"
-			or "func_conveyor" or "func_buyzone" or "func_detail";
+			or "func_conveyor" or "func_detail";
 		var aggregate = isStatic && string.IsNullOrEmpty( entity.TargetName );
 		var geometry = GetBrushGeometry( bsp, bspModel, modelIndex, center, blend, surfaceOverride, aggregate );
 		if ( geometry.IsEmpty )
@@ -148,7 +152,7 @@ partial class MapBuilder
 				_ => false
 			};
 		if ( !passable && !(className is "func_door" or "func_water" && entity.GetInt( "skin" ) != 0)
-			&& className is not ("func_illusionary" or "func_buyzone") )
+			&& className != "func_illusionary" )
 		{
 			if ( className == "func_pushable" )
 			{

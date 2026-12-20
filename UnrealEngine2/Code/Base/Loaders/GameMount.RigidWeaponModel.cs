@@ -15,6 +15,7 @@ public abstract partial class GameMount
 	{
 		[VertexLayout.Position] public Vector3 Position = bind.PointToWorld( vertex.Position );
 		[VertexLayout.Normal] public Vector3 Normal = bind.Rotation * vertex.Normal;
+		[VertexLayout.Tangent] public Vector4 Tangent = new( bind.Rotation * (Vector3)vertex.Tangent, vertex.Tangent.w );
 		[VertexLayout.Color] public Color32 Color = vertex.Color;
 		[VertexLayout.TexCoord] public Vector4 Uv = vertex.TexCoord0;
 		[VertexLayout.TexCoord] public Vector4 Uv1 = vertex.TexCoord1;

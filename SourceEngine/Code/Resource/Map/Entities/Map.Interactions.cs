@@ -37,6 +37,13 @@ partial class MapLoader
 			{
 				var parent = World.Scene.Directory.FindByName( name ).FirstOrDefault( o => o.Tags.Has( "source1_entity" ) );
 				if ( !parent.IsValid() || parent.IsAncestor( child ) ) continue;
+				if ( child.GetComponent<MapProjectedLight>( true ) is not null )
+				{
+					// A light carried by a lift or prop follows it; it needs no networked root of its own.
+					child.IsStatic = false;
+					child.SetParent( parent, keepWorldPosition: true );
+					continue;
+				}
 				if ( child.GetComponent<MovingBrush>( true ) is null && parent.GetComponent<MovingBrush>( true ) is null ) continue;
 				if ( parent.NetworkMode != NetworkMode.Object ) MakeNetworkRoot( parent );
 				child.IsStatic = false;
