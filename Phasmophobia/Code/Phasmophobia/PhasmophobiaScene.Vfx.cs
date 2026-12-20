@@ -120,27 +120,41 @@ internal sealed partial class PhasmophobiaScene
 		{
 			BuildFog();
 			PrepareStreams();
-			foreach ( var instance in particles )
+			foreach ( var instance in particles.OrderByDescending( x => streams.ContainsKey( x.Source.Object ) ) )
 			{
 				var source = instance.Source;
 				var world = scene.World( source.Object ).Matrix;
 				if ( !NMatrix.Decompose( world, out var scale, out var rotation, out _ ) ) continue;
-				var parent = placedProps.GetValueOrDefault( objects.MovableOwner( source.Object ) ) ?? root;
-				var obj = new GameObject( parent, false, scene.Nodes[source.Object].Name )
+				var name = scene.Nodes[source.Object].Name;
+				var trainSmoke = name is "Train Smoke" or "Train SubSmoke";
+				var control = ControlFor( visualControls, source.Object );
+				if ( trainSmoke && !control.IsValid() ) continue;
+				var parent = AnimatedBone( source.Object )?.Object ??
+					placedProps.GetValueOrDefault( objects.MovableOwner( source.Object ) ) ?? root;
+				var obj = new GameObject( parent, false, name )
 				{
 					WorldPosition = UnityCoordinates.Position( NVector3.Transform( source.Shape.Offset, world ) ),
 					WorldRotation = UnityCoordinates.Orientation( rotation * UnityCoordinates.Euler( source.Shape.Rotation ) )
 				};
+				var sink = name.StartsWith( "SinkParticles", StringComparison.Ordinal );
+				var stove = name == "CampingStove Fire";
+				var flameTint = instance.Tint;
+				var fireflies = name.StartsWith( "FireFlies", StringComparison.OrdinalIgnoreCase );
+				var flies = name.StartsWith( "Flies", StringComparison.OrdinalIgnoreCase );
 				var native = obj.AddComponent<ParticleEffect>();
 				var emitter = obj.AddComponent<MountedParticles>();
 				emitter.Effect = native;
-				emitter.Control = ControlFor( visualControls, source.Object );
-				if ( emitter.Control.IsValid() && scene.Nodes[source.Object].Name == "CampingStove Fire" )
+				emitter.Control = control;
+				if ( emitter.Control.IsValid() && stove )
 				{
 					var flame = obj.AddComponent<PointLight>();
-					flame.Radius = 45;
-					flame.LightColor = new Color( 1, 0.52f, 0.22f );
-					flame.Intensity = 0.3f;
+					var light = scene.Lights.Values.FirstOrDefault( x => scene.Parent( x.Object ) == source.Object );
+					flame.Radius = (light.Range > 0 ? light.Range : 0.76f) * UnityCoordinates.UnitsPerMeter;
+					flame.LightColor = light.Range > 0 ? LightTint( light.Color ) : new Color( 1, 0.33f, 0 );
+					flame.Intensity = light.Intensity > 0 ? light.Intensity : 0.88f;
+					flame.Shadows = light.Shadows;
+					// Tanglewood reuses this emitter for its blue kitchen hob.
+					if ( light.Color.Z > light.Color.X ) flameTint = light.Color;
 					flame.Enabled = false;
 					emitter.Flame = flame;
 				}
@@ -161,8 +175,10 @@ internal sealed partial class PhasmophobiaScene
 				native.InitialRoll = ParticleValue( source.StartRoll, -180 / MathF.PI );
 				if ( source.Spin is { } spin ) native.Roll = ParticleValue( spin, -180 * source.Lifetime.Mean / MathF.PI, overLife: true );
 				native.ApplyColor = true;
-				native.Tint = tint;
-				if ( source.Color.Length != 0 )
+				// Gas Flame uses the material tint independently of the blue
+				// start colour. Multiplying them leaves only green.
+				native.Tint = stove ? new Color( flameTint.X * 2, flameTint.Y * 2, flameTint.Z * 2 ) : tint;
+				if ( source.Color.Length != 0 && !stove )
 				{
 					native.Gradient = new ParticleGradient
 					{
@@ -223,35 +239,134 @@ internal sealed partial class PhasmophobiaScene
 					host.models.Add( model );
 					obj.AddComponent<ParticleModelRenderer>().Choices = [model];
 				}
-				if ( streams.TryGetValue( source.Object, out var flow ) )
+				if ( trainSmoke )
+				{
+					// The nested Unity systems use different scales and both
+					// contribute to a single brief chimney plume.
+					native.LocalSpace = 0;
+					native.MaxParticles = 16;
+					native.InitialScale = ParticleValue( source.StartSize, UnityCoordinates.UnitsPerMeter * 0.045f );
+					native.Lifetime = 0.6f;
+					native.InitialVelocity = Vector3.Up * (UnityCoordinates.UnitsPerMeter * 0.12f);
+					native.Tint = tint.WithAlpha( tint.a * 0.65f );
+					emitter.Rate = name == "Train SubSmoke" ? 9 : 0;
+					emitter.Bursts = name == "Train Smoke" ?
+						[new MountedParticleBurst { Time = 0, Count = 4, Cycles = 1, Chance = 1 }] : [];
+				}
+				if ( (fireflies || flies) && emitter.SpriteRenderer.IsValid() )
+				{
+					// Fly2 has substantial transparent padding. Keep the wing animation
+					// visible at the original swarm positions and let the glowing variant
+					// emit independently of the dark insect texture.
+					emitter.SpriteRenderer.DepthFeather = 0.15f;
+					emitter.SpriteRenderer.Additive = fireflies;
+					native.InitialScale = ParticleValue( source.StartSize, UnityCoordinates.UnitsPerMeter * (fireflies ? 2.4f : 1.4f) );
+					native.Tint = fireflies ? new Color( instance.Tint.X * 4, instance.Tint.Y * 4, instance.Tint.Z * 4 ) : new Color( 0.18f, 0.15f, 0.12f );
+					emitter.Turbulence *= MathF.Tau * emitter.NoiseFrequency * 0.5f;
+					if ( fireflies ) AddFireflyLights( obj, source, native );
+				}
+				if ( sink && streams.TryGetValue( source.Object, out var tap ) )
+				{
+					obj.WorldPosition = tap.Start;
+					var speed = TapSpeed( source ) * UnityCoordinates.UnitsPerMeter;
+					native.InitialVelocity = Vector3.Down * speed;
+					native.InitialScale = new ParticleFloat( 0.48f, 0.68f );
+					native.Scale = 1;
+					native.Gradient = Color.White;
+					native.Lifetime = tap.Duration;
+					native.Tint = new Color( 0.72f, 0.84f, 0.93f, 0.9f );
+					emitter.Rate = 185;
+					emitter.Speed = 0;
+					if ( emitter.SpriteRenderer.IsValid() )
+					{
+						emitter.SpriteRenderer.FaceVelocity = true;
+						emitter.SpriteRenderer.StretchTime = 0.023f;
+						emitter.SpriteRenderer.Additive = false;
+						emitter.SpriteRenderer.DepthFeather = 0.08f;
+					}
+					var stream = taps[source.Object] = obj.AddComponent<MountedTapStream>();
+					stream.Control = control;
+					stream.Bottom = impacts[source.Object].z;
+					stream.Spray = native;
+					stream.Speed = speed;
+				}
+				else if ( streams.TryGetValue( source.Object, out var flow ) )
 				{
 					obj.WorldPosition = flow.Start;
-					if ( source.Shape.Type != -1 ) obj.WorldRotation = Rotation.LookAt( flow.Direction );
-					var shower = source.Shape.Type != -1;
-					AddWaterTrails( obj, shower, flow.Duration );
-					if ( shower )
-					{
-						// Keep the original Rain_c spray and size-over-life curve.
-						emitter.Rate = ParticleValue( source.Rate, 1.5f );
-						native.InitialScale = ParticleValue( source.StartSize, UnityCoordinates.UnitsPerMeter * 0.48f );
-						emitter.SpriteRenderer.FaceVelocity = true;
-					}
-					else
-					{
-						emitter.SpriteRenderer.Enabled = false;
-						native.InitialVelocity = Vector3.Down * (2 * UnityCoordinates.UnitsPerMeter);
-					}
+					obj.WorldRotation = Rotation.LookAt( flow.Direction );
+					AddShowerTrails( obj );
+					// Keep the original Rain_c spray and size-over-life curve.
+					emitter.Rate = ParticleValue( source.Rate, 1.5f );
+					native.InitialScale = ParticleValue( source.StartSize, UnityCoordinates.UnitsPerMeter * 0.48f );
+					if ( emitter.SpriteRenderer.IsValid() ) emitter.SpriteRenderer.FaceVelocity = true;
 					emitter.Radius = flow.Radius * UnityCoordinates.UnitsPerMeter;
 					native.Lifetime = flow.Duration;
 				}
 				if ( impacts.TryGetValue( scene.Parent( source.Object ), out var impact ) )
 				{
 					obj.WorldPosition = impact;
-					if ( obj.Name == "Ripple" ) native.InitialScale = 3;
+					if ( taps.TryGetValue( scene.Parent( source.Object ), out var stream ) )
+						stream.Splashes = [..stream.Splashes, obj];
+					if ( obj.Name == "Splash" && stream.IsValid() )
+					{
+						// Unity triggers this zero-rate child at particle collisions.
+						// Emit at the moving waterline while the tap is running.
+						emitter.Control = stream.Control;
+						emitter.Bursts = [];
+						emitter.Rate = 28;
+						emitter.Shape = 4;
+						emitter.Extents = Vector3.One;
+						emitter.ConeAngle = 52;
+						emitter.Radius = 0.16f;
+						emitter.Speed = new ParticleFloat( 6, 13 );
+						obj.WorldRotation = Rotation.LookAt( Vector3.Up, Vector3.Forward );
+						native.InitialVelocity = Vector3.Zero;
+						native.Force = true;
+						native.ForceDirection = Vector3.Down;
+						native.ForceScale = 95;
+						native.Lifetime = new ParticleFloat( 0.1f, 0.23f );
+						native.InitialScale = new ParticleFloat( 0.2f, 0.48f );
+						native.Tint = new Color( 0.8f, 0.89f, 0.93f, 0.76f );
+						if ( emitter.SpriteRenderer.IsValid() ) emitter.SpriteRenderer.DepthFeather = 0.025f;
+					}
+					if ( obj.Name == "Ripple" )
+					{
+						native.InitialScale = 3;
+						emitter.Rate = 3;
+					}
 					if ( obj.Name == "Shower splashes" ) emitter.Radius = 8;
 				}
 				obj.Enabled = true;
 			}
+			BuildBasins();
+		}
+
+		void AddFireflyLights( GameObject obj, UnityParticles.Source source, ParticleEffect effect )
+		{
+			// The disabled child is Unity's light template. The particle renderer
+			// pools lights, moves them with each insect and releases them on death.
+			var lamp = scene.Lights.Values.FirstOrDefault( x => scene.Parent( x.Object ) == source.Object && x.Kind == 2 );
+			if ( lamp.Range <= 0 || lamp.Intensity <= 0 ) return;
+			var lights = obj.AddComponent<ParticleLightRenderer>();
+			lights.CastShadows = false;
+			lights.Ratio = 1;
+			lights.MaximumLights = 12;
+			lights.Scale = lamp.Range / Math.Max( 0.001f, source.StartSize.Mean * 2.4f );
+			// The native renderer multiplies light colour by the pulse and
+			// the sprite tint. Compensate for the much dimmer peak in s&box.
+			lights.Brightness = lamp.Intensity * 12;
+			lights.Attenuation = 0;
+			lights.UseParticleColor = false;
+			ParticleGradient Pulse( Color color ) => new()
+			{
+				Type = ParticleGradient.ValueType.Gradient,
+				Evaluation = ParticleGradient.EvaluationType.Life,
+				GradientA = new Gradient( new Gradient.ColorFrame( 0, color.WithAlpha( 0 ) ),
+					new Gradient.ColorFrame( 0.4f, color ), new Gradient.ColorFrame( 0.55f, color ),
+					new Gradient.ColorFrame( 1, color.WithAlpha( 0 ) ) )
+			};
+			lights.LightColor = Pulse( LightTint( lamp.Color ) );
+			effect.Gradient = Pulse( Color.White );
 		}
 
 		void BuildFog()

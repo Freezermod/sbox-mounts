@@ -9,7 +9,7 @@ using NVector3 = System.Numerics.Vector3;
 
 namespace UnityMount.Resources;
 
-internal sealed class MovablePropLoader( PhasmophobiaProps.Model source, UnitySurfaces surfaces ) : ResourceLoader<PhasmophobiaMount>
+internal sealed class MovablePropLoader( PhasmophobiaProps.Model source, UnitySurfaces surfaces, string impactSurface ) : ResourceLoader<PhasmophobiaMount>
 {
 	protected override object Load()
 	{
@@ -41,7 +41,8 @@ internal sealed class MovablePropLoader( PhasmophobiaProps.Model source, UnitySu
 
 	bool BuildPhysics( ModelBuilder builder )
 	{
-		builder.WithMass( source.Mass ).WithSurface( source.Surface );
+		var surface = impactSurface is null ? null : GameResource.Load<Surface>( impactSurface );
+		builder.WithMass( source.Mass ).WithSurface( surface?.ResourcePath ?? source.Surface );
 		var hasShape = false;
 		foreach ( var shape in source.Shapes )
 			hasShape |= AddShape( builder, shape );

@@ -1,4 +1,5 @@
 using Sandbox;
+using Door = Sandbox.Mapping.Door;
 using Sandbox.Mounting;
 using Sandbox.Volumes;
 using System;
@@ -8,6 +9,7 @@ using System.Linq;
 using UnityMount.Formats;
 using UnityMount.Resources;
 using NMatrix = System.Numerics.Matrix4x4;
+using NVector2 = System.Numerics.Vector2;
 using NVector3 = System.Numerics.Vector3;
 using NVector4 = System.Numerics.Vector4;
 
@@ -19,6 +21,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 	UnitySurfaces surfaces;
 	PhasmophobiaMount.SkyAssets Sky => Host.SkyFor( level );
 	Dictionary<long, PhasmophobiaEffect> Effects => Host.Controls( level );
+	string FootstepSurface( string material ) => Host.FootstepSurface( level, material );
 	string ResourcePrefix => $"phasmophobia/{Name}";
 
 	public override string Title => title;
@@ -44,8 +47,10 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 	{
 		const float CellSize = 12f;
 		readonly Dictionary<(int X, int Y, int Z), UnityGeometry> cells = [];
+		readonly Dictionary<string, Dictionary<(int X, int Y, int Z), UnityGeometry>> collisionCells = [];
+		readonly Dictionary<(int X, int Y, int Z), UnityGeometry> nonCastingCells = [];
 		readonly Dictionary<(int X, int Y, int Z), UnityGeometry> shadowCells = [];
-		readonly Dictionary<long, (GameObject Object, MountedDoor Control, UnityGeometry Geometry, NMatrix Inverse)> doors = [];
+		readonly Dictionary<long, (GameObject Object, MountedDoorAudio Control, UnityGeometry Geometry, NMatrix Inverse)> doors = [];
 		readonly Dictionary<long, long> doorOwners = [];
 		readonly Dictionary<long, long> switchOwners = [];
 		readonly PhasmophobiaObjects objects = new( scene );
@@ -64,10 +69,12 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 		{
 			collisionMask = Content.PlayerCollisionMask();
 			PrepareInteractions();
+			PrepareBreakers();
 			PlaceProps();
 			BuildLights();
 			ConnectSwitches();
 			ConnectControls();
+			PrepareFixtureAnimations();
 			BuildVisuals();
 			foreach ( var (id, geometry) in ornaments )
 				if ( geometry.HasGeometry ) Attach( controls[id].GameObject, geometry, $"ornament_{id}", false );
@@ -76,12 +83,16 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 			BuildSpawnPoints();
 			BuildAudio();
 			BuildVisualEffects();
+			AttachFixtureAnimations();
 			BuildProbes();
 
 			foreach ( var (id, door) in clothDoors )
 				if ( door.Geometry.HasGeometry ) Attach( door.Closed, door.Geometry, $"cloth_closed_{id}", true );
 
 			AttachCells( cells.Values, "World geometry", "world" );
+			foreach ( var (surface, group) in collisionCells )
+				AttachCells( group.Values, "World collision", $"collision_{surface}" );
+			AttachCells( nonCastingCells.Values, "Non-casting geometry", "non_casting", ModelRenderer.ShadowRenderType.Off );
 			AttachCells( shadowCells.Values, "Light blockers", "light_blockers", ModelRenderer.ShadowRenderType.ShadowsOnly );
 			foreach ( var (id, door) in doors )
 			{
@@ -91,7 +102,17 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 					continue;
 				}
 				var model = Attach( door.Object, door.Geometry, $"door_{id}", false );
-				if ( door.Control.IsValid() ) door.Control.PanelCenter = model.Bounds.Center;
+				if ( door.Control.IsValid() )
+				{
+					door.Control.PanelCenter = model.Bounds.Center;
+					var native = door.Control.Door;
+					if ( native.Mode == Door.DoorMode.Rotating && native.OpenAwayFromPlayer )
+					{
+						// Native doors reverse the angle on the forward side.
+						var tangent = Vector3.Cross( native.Pivot.LocalRotation.Up, model.Bounds.Center );
+						native.TargetAngle = MathF.CopySign( native.TargetAngle, tangent.x );
+					}
+				}
 				door.Object.Enabled = true;
 			}
 		}
@@ -190,16 +211,21 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 					var position = UnityCoordinates.Position( pivot );
 					var closedRotation = UnityCoordinates.Orientation( rotation );
 					var door = new GameObject( root, false, node.Name ) { LocalPosition = position, LocalRotation = closedRotation };
-					var component = door.AddComponent<MountedDoor>();
-					component.Axis = -UnityCoordinates.Direction( NVector3.Normalize( axis ) );
-					component.MinimumAngle = minimum;
-					component.MaximumAngle = maximum;
-					component.ClosedRotation = closedRotation;
-					var audio = ReadDoorAudio( behaviour );
-					component.OpenSamples = AudioPaths( audio.Open );
-					component.CloseSamples = AudioPaths( audio.Close );
-					component.CloseVolume = audio.CloseVolume;
-					component.MovementSound = DoorMovementSound( door, audio.LoopSource );
+					var component = CreateDoor( door, behaviour );
+					var hingeAxis = -UnityCoordinates.Direction( NVector3.Normalize( axis ) );
+					var native = component.Door;
+					native.Mode = Door.DoorMode.Rotating;
+					native.Pivot = new GameObject( door, true, "Hinge" )
+					{
+						LocalPosition = Vector3.Zero,
+						// Up to Down has no unique cross product. Build an orthogonal
+						// basis so inverted Unity axes still give a valid pivot.
+						LocalRotation = Rotation.LookAt( Vector3.Cross( MathF.Abs( hingeAxis.z ) > 0.9f
+							? Vector3.Left : Vector3.Up, hingeAxis ).Normal, hingeAxis )
+					};
+					native.TargetAngle = MathF.Abs( minimum ) > maximum ? minimum : maximum;
+					native.OpenAwayFromPlayer = minimum < -1 && maximum > 1;
+					native.Speed = 205;
 					var baseTransform = NMatrix.CreateFromQuaternion( rotation ) * NMatrix.CreateTranslation( pivot );
 					NMatrix.Invert( baseTransform, out var inverse );
 					doors[behaviour.Object] = (door, component, new(), inverse);
@@ -216,6 +242,21 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 				if ( source.File == 0 && lightSources.TryGetValue( source.Id, out var fixture ) ) switchLightIds.Add( fixture.Light );
 		}
 
+		MountedDoorAudio CreateDoor( GameObject obj, UnityScene.Behaviour input )
+		{
+			var native = obj.AddComponent<Door>();
+			native.IsUsable = true;
+			native.AutoClose = false;
+			var control = obj.AddComponent<MountedDoorAudio>();
+			control.Door = native;
+			var audio = ReadDoorAudio( input );
+			control.OpenSamples = AudioPaths( audio.Open );
+			control.CloseSamples = AudioPaths( audio.Close );
+			control.CloseVolume = audio.CloseVolume;
+			control.MovementSound = DoorMovementSound( obj, audio.LoopSource );
+			return control;
+		}
+
 		void PrepareSlide( UnityScene.Behaviour input )
 		{
 			// The SlideDoor lives on a fixed handle. Its parent owns the joint, panel and glass.
@@ -229,8 +270,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 			{
 				LocalPosition = position, LocalRotation = UnityCoordinates.Orientation( rotation )
 			};
-			var control = door.AddComponent<MountedDoor>();
-			control.ClosedPosition = position;
+			var control = CreateDoor( door, input );
 			// Slide away from the handle along the wider horizontal dimension.
 			// The prison joints have a degenerate secondary axis and undersized limits.
 			var travel = NVector3.UnitZ * limit;
@@ -242,12 +282,10 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 				var width = NVector3.TransformNormal( axis * NVector3.Dot( panel.Size, axis ), matrix ).Length();
 				travel = axis * MathF.CopySign( Math.Clamp( 2 * limit, width * 0.9f, width ), side );
 			}
-			control.Travel = UnityCoordinates.Position( NVector3.Transform( travel, rotation ) );
-			var audio = ReadDoorAudio( input );
-			control.OpenSamples = AudioPaths( audio.Open );
-			control.CloseSamples = AudioPaths( audio.Close );
-			control.CloseVolume = audio.CloseVolume;
-			control.MovementSound = DoorMovementSound( door, audio.LoopSource );
+			control.Door.Mode = Door.DoorMode.Sliding;
+			control.Door.OpenAwayFromPlayer = false;
+			control.Door.SlideOffset = UnityCoordinates.Position( NVector3.Transform( travel, rotation ) );
+			control.Door.Speed = Math.Clamp( control.Door.SlideOffset.Length * 2.5f, 1, 60 );
 			NMatrix.Invert( NMatrix.CreateFromQuaternion( rotation ) * NMatrix.CreateTranslation( matrix.Translation ), out var inverse );
 			doors[id] = (door, control, new(), inverse);
 		}
@@ -266,19 +304,28 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 					var transform = renderer.PartCount > 0 ? NMatrix.Identity : world;
 					PlaceRenderer( renderer, reference, transform * flap.Inverse, flap.Geometry, useLocalTransform: true );
 				}
-				else if ( role == ObjectRole.LightBlocker && renderer.ShadowsOnly )
+				// Many authored shadow casters are ordinary room children, including
+				// the Sunny Meadows entrance and the diner ceiling blockers.
+				else if ( renderer.ShadowsOnly && role is ObjectRole.World or ObjectRole.LightBlocker )
 					PlaceRenderer( renderer, reference, world, Cell( shadowCells, world ) );
 				else if ( role == ObjectRole.World && !renderer.ShadowsOnly && !placedProps.ContainsKey( objects.MovableOwner( renderer.Object ) ) &&
-					!TryPlaceMovingPart( renderer, reference, world ) && !TryPlaceWater( renderer, reference, world ) && !TryPlaceLeverRenderer( renderer, reference, world ) &&
+					!TryPlaceAnimatedFixture( renderer, reference, world ) && !TryPlaceMovingPart( renderer, reference, world ) && !TryPlaceWater( renderer, reference, world ) && !TryPlaceLeverRenderer( renderer, reference, world ) &&
 					!TryPlaceFixtureRenderer( renderer, reference, world ) )
-					PlaceRenderer( renderer, reference, world );
+				{
+					var fixedVisual = !renderer.CastsShadows && DoorOwner( renderer.Object ) == 0;
+					PlaceRenderer( renderer, reference, world, fixedVisual ? Cell( nonCastingCells, world ) : null );
+				}
 			}
 
 			var switchGeometry = new Dictionary<long, UnityGeometry>();
 			foreach ( var skin in scene.SkinnedRenderers() )
 			{
 				var owner = SwitchOwner( skin.Renderer.Object );
-				if ( !switches.TryGetValue( owner, out var control ) ) continue;
+				if ( !switches.TryGetValue( owner, out var control ) )
+				{
+					PlaceRigidSkin( skin );
+					continue;
+				}
 				// The plates have their bind pose in root-bone space. The renderer's own
 				// transform still points to where the prefab mesh was originally authored.
 				var bone = scene.TransformOwner( skin.RootBone );
@@ -297,6 +344,33 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 				if ( entry.LeverGeometry?.HasGeometry == true ) Attach( entry.Control.Lever, entry.LeverGeometry, $"lever_{owner}", false );
 		}
 
+		// Legacy furniture and doors share a renderer across the fixed frame,
+		// moving panels and handles. Each triangle belongs to one rigid bone.
+		void PlaceRigidSkin( UnityScene.Skin skin )
+		{
+			var renderer = skin.Renderer;
+			if ( objects.Role( renderer.Object ) != ObjectRole.World || scene.Cloth.ContainsKey( renderer.Object ) ||
+				placedProps.ContainsKey( objects.MovableOwner( renderer.Object ) ) || renderer.PartCount != 0 ||
+				Content.Resolve( scene.File, skin.Mesh, UnityClass.Mesh ) is not { } asset ||
+				ReadMesh( asset ) is not { RigidBones: { } indices } mesh || mesh.BindPoses.Length != skin.Bones.Length ) return;
+
+			var bones = skin.Bones.Select( scene.TransformOwner ).ToArray();
+			if ( bones.Any( id => id == 0 ) || indices.Any( i => (uint)i >= bones.Length ) ) return;
+			var parts = mesh.Parts.Select( mesh.Triangles ).ToArray();
+			foreach ( var part in parts )
+			for ( var i = 0; i < part.Length; i += 3 )
+				if ( indices[part[i]] != indices[part[i + 1]] || indices[part[i]] != indices[part[i + 2]] ) return;
+
+			for ( var slot = 0; slot < parts.Length; slot++ )
+			foreach ( var group in parts[slot].GroupBy( vertex => indices[vertex] ) )
+			{
+				var bone = bones[group.Key];
+				var world = mesh.BindPoses[group.Key] * scene.World( bone ).Matrix;
+				var destination = Destination( bone, world, out var transform );
+				destination.AddVisual( mesh, group.ToArray(), RendererMaterial( renderer, slot ), transform, renderer.LightmapUv );
+			}
+		}
+
 		void PlaceRenderer( UnityScene.Renderer renderer, ObjectRef reference, NMatrix world, UnityGeometry geometry = null, bool useLocalTransform = false )
 		{
 			if ( Content.Resolve( scene.File, reference, UnityClass.Mesh ) is not { } asset || ReadMesh( asset ) is not { } mesh )
@@ -310,8 +384,17 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 			if ( batched && !useLocalTransform )
 				transform = geometry is null && doors.TryGetValue( DoorOwner( renderer.Object ), out var door ) ? door.Inverse : NMatrix.Identity;
 
+			var offset = NVector2.Zero;
+			// Prison's cell meshes cover the top-left tile of a 7 x 15 atlas.
+			// Preserve the gaps in Unity's prefab numbering on each cell block.
+			if ( scene.Nodes[renderer.Object].Name == "CellNumberDecal" &&
+				scene.Nodes.TryGetValue( scene.Parent( renderer.Object ), out var cell ) &&
+				cell.Name.StartsWith( "Cell_01 (", StringComparison.Ordinal ) && cell.Name.EndsWith( ')' ) &&
+				int.TryParse( cell.Name.AsSpan( 9, cell.Name.Length - 10 ), out var index ) && index is > 0 and < 100 )
+				offset = new( index % 7 / 7f, -(index / 7) / 15f );
+
 			for ( var i = 0; i < count; i++ )
-				destination.AddVisual( mesh, mesh.Parts[first + i], RendererMaterial( renderer, i ), transform, renderer.LightmapUv );
+				destination.AddVisual( mesh, mesh.Parts[first + i], RendererMaterial( renderer, i ), transform, renderer.LightmapUv, offset );
 		}
 
 		Material RendererMaterial( UnityScene.Renderer renderer, int slot )
@@ -349,8 +432,16 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 					node.Name.Contains( "PlayerBlocker_TP", StringComparison.Ordinal ) ) continue;
 
 				var (world, _) = scene.World( shape.Object );
-				var destination = Destination( shape.Object, world, out var transform );
-				var surface = physics.ForObject( shape.Object );
+				var material = physics.ForFootsteps( shape.Object );
+				UnityGeometry destination;
+				NMatrix transform;
+				if ( AnimatedBone( shape.Object ) is { } bone )
+				{
+					destination = bone.Geometry;
+					transform = world * bone.Inverse;
+				}
+				else destination = Destination( shape.Object, world, out transform, material );
+				var surface = host.FootstepSurface( material );
 				switch ( shape.Kind )
 				{
 					case UnityClass.BoxCollider:
@@ -384,7 +475,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 					var step = edge >= 512 && edge % 2 == 0 && !terrain.HasHoles &&
 						Math.Max( terrain.Scale.X, terrain.Scale.Z ) <= 1 ? 2 : 1;
 					var solid = scene.TerrainColliders.Contains( id );
-					var layers = physics.TerrainLayers( terrain );
+					var layers = Array.ConvertAll( physics.TerrainLayers( terrain ), host.FootstepSurface );
 					for ( var z = 0; z < edge; z += PatchSize )
 					for ( var x = 0; x < edge; x += PatchSize )
 					{
@@ -416,13 +507,29 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 			usesMoonlight = useMoon;
 			BuildEnvironment( moon, useMoon, tint );
 
+			// A lit material and a disabled local light are paired on fixtures
+			// whose illumination Unity normally bakes. Respect explicit power links.
+			var localOwners = scene.Lights.Values.Where( x => !x.Enabled && x.Kind is 0 or 2 )
+				.SelectMany( x => new[] { x.Object, scene.Parent( x.Object ) } ).ToHashSet();
+			var glowing = new HashSet<long>();
+			foreach ( var (renderer, _) in scene.Renderers() )
+			{
+				if ( !localOwners.Contains( renderer.Object ) || SwitchOwner( renderer.Object ) != 0 ||
+					objects.Role( renderer.Object ) != ObjectRole.World ) continue;
+				for ( var slot = 0; slot < renderer.Materials.Length; slot++ )
+					if ( RendererMaterial( renderer, slot ).GetVector4( "g_vUnityEmissionTint" ).w > 0 )
+						glowing.Add( renderer.Object );
+			}
 			var fogLights = ReadFogLights();
-			var shadowedFixtures = new List<PointLight>();
 			foreach ( var (id, input) in scene.Lights )
 			{
 				var (world, active) = scene.World( input.Object );
-				var controlled = switchLightIds.Contains( id );
-				if ( objects.Role( input.Object ) != ObjectRole.World || (useMoon && input.Kind == 1) || (!controlled && (!active || !input.Enabled)) ) continue;
+				var switched = switchLightIds.Contains( id );
+				var direct = directLightIds.Contains( id ) && !switched;
+				var controlled = switched || direct;
+				var independent = !controlled && input.Kind is 0 or 2 &&
+					(glowing.Contains( input.Object ) || glowing.Contains( scene.Parent( input.Object ) ));
+				if ( objects.Role( input.Object ) != ObjectRole.World || (useMoon && input.Kind == 1) || (!controlled && (!active || (!input.Enabled && !independent))) ) continue;
 				if ( input.Kind is < 0 or > 2 || input.Intensity <= 0 || !float.IsFinite( input.Intensity ) ) continue;
 
 				NMatrix.Decompose( world, out _, out var rotation, out var position );
@@ -434,17 +541,42 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 				};
 
 				var radius = Math.Clamp( input.Range * UnityCoordinates.UnitsPerMeter, 1f, 4096f );
+				// Sunny Meadows hanging fluorescents have identical inner and
+				// outer angles. Give the wide cone a penumbra in the native renderer.
+				var fluorescent = input.Kind == 0 && input.Outer > 130 && input.Inner >= input.Outer &&
+					scene.Nodes.GetValueOrDefault( scene.Parent( input.Object ) ).Name?.StartsWith( "LampFluoHanging", StringComparison.Ordinal ) == true;
 				Light light = input.Kind switch
 				{
-					0 => Spot( lamp, input, radius ),
+					0 => Spot( lamp, input, radius, fluorescent ),
 					1 => lamp.AddComponent<DirectionalLight>(),
 					_ => Point( lamp, radius )
 				};
-				light.Enabled = active && input.Enabled;
-				light.Shadows = input.Shadows && input.Kind != 2;
-				if ( input.Shadows && light is PointLight point ) shadowedFixtures.Add( point );
-				light.LightColor = new Color( input.Color.X, input.Color.Y, input.Color.Z, 1 );
-				light.Intensity = input.Intensity;
+				light.Enabled = active && (direct || independent || input.Enabled);
+				// Keep the authored shadow flag as the camera moves. The renderer
+				// budgets and caches local maps based on their size in each view.
+				light.Shadows = input.Shadows;
+				// A zero hardness selects the default kernel width. Positive values
+				// below one widen it for fixtures authored with soft shadows.
+				// The very wide fluorescent cones already cover a large area
+				// per shadow texel. Tighten their filter to preserve narrow casters.
+				if ( input.Shadows && input.Kind != 1 )
+					light.ShadowHardness = fluorescent ? 1.25f : input.ShadowMode == 1 ? 1f : 0.45f;
+				// Unity serializes inspector colours in sRGB. SceneLight consumes linear RGB.
+				light.LightColor = LightTint( input.Color );
+				light.Intensity = input.Intensity * (fluorescent ? 0.72f : controlled && input.Kind != 1 ? 1.25f : 1f);
+				if ( input.Kind != 1 && scene.LightPulses.TryGetValue( id, out var pulse ) )
+				{
+					var flicker = lamp.AddComponent<MountedLightPulse>();
+					flicker.Source = light;
+					flicker.BaseIntensity = light.Intensity;
+					flicker.MinInterval = Math.Clamp( Math.Min( pulse.MinInterval, pulse.MaxInterval ), 0.06f, 10 );
+					flicker.MaxInterval = Math.Clamp( Math.Max( pulse.MinInterval, pulse.MaxInterval ), 0.14f, 10 );
+					// Preserve the mounted exposure. Use relative variation from the
+					// pulse bounds, with a smaller excursion for electric fixtures.
+					var range = Math.Abs( pulse.MaxIntensity - pulse.MinIntensity );
+					var mean = Math.Max( 0.001f, pulse.MaxIntensity + pulse.MinIntensity );
+					flicker.Amount = Math.Min( range / mean, pulse.Renderer.Id == 0 ? 0.105f : 0.032f );
+				}
 				light.FogStrength = fogLights.GetValueOrDefault( input.Object, input.Kind == 1 ? 0.08f : 0 );
 				light.FogMode = light.FogStrength > 0 ? Light.FogInfluence.Enabled : Light.FogInfluence.Disabled;
 				if ( controlled )
@@ -456,12 +588,17 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 				}
 			}
 
-			if ( shadowedFixtures.Count > 0 || switchable.Count > 0 )
+			if ( switchable.Count > 0 )
 			{
-				var shadows = root.AddComponent<MountedLightShadows>();
-				shadows.Fixtures = shadowedFixtures.ToArray();
-				shadows.Lights = switchable.Values.ToArray();
+				var controls = root.AddComponent<MountedLightControls>();
+				controls.Lights = switchable.Values.ToArray();
 			}
+		}
+
+		static Color LightTint( NVector4 color )
+		{
+			static float Linear( float value ) => value <= 0.04045f ? value / 12.92f : MathF.Pow( (value + 0.055f) / 1.055f, 2.4f );
+			return new Color( Linear( color.X ), Linear( color.Y ), Linear( color.Z ) );
 		}
 
 		Vector3 MoonDirection()
@@ -558,12 +695,12 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 			return light;
 		}
 
-		static SpotLight Spot( GameObject obj, UnityScene.Light input, float radius )
+		static SpotLight Spot( GameObject obj, UnityScene.Light input, float radius, bool fluorescent )
 		{
 			var light = obj.AddComponent<SpotLight>();
 			light.Radius = radius;
 			light.ConeOuter = Math.Clamp( input.Outer * 0.5f, 1f, 89f );
-			light.ConeInner = Math.Clamp( input.Inner * 0.5f, 0f, light.ConeOuter );
+			light.ConeInner = fluorescent ? light.ConeOuter * 0.82f : Math.Clamp( input.Inner * 0.5f, 0f, light.ConeOuter );
 			return light;
 		}
 
@@ -600,7 +737,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 			}
 		}
 
-		UnityGeometry Destination( long obj, NMatrix world, out NMatrix transform )
+		UnityGeometry Destination( long obj, NMatrix world, out NMatrix transform, string surface = null )
 		{
 			if ( ClothOwner( obj ) is { } flap )
 			{
@@ -613,7 +750,12 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 				return door.Geometry;
 			}
 			transform = world;
-			return Cell( cells, world );
+			// Hull traces may return the shape surface instead of a triangle.
+			// Keep each static shape homogeneous, including overlapping floor coverings.
+			if ( surface is null ) return Cell( cells, world );
+			if ( !collisionCells.TryGetValue( surface, out var group ) )
+				collisionCells.Add( surface, group = [] );
+			return Cell( group, world );
 		}
 
 		static UnityGeometry Cell( Dictionary<(int X, int Y, int Z), UnityGeometry> cells, NMatrix world )
@@ -634,7 +776,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 		Model Attach( GameObject obj, UnityGeometry geometry, string name, bool isStatic,
 			ModelRenderer.ShadowRenderType shadows = ModelRenderer.ShadowRenderType.On )
 		{
-			var model = geometry.Build( $"{host.ResourcePrefix}/{name}.vmdl" );
+			var model = geometry.Build( $"{host.ResourcePrefix}/{name}.vmdl", fallbackSurface: host.FootstepSurface( "default" ) );
 			host.models.Add( model );
 			if ( model.MeshCount > 0 )
 			{

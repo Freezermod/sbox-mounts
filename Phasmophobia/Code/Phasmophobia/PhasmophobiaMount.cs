@@ -62,6 +62,7 @@ public sealed partial class PhasmophobiaMount : BaseGameMount
 		propMaterials.Clear();
 		movableProps.Clear();
 		registeredAudio.Clear();
+		ResetPhysicsAudio();
 		registeredVfxTextures.Clear();
 		registeredSkyTextures.Clear();
 		skies.Clear();
@@ -83,6 +84,7 @@ public sealed partial class PhasmophobiaMount : BaseGameMount
 		propMaterials.Clear();
 		movableProps.Clear();
 		registeredAudio.Clear();
+		ResetPhysicsAudio();
 		registeredVfxTextures.Clear();
 		registeredSkyTextures.Clear();
 		skies.Clear();
@@ -97,13 +99,14 @@ public sealed partial class PhasmophobiaMount : BaseGameMount
 		{
 			var scene = new UnityScene( Content, Content.GetFile( $"level{index}" ) );
 			RegisterAudio( context, scene );
+			RegisterFootsteps( context, index, scene );
 			RegisterControls( context, index, scene );
 			RegisterVisualEffects( context, index, scene );
 			RegisterSky( context, index, scene );
 			var props = PhasmophobiaProps.Read( Content, scene, map );
 			var surfaces = new UnitySurfaces( Content, $"phasmophobia/{map}/movable", message => Log.Warning( message ) );
 			foreach ( var model in props.Models )
-				context.Add( ResourceType.Model, model.Path, new MovablePropLoader( model, surfaces ) );
+				context.Add( ResourceType.Model, model.Path, new MovablePropLoader( model, surfaces, RegisterPropImpact( context, model ) ) );
 			movableProps[index] = props;
 		}
 		catch ( Exception error ) when ( error is IOException or InvalidDataException or ArgumentOutOfRangeException )

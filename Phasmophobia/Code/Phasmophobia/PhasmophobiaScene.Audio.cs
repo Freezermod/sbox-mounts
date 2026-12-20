@@ -55,6 +55,10 @@ public sealed partial class PhasmophobiaMount
 						if ( door.LoopSource.File == 0 && scene.AudioSources.TryGetValue( door.LoopSource.Id, out var moving ) )
 							RegisterClip( context, scene.File, moving.Clip, true );
 						break;
+					case "PlayOneshotAudioByTime":
+						if ( UnityAudio.ReadSpot( scene, behaviour.Data ) is { } spot )
+							foreach ( var clip in spot.Clips ) RegisterClip( context, scene.File, clip, false );
+						break;
 					case "HouseAmbientSoundController":
 						if ( UnityAudio.ReadRegion( behaviour.Data ) is { } region )
 							foreach ( var clip in region.Clips ) RegisterClip( context, scene.File, clip, false );
@@ -152,11 +156,12 @@ internal sealed partial class PhasmophobiaScene
 
 		void BuildAudio()
 		{
+			var interactionLoops = controls.Keys.Select( id => host.Effects[id].LoopSource ).ToHashSet();
 			foreach ( var (id, input) in scene.AudioSources )
 			{
 				var controlled = fixtureAudio.TryGetValue( id, out var fixture );
 				if ( !controlled && (input.Clip.Id == 0 || !input.Autoplay || !input.Loop || doorLoopSources.Contains( id ) ||
-					!IsAmbientLoop( scene, objects, input.Object )) ) continue;
+					interactionLoops.Contains( id ) || !IsAmbientLoop( scene, objects, input.Object )) ) continue;
 				if ( AudioPath( controlled ? fixture.Clip : input.Clip, loop: true ) is not { } sample ) continue;
 
 				var obj = new GameObject( root, false, scene.Nodes[input.Object].Name )
@@ -171,47 +176,92 @@ internal sealed partial class PhasmophobiaScene
 				ambient.Blend = input.Blend;
 				ambient.Distance = Math.Max( 1, input.MaxDistance * UnityCoordinates.UnitsPerMeter );
 				ambient.MinimumDistance = Math.Clamp( input.MinDistance * UnityCoordinates.UnitsPerMeter, 0, ambient.Distance );
-				if ( oceanElevation is { } seaLevel && scene.Nodes[input.Object].Name.StartsWith( "Ocean Loop", StringComparison.OrdinalIgnoreCase ) )
-					ConfigureSurf( obj, ambient, input.Volume, seaLevel );
-				else if ( input.Rolloff == 1 )
+				if ( fountains.TryGetValue( input.Object, out var water ) )
 				{
-					var rampStart = ambient.MinimumDistance / ambient.Distance;
-					ambient.Falloff = new Curve( new Curve.Frame[]
-					{
-						new( rampStart, 1 ) { Mode = Curve.HandleMode.Linear },
-						new( 1, 0 ) { Mode = Curve.HandleMode.Linear }
-					} );
+					ambient.Fountain = water;
+					ambient.Breaker = breakers.Keys.Select( key => controls.GetValueOrDefault( key ) ).FirstOrDefault( x => x.IsValid() );
+					// The source pivot sits in the solid basin. Put the sound at
+					// the top of the water and keep full gain across the basin.
+					var bounds = water.Model.Bounds;
+					obj.LocalPosition = obj.LocalPosition.WithZ( Math.Max( obj.LocalPosition.z, bounds.Maxs.z ) );
+					ambient.Volume = Math.Min( 1, ambient.Volume * 2.5f );
+					ambient.MinimumDistance = Math.Max( ambient.MinimumDistance, bounds.Size.WithZ( 0 ).Length );
+					ambient.Distance = Math.Max( ambient.Distance, ambient.MinimumDistance * 2 );
+					ambient.Falloff = LinearFalloff( ambient.MinimumDistance / ambient.Distance );
 					ambient.UseCurve = true;
 				}
-				else if ( input.Rolloff == 2 && input.Attenuation.Length > 1 )
+				else if ( oceanElevation is { } seaLevel && scene.Nodes[input.Object].Name.StartsWith( "Ocean Loop", StringComparison.OrdinalIgnoreCase ) )
+					ConfigureSurf( obj, ambient, input.Volume, seaLevel );
+				else if ( SourceCurve( input ) is { } curve )
 				{
-					var frames = input.Attenuation
-						.Where( key => float.IsFinite( key.Time ) && float.IsFinite( key.Value ) &&
-							float.IsFinite( key.InSlope ) && float.IsFinite( key.OutSlope ) )
-						.Select( key => new Curve.Frame( key.Time, Math.Clamp( key.Value, 0, 1 ), -key.InSlope, key.OutSlope ) )
-						.ToArray();
-					if ( frames.Length > 1 )
-					{
-						ambient.Falloff = new Curve( frames );
-						ambient.UseCurve = true;
-					}
+					ambient.Falloff = curve;
+					ambient.UseCurve = true;
 				}
 				obj.Enabled = true;
 			}
 
 			foreach ( var behaviour in scene.Behaviours.Values )
 			{
-				if ( behaviour.Type != "HouseAmbientSoundController" || !scene.World( behaviour.Object ).Active ||
+				if ( behaviour.Type is not ("HouseAmbientSoundController" or "PlayOneshotAudioByTime") || !scene.World( behaviour.Object ).Active ||
 					objects.Role( behaviour.Object ) != ObjectRole.World ) continue;
 				try
 				{
-					if ( UnityAudio.ReadRegion( behaviour.Data ) is { } region ) BuildAmbientRegion( behaviour.Object, region );
+					if ( behaviour.Type == "PlayOneshotAudioByTime" )
+					{
+						if ( UnityAudio.ReadSpot( scene, behaviour.Data ) is { } spot ) BuildAmbientSpot( behaviour.Object, spot );
+					}
+					else if ( UnityAudio.ReadRegion( behaviour.Data ) is { } region ) BuildAmbientRegion( behaviour.Object, region );
 				}
 				catch ( Exception error ) when ( error is IOException or InvalidDataException )
 				{
 					Log.Warning( $"Could not read a Phasmophobia ambient sound volume. {error.Message}" );
 				}
 			}
+		}
+
+		static Curve? SourceCurve( UnityAudio.Source input )
+		{
+			if ( input.Rolloff == 1 && input.MaxDistance > input.MinDistance )
+				return LinearFalloff( input.MinDistance / input.MaxDistance );
+			if ( input.Rolloff != 2 || input.Attenuation.Length < 2 ) return null;
+			var frames = input.Attenuation
+				.Where( key => float.IsFinite( key.Time ) && float.IsFinite( key.Value ) &&
+					float.IsFinite( key.InSlope ) && float.IsFinite( key.OutSlope ) )
+				.Select( key => new Curve.Frame( key.Time, Math.Clamp( key.Value, 0, 1 ), -key.InSlope, key.OutSlope ) )
+				.ToArray();
+			return frames.Length > 1 ? new Curve( frames ) : null;
+		}
+
+		static Curve LinearFalloff( float inner ) => new(
+			new Curve.Frame( inner, 1 ) { Mode = Curve.HandleMode.Linear },
+			new Curve.Frame( 1, 0 ) { Mode = Curve.HandleMode.Linear } );
+
+		void BuildAmbientSpot( long owner, UnityAudio.AmbientSpot input )
+		{
+			var samples = AudioPaths( input.Clips );
+			if ( samples.Length == 0 ) return;
+			var source = input.Source;
+			// The noise cube starts inactive. Its timer lives on the active parent.
+			var obj = new GameObject( root, false, scene.Nodes[owner].Name )
+			{
+				LocalPosition = UnityCoordinates.Position( scene.World( source.Object ).Matrix.Translation )
+			};
+			var spot = obj.AddComponent<MountedAmbientRegion>();
+			spot.Samples = samples;
+			spot.EnvironmentSamples = AudioPaths( input.Clips.Where( clip => !StagedNoise( clip ) ) );
+			spot.MinimumInterval = input.MinInterval;
+			spot.MaximumInterval = input.MaxInterval;
+			spot.Volume = source.Volume;
+			spot.Pitch = source.Pitch;
+			spot.Blend = source.Blend;
+			spot.Distance = Math.Max( 1, source.MaxDistance * UnityCoordinates.UnitsPerMeter );
+			spot.MinimumDistance = Math.Clamp( source.MinDistance * UnityCoordinates.UnitsPerMeter, 0, spot.Distance );
+			if ( SourceCurve( source ) is { } curve )
+			{
+				spot.Falloff = curve;
+				spot.UseCurve = true;
+			}
+			obj.Enabled = true;
 		}
 
 		static void ConfigureSurf( GameObject obj, MountedAmbientLoop ambient, float sourceVolume, float seaLevel )
@@ -229,6 +279,21 @@ internal sealed partial class PhasmophobiaScene
 				new Curve.Frame( 1, 0 ) { Mode = Curve.HandleMode.Linear } );
 		}
 
+		// HouseAmbientSoundController mixes wildlife with staged movement,
+		// voices and impacts. Keep the original banks registered for opt-in use.
+		bool StagedNoise( ObjectRef clip )
+		{
+			if ( Content.Resolve( scene.File, clip, UnityClass.AudioClip ) is not { } asset ) return false;
+			using var reader = asset.Open();
+			var name = reader.Text().ToLowerInvariant();
+			return name.StartsWith( "step" ) || name.Contains( "footstep" ) || name.Contains( "creak" ) ||
+				(name.Contains( "bush" ) && name.Contains( "rustl" )) ||
+				name.StartsWith( "impact" ) || name.StartsWith( "break_" ) || name.StartsWith( "talking " ) ||
+				name.StartsWith( "squeak_metal_hinge" ) || name.StartsWith( "metal-pipe-" ) ||
+				name.Contains( "_knock_" ) || name.Contains( "bangy_" ) || name.Contains( "scratchy_" ) ||
+				name.Contains( "_wooden_rooms_" ) || name.Contains( "_groan_" );
+		}
+
 		void BuildAmbientRegion( long owner, UnityAudio.Region input )
 		{
 			var samples = AudioPaths( input.Clips );
@@ -244,6 +309,7 @@ internal sealed partial class PhasmophobiaScene
 			};
 			var region = obj.AddComponent<MountedAmbientRegion>();
 			region.Samples = samples;
+			region.EnvironmentSamples = AudioPaths( input.Clips.Where( clip => !StagedNoise( clip ) ) );
 			region.Size = UnityCoordinates.Size( box.Size * NVector3.Abs( scale ) );
 			region.RandomHeight = input.RandomHeight;
 			region.MinimumInterval = input.MinInterval;

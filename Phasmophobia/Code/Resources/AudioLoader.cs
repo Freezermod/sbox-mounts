@@ -18,7 +18,9 @@ internal sealed class AudioLoader( Asset asset, bool loop ) : ResourceLoader<Pha
 		{
 			var clip = UnityAudio.ReadClip( asset );
 			var bytes = Host.Content.ReadStream( clip.Stream );
-			return FsbAudio.Load( Path, bytes, clip.Rate, clip.Channels, loop );
+			var file = FsbAudio.Load( Path, bytes, clip.Rate, clip.Channels, loop );
+			MountedAudio.SetTrim( file, clip.Name );
+			return file;
 		}
 		catch ( Exception error ) when ( error is IOException or InvalidDataException or ArgumentException or
 			System.Collections.Generic.KeyNotFoundException )

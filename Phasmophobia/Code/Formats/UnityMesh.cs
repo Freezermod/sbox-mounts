@@ -18,6 +18,15 @@ internal sealed class UnityMesh
 	public NVector4[] Tangents { get; }
 	public NVector2[] Uvs { get; }
 	public NVector2[] LightmapUvs { get; }
+	readonly NVector2[] uv2, uv3;
+	public NVector2[] TextureUvs( int channel ) => channel switch
+	{
+		1 => hasUv1 ? LightmapUvs : Uvs,
+		2 => uv2 ?? Uvs,
+		3 => uv3 ?? Uvs,
+		_ => Uvs
+	};
+	readonly bool hasUv1;
 	public NVector4[] Paint { get; }
 	public Part[] Parts { get; }
 	public Matrix4x4[] BindPoses { get; }
@@ -36,6 +45,9 @@ internal sealed class UnityMesh
 		Tangents = new NVector4[count];
 		Uvs = new NVector2[count];
 		LightmapUvs = new NVector2[count];
+		hasUv1 = channels.Length > 5 && channels[5].Dimensions >= 2;
+		if ( channels.Length > 6 && channels[6].Dimensions >= 2 ) uv2 = new NVector2[count];
+		if ( channels.Length > 7 && channels[7].Dimensions >= 2 ) uv3 = new NVector2[count];
 		if ( channels.Length > 3 && channels[3].Dimensions > 0 ) Paint = new NVector4[count];
 		Parts = parts;
 		BindPoses = bindPoses;
@@ -97,6 +109,8 @@ internal sealed class UnityMesh
 			if ( Finite( tangent ) ) Tangents[i] = tangent;
 			if ( Finite( uv ) ) Uvs[i] = new( uv.X, uv.Y );
 			if ( Finite( lightmapUv ) ) LightmapUvs[i] = new( lightmapUv.X, lightmapUv.Y );
+			if ( uv2 != null && Read( 6, i ) is var second && Finite( second ) ) uv2[i] = new( second.X, second.Y );
+			if ( uv3 != null && Read( 7, i ) is var third && Finite( third ) ) uv3[i] = new( third.X, third.Y );
 			if ( Paint is not null )
 			{
 				var color = Read( 3, i );

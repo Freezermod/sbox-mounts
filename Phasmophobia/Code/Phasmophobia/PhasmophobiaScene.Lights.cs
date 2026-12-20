@@ -28,6 +28,74 @@ internal sealed partial class PhasmophobiaScene
 		readonly Dictionary<long, HashSet<MountedLight>> fixtureLights = [];
 		readonly Dictionary<long, HashSet<MountedLight>> fixtureMaterialLights = [];
 
+		readonly Dictionary<long, UnityScene.FuseBox> breakers = [];
+		readonly HashSet<long> directLightIds = [];
+		readonly Dictionary<long, MountedInteraction> breakerPanels = [];
+		readonly Dictionary<long, MountedInteraction> breakerFixtures = [];
+
+		void PrepareBreakers()
+		{
+			foreach ( var input in scene.Behaviours.Values )
+			{
+				if ( input.Type != "FuseBox" || !host.Effects.TryGetValue( input.Object, out var effect ) ||
+					!effect.Breaker || scene.ReadFuseBox( input ) is not { } box ) continue;
+				breakers[input.Object] = box;
+				foreach ( var light in box.Lights )
+					if ( light.File == 0 && scene.Lights.ContainsKey( light.Id ) ) directLightIds.Add( light.Id );
+				foreach ( var source in box.Sources )
+					if ( source.File == 0 && lightSources.TryGetValue( source.Id, out var fixture ) )
+						directLightIds.Add( fixture.Light );
+			}
+		}
+
+		void ConnectBreaker( long id, MountedInteraction control )
+		{
+			control.Running = true;
+			foreach ( var state in switchable.Values ) state.Breaker = control;
+			if ( !breakers.TryGetValue( id, out var box ) ) return;
+			foreach ( var panel in box.Panels )
+				if ( panel.File == 0 ) breakerPanels[panel.Id] = control;
+			foreach ( var fixture in box.Renderers )
+				if ( fixture.File == 0 && fixture.Id != 0 ) breakerFixtures[fixture.Id] = control;
+
+			// The diner's exit signs and monitors only appear in the LightSource
+			// list. Keep inactive scene variants (such as the UV beam) dormant.
+			foreach ( var source in box.Sources )
+			{
+				if ( source.File != 0 || !lightSources.TryGetValue( source.Id, out var fixture ) ||
+					fixture.Renderers is null || !switchable.TryGetValue( fixture.Light, out var state ) ) continue;
+				foreach ( var reference in fixture.Renderers )
+					LinkFixture( reference, state );
+			}
+		}
+
+		bool TryPlaceBreakerLever( UnityScene.Renderer renderer, ObjectRef reference, NMatrix world )
+		{
+			foreach ( var (id, box) in breakers )
+			{
+				if ( box.Lever != renderer.Object || !controls.TryGetValue( id, out var control ) ) continue;
+				var rotation = scene.WorldRotation( box.Lever );
+				var pivot = NMatrix.CreateFromQuaternion( rotation ) * NMatrix.CreateTranslation( world.Translation );
+				if ( !NMatrix.Invert( pivot, out var inverse ) ) return false;
+				var geometry = new UnityGeometry();
+				PlaceRenderer( renderer, reference, (renderer.PartCount > 0 ? NMatrix.Identity : world) * inverse, geometry, true );
+				if ( !geometry.HasGeometry ) return false;
+
+				var parent = UnityCoordinates.Orientation( scene.WorldRotation( scene.Parent( box.Lever ) ) );
+				control.PowerOff = parent * UnityCoordinates.Orientation( UnityCoordinates.Euler( box.Off ) );
+				control.PowerOn = parent * UnityCoordinates.Orientation( UnityCoordinates.Euler( box.On ) );
+				control.PowerLever = new GameObject( root, false, "Breaker handle" )
+				{
+					LocalPosition = UnityCoordinates.Position( world.Translation ),
+					LocalRotation = control.PowerOn
+				};
+				Attach( control.PowerLever, geometry, $"breaker_{renderer.Id}", false );
+				control.PowerLever.Enabled = true;
+				return true;
+			}
+			return false;
+		}
+
 		void ReadLightSource( long id, UnityScene.Behaviour behaviour )
 		{
 			if ( behaviour.Data.Length < 12 ) return;
@@ -116,6 +184,15 @@ internal sealed partial class PhasmophobiaScene
 		}
 
 		readonly HashSet<long> soundControls = [];
+		readonly Dictionary<long, MountedCallBell> callBells = [];
+
+		void LinkFixture( ObjectRef reference, MountedLight state )
+		{
+			if ( reference.File != 0 || reference.Id == 0 ) return;
+			if ( !fixtureLights.TryGetValue( reference.Id, out var lights ) )
+				fixtureLights.Add( reference.Id, lights = [] );
+			lights.Add( state );
+		}
 
 		void ConnectSwitches()
 		{
@@ -131,6 +208,8 @@ internal sealed partial class PhasmophobiaScene
 					targets.Add( state );
 					ConnectFixtureAudio( source.Id, state );
 					fixturePower[fixture.Object] = state;
+					if ( scene.Nodes[fixture.Object].Name.StartsWith( "Lightbulb", StringComparison.OrdinalIgnoreCase ) )
+						shadeLights[scene.Parent( fixture.Object )] = state;
 					if ( fixture.Renderers is { Length: 0 } && fixture.Object == id )
 					{
 						// Some self-contained lamps leave the renderer list empty. Their
@@ -141,12 +220,7 @@ internal sealed partial class PhasmophobiaScene
 					}
 					if ( fixture.Renderers is null ) continue;
 					foreach ( var reference in fixture.Renderers )
-					{
-						if ( reference.File != 0 || reference.Id == 0 ) continue;
-						if ( !fixtureLights.TryGetValue( reference.Id, out var lights ) )
-							fixtureLights.Add( reference.Id, lights = [] );
-						lights.Add( state );
-					}
+						LinkFixture( reference, state );
 				}
 
 				if ( targets.Count == 0 )
@@ -173,7 +247,9 @@ internal sealed partial class PhasmophobiaScene
 					LocalPosition = UnityCoordinates.Position( world.Translation ),
 					LocalRotation = UnityCoordinates.Orientation( scene.WorldRotation( id ) )
 				};
-				bell.AddComponent<MountedCallBell>().Samples = samples;
+				var ring = bell.AddComponent<MountedCallBell>();
+				ring.Samples = samples;
+				callBells[id] = ring;
 				AddControlCollider( bell, id, interactionBoxes[id] );
 				soundControls.Add( id );
 				bell.Enabled = true;
@@ -206,6 +282,37 @@ internal sealed partial class PhasmophobiaScene
 				soundControls.Add( id );
 				handle.Enabled = true;
 			}
+		}
+
+		bool TryPlaceCallBell( UnityScene.Renderer renderer, ObjectRef reference, NMatrix world )
+		{
+			// The diner bell is one mesh. The stem starts above the dome's
+			// 42 mm rim. Split by whole triangles so the button can slide inside.
+			var owner = scene.Parent( scene.Parent( renderer.Object ) );
+			if ( !callBells.TryGetValue( owner, out var bell ) || renderer.PartCount != 0 ||
+				Content.Resolve( scene.File, reference, UnityClass.Mesh ) is not { } asset ||
+				ReadMesh( asset ) is not { Parts.Length: 1 } mesh ) return false;
+			var shell = new List<int>();
+			var button = new List<int>();
+			var indices = mesh.Triangles( mesh.Parts[0] );
+			for ( var i = 0; i < indices.Length; i += 3 )
+			{
+				var top = mesh.Positions[indices[i]].Y > 0.043f || mesh.Positions[indices[i + 1]].Y > 0.043f ||
+					mesh.Positions[indices[i + 2]].Y > 0.043f;
+				var destination = top ? button : shell;
+				for ( var j = 0; j < 3; j++ ) destination.Add( indices[i + j] );
+			}
+			if ( button.Count == 0 || shell.Count == 0 ) return false;
+			var material = RendererMaterial( renderer, 0 );
+			var geometry = new UnityGeometry();
+			var local = world * NMatrix.CreateTranslation( -world.Translation );
+			geometry.AddVisual( mesh, button.ToArray(), material, local, renderer.LightmapUv );
+			if ( !geometry.HasGeometry ) return false;
+			Cell( cells, world ).AddVisual( mesh, shell.ToArray(), material, world, renderer.LightmapUv );
+			bell.Rest = UnityCoordinates.Position( world.Translation );
+			bell.Button = new GameObject( root, true, "Bell button" ) { LocalPosition = bell.Rest };
+			Attach( bell.Button, geometry, $"button_{renderer.Id}", false );
+			return true;
 		}
 
 		BoxCollider AddControlCollider( GameObject obj, long id, IEnumerable<UnityScene.Collider> boxes )
@@ -265,9 +372,26 @@ internal sealed partial class PhasmophobiaScene
 		}
 
 		readonly Dictionary<long, MountedLight> fixturePower = [];
+		readonly Dictionary<long, MountedLight> shadeLights = [];
 
 		bool TryPlaceFixtureRenderer( UnityScene.Renderer renderer, ObjectRef reference, NMatrix world )
 		{
+			// The candle sprite is a vertical Unity quad. Rotate about its
+			// centre so it cannot vanish when viewed along its authored edge.
+			if ( renderer.PartCount == 0 && renderer.Materials.Length == 1 &&
+				RendererMaterial( renderer, 0 ).GetVector4( "g_vUnityFlame" ).w > 0 &&
+				NMatrix.Decompose( world, out var size, out _, out var center ) )
+			{
+				var flame = new UnityGeometry();
+				PlaceRenderer( renderer, reference, NMatrix.CreateScale( size ), flame );
+				if ( !flame.HasGeometry ) return false;
+				var sprite = new GameObject( root, false, "Candle flame" ) { LocalPosition = UnityCoordinates.Position( center ) };
+				Attach( sprite, flame, $"flame_{renderer.Id}", false, ModelRenderer.ShadowRenderType.Off );
+				sprite.AddComponent<MountedFlame>();
+				sprite.Enabled = true;
+				return true;
+			}
+
 			// The separate blade mesh has its pivot at the motor. Keep the housing fixed.
 			if ( scene.Nodes[renderer.Object].Name == "CellingFanBlade" &&
 				fixturePower.TryGetValue( scene.Parent( renderer.Object ), out var power ) )
@@ -286,11 +410,23 @@ internal sealed partial class PhasmophobiaScene
 				return true;
 			}
 
-			var useEmissionMapOnly = !fixtureLights.TryGetValue( renderer.Id, out var lights );
-			if ( useEmissionMapOnly && !fixtureMaterialLights.TryGetValue( SwitchOwner( renderer.Object ), out lights ) ) return false;
-
 			var name = scene.Nodes[renderer.Object].Name;
-			var shade = !useEmissionMapOnly && name.Replace( "_", "" ).Replace( " ", "" ).Contains( "lampshade", StringComparison.OrdinalIgnoreCase );
+			var shade = name.Contains( "lampshade", StringComparison.OrdinalIgnoreCase ) ||
+				name.Contains( "lamp_shade", StringComparison.OrdinalIgnoreCase ) ||
+				name.Contains( "lamp shade", StringComparison.OrdinalIgnoreCase );
+			var panel = breakerPanels.TryGetValue( renderer.Id, out var breaker );
+			if ( !panel ) breakerFixtures.TryGetValue( renderer.Id, out breaker );
+			var useEmissionMapOnly = false;
+			if ( !fixtureLights.TryGetValue( renderer.Id, out var lights ) && breaker is null )
+			{
+				// Standing lamps often list only the bulb, leaving the shade as its sibling.
+				if ( shade && (shadeLights.TryGetValue( scene.Parent( renderer.Object ), out var bulb ) ||
+					shadeLights.TryGetValue( renderer.Object, out bulb )) )
+					lights = [bulb];
+				else if ( fixtureMaterialLights.TryGetValue( SwitchOwner( renderer.Object ), out lights ) )
+					useEmissionMapOnly = true;
+				else return false;
+			}
 			var hasTransmission = false;
 			var hasEmission = false;
 			for ( var slot = 0; slot < renderer.Materials.Length; slot++ )
@@ -321,10 +457,16 @@ internal sealed partial class PhasmophobiaScene
 			if ( !geometry.HasGeometry ) return false;
 
 			var fixture = new GameObject( parent, false, name ) { LocalPosition = localPosition };
-			Attach( fixture, geometry, $"fixture_{renderer.Id}", false );
+			// A solid shadow from a fabric shade or bulb envelope can enclose the light.
+			var envelope = shade || hasTransmission || name.Contains( "Lightbulb_Glass", StringComparison.OrdinalIgnoreCase ) ||
+				name.EndsWith( "-Bulb", StringComparison.Ordinal ) || name is "ChandelierCandleTips" or "CellingLightBulb";
+			Attach( fixture, geometry, $"fixture_{renderer.Id}", false,
+				envelope || !renderer.CastsShadows ? ModelRenderer.ShadowRenderType.Off : ModelRenderer.ShadowRenderType.On );
 			var emission = fixture.AddComponent<MountedLightEmission>();
-			emission.Lights = lights.ToArray();
-			emission.ShadeStrength = shade ? 0.55f : 0f;
+			emission.Lights = lights?.ToArray() ?? [];
+			emission.Breaker = breaker;
+			emission.Panel = panel;
+			emission.ShadeStrength = shade ? 1f : 0f;
 			emission.HasTransmission = shade || hasTransmission;
 			// The diner sign stores its off-state tint in the material. Boost
 			// the original emission mask only while its switch is powered.
@@ -332,5 +474,47 @@ internal sealed partial class PhasmophobiaScene
 			fixture.Enabled = true;
 			return true;
 		}
+	}
+}
+
+public sealed class MountedFlame : Component
+{
+	protected override void OnUpdate()
+	{
+		if ( Scene.Camera is not { } camera || !camera.IsValid() ) return;
+		var direction = (camera.WorldPosition - WorldPosition).WithZ( 0 );
+		if ( direction.LengthSquared > 0.001f ) WorldRotation = Rotation.LookAt( direction );
+	}
+}
+
+public sealed class MountedLightPulse : Component
+{
+	[Property] public Light Source { get; set; }
+	[Property] public float BaseIntensity { get; set; }
+	[Property] public float MinInterval { get; set; }
+	[Property] public float MaxInterval { get; set; }
+	[Property] public float Amount { get; set; }
+
+	float previous, target, elapsed, duration;
+
+	protected override void OnUpdate()
+	{
+		if ( !Source.IsValid() || !Source.Enabled ) return;
+		elapsed += Time.Delta;
+		if ( elapsed >= duration )
+		{
+			previous = target;
+			target = (Random.Shared.NextSingle() * 2 - 1) * Amount;
+			duration = MinInterval + Random.Shared.NextSingle() * (MaxInterval - MinInterval);
+			elapsed = 0;
+		}
+		var t = elapsed / Math.Max( duration, 0.001f );
+		var blend = t * t * (3 - 2 * t);
+		Source.Intensity = BaseIntensity * (1 + previous + (target - previous) * blend);
+	}
+
+	protected override void OnDisabled()
+	{
+		if ( Source.IsValid() ) Source.Intensity = BaseIntensity;
 	}
 }

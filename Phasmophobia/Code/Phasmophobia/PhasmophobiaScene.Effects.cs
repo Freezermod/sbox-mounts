@@ -20,7 +20,7 @@ public sealed partial class PhasmophobiaMount
 		controls[index] = PhasmophobiaEffect.Read( Content, scene );
 		foreach ( var input in controls[index].Values )
 		{
-			foreach ( var clip in input.On.Concat( input.Off ) ) RegisterSound( context, clip, false );
+			foreach ( var clip in input.On.Concat( input.Off ).Concat( input.Accent ) ) RegisterSound( context, clip, false );
 			foreach ( var loop in input.Loops ) RegisterSound( context, loop, true );
 		}
 	}
@@ -33,6 +33,7 @@ internal sealed partial class PhasmophobiaScene
 		readonly Dictionary<long, UnityGeometry> ornaments = [];
 		readonly Dictionary<long, MountedInteraction> controls = [];
 		readonly Dictionary<long, MountedInteraction> visualControls = [];
+		readonly Dictionary<long, MountedInteraction> generatorEngines = [];
 
 		void ConnectControls()
 		{
@@ -72,12 +73,48 @@ internal sealed partial class PhasmophobiaScene
 				var control = obj.AddComponent<MountedInteraction>();
 				control.Center = center;
 				control.Action = input.Action;
+				control.Sequential = input.Sequential;
+				control.AccentSamples = input.Accent.Select( x => Path( x, false ) ).ToArray();
+				control.LoopCenter = center;
+				if ( input.Loops.Length > 0 && scene.AudioSources.TryGetValue( input.LoopSource, out var sourceAudio ) )
+				{
+					var origin = UnityCoordinates.Position( scene.World( sourceAudio.Object ).Matrix.Translation );
+					control.LoopCenter = obj.WorldTransform.PointToLocal( root.WorldTransform.PointToWorld( origin ) );
+					control.LoopPitch = sourceAudio.Pitch;
+					control.LoopDistance = Math.Max( 1, sourceAudio.MaxDistance * UnityCoordinates.UnitsPerMeter );
+					if ( SourceCurve( sourceAudio ) is { } curve )
+					{
+						control.LoopCurve = curve;
+						control.UseLoopCurve = true;
+					}
+				}
 				control.OnSamples = input.On.Select( x => Path( x, false ) ).ToArray();
 				control.OffSamples = input.Off.Select( x => Path( x, false ) ).ToArray();
 				control.Loops = input.Loops.Select( x => Path( x, true ) ).ToArray();
 				if ( input.Action == "Blind" ) (control.OnSamples, control.OffSamples) = (control.OffSamples, control.OnSamples);
-				control.Toggle = input.Action is "Turn" or "Tilt" or "Laptop" || input.Breaker || input.Off.Length > 0 || input.Loops.Length > 0;
+				control.Toggle = input.Action is "Turn" or "Tilt" or "Laptop" or "Vise" || input.Breaker || input.Off.Length > 0 || input.Loops.Length > 0;
+				if ( input.Action is "Whistle" or "Steam" ) control.Toggle = false;
 				controls[id] = control;
+				if ( input.ShakeObject != 0 ) generatorEngines[input.ShakeObject] = control;
+				if ( movable && props.BellButtons.TryGetValue( id, out var button ) && ReadMesh( button.Mesh ) is { } mesh )
+				{
+					var geometry = new UnityGeometry();
+					for ( var slot = 0; slot < mesh.Parts.Length; slot++ )
+					{
+						var material = button.Materials.Length == 0 ? null : button.Materials[Math.Min( slot, button.Materials.Length - 1 )];
+						geometry.AddVisual( mesh, mesh.Parts[slot], Surfaces.Material( material ), button.Transform, default );
+					}
+					if ( geometry.HasGeometry )
+					{
+						var plunger = new GameObject( obj, false, "Bell button" );
+						Attach( plunger, geometry, $"bell_{id}", false );
+						var motion = plunger.AddComponent<MountedMovingPart>();
+						motion.Motion = FixtureMotion.Button;
+						motion.Control = control;
+						motion.Axis = Vector3.Up;
+						plunger.Enabled = true;
+					}
+				}
 				if ( input.Action is "Turn" or "Tilt" or "Swing" )
 				{
 					var shape = shapes[id].OrderByDescending( c => c.Size.LengthSquared() ).FirstOrDefault();
@@ -107,16 +144,12 @@ internal sealed partial class PhasmophobiaScene
 					};
 					var glow = lamp.AddComponent<PointLight>();
 					glow.Radius = source.Range * UnityCoordinates.UnitsPerMeter;
-					glow.LightColor = new Color( source.Color.X, source.Color.Y, source.Color.Z );
+					glow.LightColor = LightTint( source.Color );
 					glow.Intensity = source.Intensity;
 					glow.Enabled = false;
 					control.Glow = glow;
 				}
-				if ( input.Breaker )
-				{
-					control.Running = true;
-					foreach ( var state in switchable.Values ) state.Breaker = control;
-				}
+				if ( input.Breaker ) ConnectBreaker( id, control );
 				obj.Enabled = true;
 			}
 			ConnectGarage( effects );
@@ -165,6 +198,7 @@ internal sealed partial class PhasmophobiaScene
 
 		bool TryPlaceMovingPart( UnityScene.Renderer renderer, ObjectRef reference, NMatrix world )
 		{
+			if ( TryPlaceBreakerLever( renderer, reference, world ) ) return true;
 			for ( var owner = renderer.Object; owner != 0; owner = scene.Parent( owner ) )
 			{
 				if ( !ornaments.TryGetValue( owner, out var ornament ) ) continue;
@@ -175,10 +209,25 @@ internal sealed partial class PhasmophobiaScene
 				return true;
 			}
 			var name = scene.Nodes[renderer.Object].Name;
-			if ( name is not ("Blades" or "Fans_LOD0" or "Fan" or "Metronome_Arm" or "CashRegisterTray_LOD0" or "Blind Hanging" or "Blind Pull Handle" or "Laptop_Screen") ||
-				ControlFor( controls, renderer.Object ) is not { } control ) return false;
+			if ( name == "CallBell_LOD0" ) return TryPlaceCallBell( renderer, reference, world );
+			var engine = generatorEngines.Count > 0 ? ControlFor( generatorEngines, renderer.Object ) : null;
+			var motion = name switch
+			{
+				"Fog-Bell.1" => FixtureMotion.FogBell,
+				"LOD0B" when scene.Nodes.GetValueOrDefault( scene.Parent( scene.Parent( renderer.Object ) ) ).Name == "Bell"
+					=> FixtureMotion.Button,
+				"Lighthouse-Games-Room-Record-Player-Vinyl" => FixtureMotion.Record,
+				"Lighthouse-Games-Room-Record-Player-Arm" => FixtureMotion.Tonearm,
+				"Hour_Hand" => FixtureMotion.Hour,
+				"Min_Hand" or "Minute_Hand" => FixtureMotion.Minute,
+				_ => engine is null ? FixtureMotion.None : FixtureMotion.Generator
+			};
+			if ( motion == FixtureMotion.None && name is not ("Blades" or "Fans_LOD0" or "Fan" or "Metronome_Arm" or
+				"CashRegisterTray_LOD0" or "Blind Hanging" or "Blind Pull Handle" or "Laptop_Screen") ) return false;
+			var control = engine ?? ControlFor( controls, renderer.Object );
+			if ( control is null && motion is not (FixtureMotion.Hour or FixtureMotion.Minute) ) return false;
 			var geometry = new UnityGeometry();
-			var local = (renderer.PartCount > 0 ? NMatrix.Identity : world) * NMatrix.CreateTranslation( -world.Translation );
+			var local = (renderer.PartCount > 0 ? NMatrix.Identity : scene.World( renderer.Object ).Matrix) * NMatrix.CreateTranslation( -world.Translation );
 			PlaceRenderer( renderer, reference, local, geometry, useLocalTransform: true );
 			if ( !geometry.HasGeometry ) return false;
 			var obj = new GameObject( root, false, name ) { LocalPosition = UnityCoordinates.Position( world.Translation ) };
@@ -196,8 +245,19 @@ internal sealed partial class PhasmophobiaScene
 			part.Blind = name == "Blind Hanging";
 			part.Handle = name == "Blind Pull Handle";
 			part.Pendulum = name == "Metronome_Arm";
-			var axis = name is "Blades" or "Metronome_Arm" ? NVector3.UnitX : NVector3.UnitZ;
-			part.Axis = UnityCoordinates.Direction( NVector3.TransformNormal( axis, world ) ).Normal;
+			part.Motion = motion;
+			var axis = motion switch
+			{
+				FixtureMotion.Record or FixtureMotion.Tonearm or FixtureMotion.Button => NVector3.UnitY,
+				_ => name is "Blades" or "Metronome_Arm" ? NVector3.UnitX : NVector3.UnitZ
+			};
+			// Bell swing keys local Euler X before the mesh's 90° Z rotation (Unity ZXY).
+			// Reflect the rotation axis when changing coordinate handedness.
+			if ( motion == FixtureMotion.FogBell )
+				axis = -NVector3.Transform( NVector3.UnitX, scene.WorldRotation( scene.Parent( renderer.Object ) ) );
+			else
+				axis = NVector3.TransformNormal( axis, world );
+			part.Axis = UnityCoordinates.Direction( axis ).Normal;
 			obj.Enabled = true;
 			return true;
 		}

@@ -11,12 +11,13 @@ internal sealed class PhasmophobiaProps
 {
 	public readonly record struct Piece( Asset Mesh, Asset?[] Materials, NMatrix Transform );
 	public readonly record struct Shape( UnityScene.Collider Collider, Asset? Mesh, NMatrix Transform );
-	public sealed record Model( string Path, string Surface, float Mass, Piece[] Pieces, Shape[] Shapes );
+	public sealed record Model( string Path, string Surface, float Mass, Piece[] Pieces, Shape[] Shapes, Asset[] DropClips );
 
 	sealed class Candidate
 	{
 		public NMatrix Inverse { get; }
 		public float Mass { get; }
+		public int ButtonIndex { get; set; } = -1;
 		public bool Unsupported { get; set; }
 		public List<Piece> Pieces { get; } = [];
 		public List<Shape> Shapes { get; } = [];
@@ -28,6 +29,7 @@ internal sealed class PhasmophobiaProps
 		}
 	}
 
+	public Dictionary<long, Piece> BellButtons { get; } = [];
 	public List<Model> Models { get; } = [];
 	public Dictionary<long, string> Placements { get; } = [];
 
@@ -48,13 +50,16 @@ internal sealed class PhasmophobiaProps
 
 		foreach ( var (renderer, reference) in scene.Renderers() )
 		{
-			if ( !candidates.TryGetValue( objects.MovableOwner( renderer.Object ), out var candidate ) ) continue;
+			var owner = objects.MovableOwner( renderer.Object );
+			if ( !candidates.TryGetValue( owner, out var candidate ) ) continue;
 			if ( renderer.PartCount > 0 || content.Resolve( scene.File, reference, UnityClass.Mesh ) is not { } mesh )
 			{
 				candidate.Unsupported = true;
 				continue;
 			}
 			var materials = renderer.Materials.Select( material => content.Resolve( scene.File, material, UnityClass.Material ) ).ToArray();
+			if ( scene.Nodes[owner].Name == "Bell" && scene.Nodes[renderer.Object].Name == "LOD0B" )
+				candidate.ButtonIndex = candidate.Pieces.Count;
 			candidate.Pieces.Add( new( mesh, materials, scene.World( renderer.Object ).Matrix * candidate.Inverse ) );
 		}
 		foreach ( var skin in scene.SkinnedRenderers() )
@@ -71,6 +76,7 @@ internal sealed class PhasmophobiaProps
 		var surfaces = new PhasmophobiaSurfaces( content, scene );
 		var byName = new Dictionary<string, List<Model>>( StringComparer.Ordinal );
 		var paths = new HashSet<string>( StringComparer.Ordinal );
+		Asset[] woodImpacts = null;
 		foreach ( var (id, candidate) in candidates )
 		{
 			if ( candidate.Unsupported || candidate.Pieces.Count == 0 ) continue;
@@ -78,19 +84,50 @@ internal sealed class PhasmophobiaProps
 			if ( !byName.TryGetValue( name, out var variants ) ) byName[name] = variants = [];
 			var materials = candidate.Pieces[0].Materials;
 			var surface = surfaces.ForObject( id, materials.Length == 1 ? materials[0] : null );
-			var model = variants.FirstOrDefault( existing => existing.Surface == surface && Matches( existing, candidate ) );
+			var clips = (scene.PropDrops.GetValueOrDefault( id ) ?? [])
+				.Select( reference => content.Resolve( scene.File, reference, UnityClass.AudioClip ) )
+				.OfType<Asset>().Distinct().OrderBy( asset => asset.File.Name, StringComparer.Ordinal ).ThenBy( asset => asset.Id ).ToArray();
+			if ( clips.Length == 0 && name is "skittle" or "skittle_ball" or "ring_toss" or "small_stick" or "medium_stick" or "large_stick" )
+			{
+				surface = "wood";
+				clips = woodImpacts ??= ReadWoodImpacts( content, scene );
+			}
+			var model = variants.FirstOrDefault( existing => existing.Surface == surface && existing.DropClips.SequenceEqual( clips ) && Matches( existing, candidate ) );
 			if ( model is null )
 			{
 				var suffix = variants.Count == 0 ? "" : $"_{variants.Count + 1}";
 				var path = $"models/{map}/movable/{name}{suffix}";
 				while ( !paths.Add( path ) ) path += $"_{id}";
-				model = new Model( path, surface, candidate.Mass, candidate.Pieces.ToArray(), candidate.Shapes.ToArray() );
+				model = new Model( path, surface, candidate.Mass, candidate.Pieces.ToArray(), candidate.Shapes.ToArray(), clips );
 				variants.Add( model );
 				result.Models.Add( model );
 			}
 			result.Placements[id] = model.Path;
+			if ( candidate.ButtonIndex >= 0 && model.Pieces.Length > 1 )
+			{
+				// Keep the full spawnable model. Only the scene instance needs a
+				// separate plunger, with the original compound collision on the base.
+				var path = $"{model.Path}_base";
+				if ( paths.Add( path ) )
+					result.Models.Add( model with { Path = path, Pieces = model.Pieces.Where( (_, i) => i != candidate.ButtonIndex ).ToArray() } );
+				result.Placements[id] = path;
+				result.BellButtons[id] = candidate.Pieces[candidate.ButtonIndex];
+			}
 		}
 		return result;
+	}
+
+	static Asset[] ReadWoodImpacts( Workspace content, UnityScene scene )
+	{
+		// The campsite games have no drop clips. The map’s other wooden props
+		// already reference the generic Wood Impact set.
+		return scene.PropDrops.Values.SelectMany( clips => clips ).Distinct()
+			.Select( clip => content.Resolve( scene.File, clip, UnityClass.AudioClip ) )
+			.OfType<Asset>().Distinct().Where( clip =>
+			{
+				using var reader = clip.Open();
+				return reader.Text().StartsWith( "Wood Impact ", StringComparison.Ordinal );
+			} ).OrderBy( clip => clip.Id ).ToArray();
 	}
 
 	static bool Matches( Model model, Candidate candidate )

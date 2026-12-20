@@ -9,11 +9,12 @@ namespace UnityMount.Resources;
 
 internal sealed class UnitySurfaces( Workspace content, string prefix, Action<string> warn )
 {
-	const string Shader = "shaders/unity_mount_surface.shader";
-	const string GroundShader = "shaders/unity_mount_ground.shader";
+	const string Shader = "shaders/phasmophobia_surface.shader";
+	const string GroundShader = "shaders/phasmophobia_ground.shader";
 	readonly Dictionary<(Asset?, Asset?), Material> materials = [];
 	readonly Dictionary<(Asset Asset, int Slice), (Texture Texture, int Usage, string Name)> textures = [];
 	readonly Dictionary<Asset, UnityMesh> meshes = [];
+	readonly Dictionary<Asset, (Material Material, Color Deep)> waters = [];
 	readonly HashSet<Material> mappedEmission = [];
 
 	public UnityMesh Mesh( Asset asset )
@@ -57,6 +58,64 @@ internal sealed class UnitySurfaces( Workspace content, string prefix, Action<st
 			material.Set( "g_tUnityLightmap", lightmap );
 		}
 		return materials[(source, baked)] = material;
+	}
+
+	Material basinFilm;
+	public Material BasinFilm()
+	{
+		if ( basinFilm is not null ) return basinFilm;
+		basinFilm = Sandbox.Material.Create( $"{prefix}/water/basin_film", Shader );
+		basinFilm.SetFeature( "F_TRANSLUCENT", 1 );
+		basinFilm.SetFeature( "F_DOUBLE_SIDED", 1 );
+		basinFilm.Set( "g_vUnityTint", Vector4.Zero );
+		return basinFilm;
+	}
+
+	public Material Water( Asset asset, out Color deep )
+	{
+		if ( waters.TryGetValue( asset, out var existing ) )
+		{
+			deep = existing.Deep;
+			return existing.Material;
+		}
+		deep = default;
+		var input = SurfaceAsset.Read( asset );
+		if ( !input.Colors.TryGetValue( "_ShalowColor", out var shallow ) ||
+			!input.Colors.TryGetValue( "_DeepColor", out var body ) ||
+			content.Resolve( asset.File, input.Textures.GetValueOrDefault( "_WaterNormal" ).Texture, UnityClass.Texture2D ) is not { } normal ||
+			content.Resolve( asset.File, input.Textures.GetValueOrDefault( "_Foam" ).Texture, UnityClass.Texture2D ) is not { } foam ||
+			Texture( normal ) is not { Texture: { IsError: false } bump, Usage: var usage, Name: var normalName } ||
+			Texture( foam ).Texture is not { IsError: false } froth ) return null;
+
+		var material = Sandbox.Material.Create( $"{prefix}/water/{asset.File.Name}/{asset.Id}", "shaders/phasmophobia_water.shader" );
+		if ( material is not { IsError: false } ) return null;
+		float Value( string key, float fallback ) => input.Floats.GetValueOrDefault( key, fallback );
+		// The lake and ocean carry both legacy colour fields and the newer
+		// shoreline gradient. Keep the authored body colour for deep water.
+		var mid = input.Colors.GetValueOrDefault( "_WaterMidwaterTint", body );
+		var depthTint = input.Colors.GetValueOrDefault( "_WaterDepthTint", body );
+		shallow = input.Colors.GetValueOrDefault( "_WaterShorelineTint", shallow );
+		body = System.Numerics.Vector4.Lerp( body, depthTint, 0.35f );
+		static Vector4 Linear( System.Numerics.Vector4 c, float opacity ) =>
+			new( MathF.Pow( c.X, 2.2f ), MathF.Pow( c.Y, 2.2f ), MathF.Pow( c.Z, 2.2f ), opacity );
+		var deepTint = Linear( body, Value( "_WaterOpacity", 0.42f ) );
+		deep = new Color( deepTint.x, deepTint.y, deepTint.z );
+		material.Set( "g_vMid", Linear( mid, 1 ) );
+		material.Set( "g_tWaterNormal", bump );
+		material.Set( "g_tFoam", froth );
+		// Unity DXT5nm stores X in alpha and leaves red white.
+		material.Set( "g_flNormalAlpha", usage == 3 || normalName == "SmallWaves" ? 1f : 0f );
+		material.Set( "g_flUnitsPerMeter", UnityCoordinates.UnitsPerMeter );
+		material.Set( "g_vShallow", Linear( shallow, Value( "_WaterOpacityShoreline", 0.25f ) ) );
+		material.Set( "g_vDeep", deepTint );
+		material.Set( "g_vFlow", new Vector4( Value( "_WaterHorizontalNormalTilingX", 10 ), Value( "_WaterHorizontalNormalTilingY", 10 ),
+			Value( "_WaterHorizontalNormalFlowSpeed", 0.5f ), Value( "_WaterHorizontalNormalFlowStrength", 0.4f ) ) );
+		material.Set( "g_vOptics", new Vector4( Value( "_WaterDepth", 1.6f ) * UnityCoordinates.UnitsPerMeter,
+			Value( "_WaterReflectionFresnelStrength", 0.07f ), Value( "_WaterSpecular", 0.1f ), Value( "_WaterReflectionWobble", 0.015f ) ) );
+		material.Set( "g_vShore", new Vector4( Value( "_FoamShorelineTilingX", 10 ), Value( "_FoamShorelineTilingY", 10 ),
+			Value( "_FoamShorelineFlowSpeed", 0.2f ), Value( "_FoamShorelineColorStrength", 0.5f ) * Value( "_FoamShorelineEnable", 0 ) ) );
+		waters[asset] = (material, deep);
+		return material;
 	}
 
 	public Material Ground( UnityTerrain terrain, Asset source )
@@ -156,9 +215,37 @@ internal sealed class UnitySurfaces( Workspace content, string prefix, Action<st
 		var foliage = input.Textures.ContainsKey( "_Base_Color" ) &&
 			input.Floats.TryGetValue( "_Alpha_Cutoff", out var foliageCutoff ) && foliageCutoff > 0;
 		var blurGlass = input.Floats.ContainsKey( "_Blur_Amount" ) && input.Colors.ContainsKey( "_Blur_Colour" );
-		var albedo = FindTexture( "_BaseMap", "_Base_Map", "_Base_Color", "_Albedo", "_MainTex", "_Paper" );
+		var albedo = FindTexture( "_BaseMap", "_Base_Map", "_Base_Color", "_Albedo", "_Basecolor", "_Albedo_OpacityA", "_NumberAtlas", "_CandleSprite", "_MainTex", "_Paper" );
+		var fountain = input.Colors.TryGetValue( "_WaterPan1", out var pan ) && input.Colors.ContainsKey( "_SplitsSpeed" ) &&
+			input.Textures.GetValueOrDefault( "_TextureSample0" ).Texture.Id != 0;
+		if ( fountain )
+		{
+			albedo = FindTexture( "_TextureSample0" );
+			var second = input.Colors.GetValueOrDefault( "_WaterPan2" );
+			var splits = input.Colors["_SplitsSpeed"];
+			material.Set( "g_vUnitySplits", new Vector4( splits.X, splits.Y, input.Colors.GetValueOrDefault( "_SplitsSpeed2" ).Y,
+				input.Floats.GetValueOrDefault( "_BreaksStep", 0.26f ) ) );
+			material.Set( "g_vUnityWaterPan", new Vector4( pan.X, pan.Y, second.X, second.Y ) );
+		}
+		var flame = input.Textures.GetValueOrDefault( "_CandleSprite" ).Texture.Id != 0;
+		var numbers = input.Textures.GetValueOrDefault( "_NumberAtlas" ).Texture.Id != 0;
+		if ( flame ) albedo = albedo with { Offset = default };
 		// The Blur Glass graph reads this differently named texture for its pane tint and opacity.
 		if ( blurGlass && FindTexture( "_Albdeo" ) is { Texture.Id: not 0 } glassAlbedo ) albedo = glassAlbedo;
+		var graph = albedo.Texture.Id != 0 && albedo == input.Textures.GetValueOrDefault( "_Base_Map" );
+		if ( graph )
+		{
+			var tiles = input.Colors.GetValueOrDefault( "_Tiling", System.Numerics.Vector4.One );
+			var offset = input.Colors.GetValueOrDefault( "_Offset_UVs" );
+			var scale = new System.Numerics.Vector2( tiles.X, tiles.Y );
+			if ( input.Floats.GetValueOrDefault( "_Use_World_UVs" ) > 0.5f && scale.X != 0 && scale.Y != 0 )
+			{
+				material.Set( "g_flUnityWorldProject", input.Floats.GetValueOrDefault( "_World_UV_Scale", 1 ) / UnityCoordinates.UnitsPerMeter );
+				scale = System.Numerics.Vector2.One / scale;
+			}
+			else material.Set( "g_flUnityUvSet", input.Floats.GetValueOrDefault( "_UV_Set" ) );
+			albedo = albedo with { Scale = scale, Offset = new( offset.X, offset.Y ) };
+		}
 		var color = content.Resolve( asset.File, albedo.Texture, UnityClass.Texture2D );
 		var array = color is null;
 		if ( array )
@@ -166,7 +253,8 @@ internal sealed class UnitySurfaces( Workspace content, string prefix, Action<st
 			albedo = FindTexture( "_Base_Color_Texture_Array" );
 			color = content.Resolve( asset.File, albedo.Texture, UnityClass.Texture2DArray );
 		}
-		var colorTexture = color is { } albedoAsset ? Texture( albedoAsset ).Texture : null;
+		var diffuse = color is { } albedoAsset ? Texture( albedoAsset ) : default;
+		var colorTexture = diffuse.Texture;
 		if ( colorTexture is not null )
 		{
 			material.Set( "g_tColor", colorTexture );
@@ -175,20 +263,57 @@ internal sealed class UnitySurfaces( Workspace content, string prefix, Action<st
 				material.Set( "g_flUnityWorldTile", Math.Max( 1, input.Floats.GetValueOrDefault( "_Tiling_Amount_TS1", 1 ) ) * UnityCoordinates.UnitsPerMeter );
 		}
 
-		var normal = FindTexture( "_BumpMap", "_Normal_Map", "_Normal", "_Normal_TS1" );
+		var normal = fountain ? FindTexture( "_WaterNormal" ) : FindTexture( "_BumpMap", "_Normal_Map", "_Normal", "_Normal_TS1" );
 		if ( content.Resolve( asset.File, normal.Texture, UnityClass.Texture2D ) is { } normalAsset &&
 			Texture( normalAsset ) is { Texture: { } normalTexture, Usage: var normalUsage } )
 		{
 			material.Set( "g_tNormal", normalTexture );
 			material.Set( "g_flNormalMode", normalUsage == 3 ? 2f : 1f );
-			material.Set( "g_flNormalStrength", input.Floats.GetValueOrDefault( "_BumpScale", 1 ) );
+			material.Set( "g_flNormalStrength", input.Floats.GetValueOrDefault( graph ? "_Normal_Strength" : "_BumpScale", 1 ) );
 		}
 
 		var tint = input.Colors.GetValueOrDefault( "_BaseColor", input.Colors.GetValueOrDefault( "_Color", System.Numerics.Vector4.One ) );
+		if ( fountain ) tint = new( 0.13f, 0.165f, 0.18f, 0.48f );
+		if ( numbers && input.Colors.TryGetValue( "_Text_Color", out var text ) )
+			tint = new( text.X, text.Y, text.Z, tint.W );
+		if ( flame && input.Colors.TryGetValue( "_TintColour", out var fire ) )
+		{
+			if ( content.Resolve( asset.File, FindTexture( "_NoiseTexture" ).Texture, UnityClass.Texture2D ) is { } noise &&
+				Texture( noise ).Texture is { IsError: false } noiseTexture )
+				material.Set( "g_tUnityFlameNoise", noiseTexture );
+			material.Set( "g_vUnityFlame", new Vector4( fire.X, fire.Y, fire.Z, input.Floats.GetValueOrDefault( "_FlameFlickerSpeed", 0.1f ) ) );
+		}
+		if ( graph && input.Colors.TryGetValue( "_Base_Color_Tint", out var baseTint ) )
+			tint = new( baseTint.X, baseTint.Y, baseTint.Z, tint.W );
+		if ( input.Textures.GetValueOrDefault( "_Albedo_OpacityA" ).Texture.Id != 0 &&
+			input.Colors.TryGetValue( "_Decal_Color", out var decal ) )
+			tint = new( decal.X, decal.Y, decal.Z, tint.W );
+
+		var custom = input.Floats.GetValueOrDefault( "_ColorChange" ) > 0.5f;
+		var mask = FindTexture( custom ? "_ColorMask" : "_ColourMask" );
+		if ( input.Colors.TryGetValue( custom ? "_Custom_Color" : "_Tint", out var dye ) &&
+			content.Resolve( asset.File, mask.Texture, UnityClass.Texture2D ) is { } maskAsset &&
+			Texture( maskAsset ) is { Texture: { IsError: false } maskTexture, Name: var maskName } )
+		{
+			// Point Hope uses a tent atlas as a placeholder beneath the solid fabric
+			// dye. Keep it out of the curtain edges when the mask mip is filtered.
+			if ( diffuse.Name?.StartsWith( "Medium Tent_", StringComparison.Ordinal ) == true &&
+				maskName.StartsWith( "Curtains and Pole_Curtains_", StringComparison.Ordinal ) &&
+				input.Floats.GetValueOrDefault( "_AddMultiply" ) == 0 )
+			{
+				material.Set( "g_tColor", Sandbox.Texture.White );
+				tint = new( dye.X, dye.Y, dye.Z, 1 );
+			}
+			material.Set( "g_tUnityTintMask", maskTexture );
+			material.Set( "g_vUnityMaskUv", new Vector4( mask.Scale.X, mask.Scale.Y, mask.Offset.X, mask.Offset.Y ) );
+			var multiply = custom || input.Floats.GetValueOrDefault( "_AddMultiply" ) > 0.5f;
+			var invert = input.Floats.GetValueOrDefault( "_Invertmask" ) > 0.5f;
+			material.Set( "g_vUnityDye", new Vector4( dye.X, dye.Y, dye.Z, (multiply ? 2 : 1) * (invert ? -1 : 1) ) );
+		}
 		// Without a scene-color blur, use translucent glass and a fallback opacity for untextured panes.
 		if ( blurGlass && colorTexture is not { IsError: false } ) tint.W = Math.Min( tint.W, 0.35f );
 		material.Set( "g_vUnityTint", new Vector4( tint.X, tint.Y, tint.Z, tint.W ) );
-		var pbr = FindTexture( "_MetallicGlossMap", "_Metallic_Map", "_MetallicGloss", "_Metallic_Texture_Array", "_Metallic" );
+		var pbr = FindTexture( "_MetallicGlossMap", "_Metallic_Map", "_MetallicGloss", "_MetallicSmoothness", "_Metallic_Texture_Array", "_Metallic", "_SpecularGlossMap", "_SpecGlossMap" );
 		var pbrAsset = content.Resolve( asset.File, pbr.Texture, UnityClass.Texture2D ) ??
 			content.Resolve( asset.File, pbr.Texture, UnityClass.Texture2DArray );
 		var smoothness = Math.Clamp( input.Floats.GetValueOrDefault( array ? "_Smoothness_TS1" : "_Smoothness", 0.2f ), 0, 1 );
@@ -197,7 +322,11 @@ internal sealed class UnitySurfaces( Workspace content, string prefix, Action<st
 		{
 			var isRoughness = IsRoughness( pbrName );
 			material.Set( "g_tUnityPbr", pbrTexture );
-			material.Set( "g_flUnityPbrMode", isRoughness ? 2f : 1f );
+			// Legacy specular slots also hold converted metallic/smoothness
+			// maps. A true specular map supplies gloss in alpha, not metal in red.
+			var specular = pbr == FindTexture( "_SpecularGlossMap", "_SpecGlossMap" ) &&
+				!pbrName.Contains( "MetallicSmoothness", StringComparison.OrdinalIgnoreCase );
+			material.Set( "g_flUnityPbrMode", isRoughness ? 2f : specular ? 3f : 1f );
 			material.Set( "g_flUnityMetalness", 0f );
 		}
 		else
@@ -216,7 +345,7 @@ internal sealed class UnitySurfaces( Workspace content, string prefix, Action<st
 		// Tent windows use source alpha and one-minus-source-alpha in their distance shader.
 		var blendedBaseAlpha = input.Floats.GetValueOrDefault( "_UseBaseColorAlpha" ) > 0.5f &&
 			input.Floats.GetValueOrDefault( "_SrcBlend" ) == 5 && input.Floats.GetValueOrDefault( "_DstBlend" ) == 10;
-		var translucent = !cutout && (blurGlass || blendedBaseAlpha || input.Floats.GetValueOrDefault( "_Surface" ) > 0.5f ||
+		var translucent = !cutout && (fountain || flame || numbers || input.Textures.GetValueOrDefault( "_Albedo_OpacityA" ).Texture.Id != 0 || blurGlass || blendedBaseAlpha || input.Floats.GetValueOrDefault( "_Surface" ) > 0.5f ||
 			input.Keywords.Contains( "_SURFACE_TYPE_TRANSPARENT" ) || renderType == "Transparent");
 		if ( cutout )
 		{
@@ -224,15 +353,54 @@ internal sealed class UnitySurfaces( Workspace content, string prefix, Action<st
 			material.Set( "g_flAlphaCutoff", Math.Clamp( input.Floats.GetValueOrDefault( foliage ? "_Alpha_Cutoff" : "_Cutoff", 0.5f ), 0, 1 ) );
 		}
 		if ( translucent ) material.SetFeature( "F_TRANSLUCENT", 1 );
-		if ( foliage || (input.Floats.TryGetValue( "_Cull", out var cull ) && cull == 0) ) material.SetFeature( "F_DOUBLE_SIDED", 1 );
+		if ( !fountain && (flame || foliage || (input.Floats.TryGetValue( "_Cull", out var cull ) && cull == 0)) ) material.SetFeature( "F_DOUBLE_SIDED", 1 );
 	}
 
 	void BindEmission( Material material, Asset asset, SurfaceAsset input )
 	{
-		if ( !input.Colors.TryGetValue( "_EmissionColor", out var tint ) ||
-			!float.IsFinite( tint.X + tint.Y + tint.Z ) || Math.Max( Math.Max( tint.X, tint.Y ), tint.Z ) <= 0 ) return;
-
 		var map = input.Textures.GetValueOrDefault( "_EmissionMap" );
+		var tint = input.Colors.GetValueOrDefault( "_EmissionColor" );
+		var enabled = input.Keywords.Contains( "_EMISSION" ) || input.Floats.GetValueOrDefault( "_EMISSION" ) > 0.5f;
+		// The legacy RGB screen graph uses an HDR tint and a signal atlas.
+		// Its LightSource drives emission independently of the shared material.
+		if ( map.Texture.Id != 0 && input.Textures.GetValueOrDefault( "_RGB" ).Texture.Id != 0 &&
+			input.Colors.TryGetValue( "_Tint", out var screen ) )
+		{
+			tint = screen;
+			enabled = false;
+		}
+		var panel = input.Textures.GetValueOrDefault( "_ONMask" );
+		if ( panel.Texture.Id != 0 )
+		{
+			map = input.Textures.GetValueOrDefault( "_Emission" );
+			var off = input.Textures.GetValueOrDefault( "_OFFmask" );
+			if ( map.Texture.Id == 0 ||
+				content.Resolve( asset.File, panel.Texture, UnityClass.Texture2D ) is not { } onAsset ||
+				content.Resolve( asset.File, off.Texture, UnityClass.Texture2D ) is not { } offAsset ||
+				Texture( onAsset ).Texture is not { IsError: false } onTexture ||
+				Texture( offAsset ).Texture is not { IsError: false } offTexture ) return;
+			material.Set( "g_tUnityPanelOn", onTexture );
+			material.Set( "g_tUnityPanelOff", offTexture );
+			material.Set( "g_flUnityPanel", 1f );
+			tint = input.Colors.GetValueOrDefault( "_EmissionColour", tint );
+			enabled = true;
+		}
+		else if ( input.Textures.GetValueOrDefault( "_EmissionTex" ) is { Texture.Id: not 0 } emission )
+		{
+			map = emission;
+			tint = input.Colors.GetValueOrDefault( "_EmissionColour", tint );
+			enabled = input.Floats.GetValueOrDefault( "_Emission" ) > 0.5f;
+		}
+		else if ( input.Floats.ContainsKey( "_Enable_Emission" ) )
+		{
+			// Disabled graph slots can contain unrelated textures left by the editor.
+			if ( input.Floats["_Enable_Emission"] <= 0.5f ) return;
+			map = input.Textures.GetValueOrDefault( "_Emission_Map" );
+			tint = input.Colors.GetValueOrDefault( "_Emission_Color", tint ) * input.Floats.GetValueOrDefault( "_Emission_Intensity", 1 );
+			enabled = true;
+		}
+		if ( !float.IsFinite( tint.X + tint.Y + tint.Z ) || Math.Max( Math.Max( tint.X, tint.Y ), tint.Z ) <= 0 ) return;
+
 		if ( map.Texture.Id != 0 )
 		{
 			if ( content.Resolve( asset.File, map.Texture, UnityClass.Texture2D ) is not { } image ||
@@ -254,7 +422,6 @@ internal sealed class UnitySurfaces( Workspace content, string prefix, Action<st
 			material.Set( "g_tUnityEmission", Sandbox.Texture.White );
 		}
 
-		var enabled = input.Keywords.Contains( "_EMISSION" ) || input.Floats.GetValueOrDefault( "_EMISSION" ) > 0.5f;
 		material.Set( "g_vUnityEmissionTint", new Vector4( tint.X, tint.Y, tint.Z, enabled ? 1f : 0f ) );
 	}
 

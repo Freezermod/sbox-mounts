@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using UnityMount.Formats;
 using NMatrix = System.Numerics.Matrix4x4;
 using NQuaternion = System.Numerics.Quaternion;
+using NVector2 = System.Numerics.Vector2;
 using NVector3 = System.Numerics.Vector3;
 using NVector4 = System.Numerics.Vector4;
 
@@ -56,6 +57,7 @@ internal sealed class UnityGeometry
 	readonly List<byte> triangleSurfaces = [];
 	readonly List<string> physicsSurfaces = [];
 	string roundSurface;
+	string terrainSurface;
 
 	byte SurfaceIndex( string name )
 	{
@@ -78,16 +80,17 @@ internal sealed class UnityGeometry
 
 	public bool HasGeometry => surfaces.Count > 0 || collisionIndices.Count > 0 || roundColliders.Count > 0;
 
-	public void AddVisual( UnityMesh mesh, UnityMesh.Part part, Material material, NMatrix transform, NVector4 lightmapUv )
-		=> AddVisual( mesh, mesh.Triangles( part ), material, transform, lightmapUv );
+	public void AddVisual( UnityMesh mesh, UnityMesh.Part part, Material material, NMatrix transform, NVector4 lightmapUv, NVector2 offset = default )
+		=> AddVisual( mesh, mesh.Triangles( part ), material, transform, lightmapUv, offset );
 
-	public void AddVisual( UnityMesh mesh, ReadOnlySpan<int> indices, Material material, NMatrix transform, NVector4 lightmapUv )
+	public void AddVisual( UnityMesh mesh, ReadOnlySpan<int> indices, Material material, NMatrix transform, NVector4 lightmapUv, NVector2 offset = default )
 	{
 		if ( indices.Length == 0 || !NMatrix.Invert( transform, out var inverse ) ) return;
 		var normalMatrix = NMatrix.Transpose( inverse );
 		var mirrored = transform.GetDeterminant() < 0;
 		if ( !surfaces.TryGetValue( material, out var surface ) ) surfaces.Add( material, surface = new( material ) );
 
+		var uvs = mesh.TextureUvs( (int)material.GetVector4( "g_flUnityUvSet" ).x );
 		var remap = new Dictionary<int, int>();
 		foreach ( var index in indices )
 		{
@@ -97,7 +100,7 @@ internal sealed class UnityGeometry
 				var normal = UnityCoordinates.Direction( NVector3.TransformNormal( mesh.Normals[index], normalMatrix ) );
 				var tangent = mesh.Tangents[index];
 				var tangentDirection = UnityCoordinates.Direction( NVector3.TransformNormal( new( tangent.X, tangent.Y, tangent.Z ), transform ) );
-				var uv = mesh.Uvs[index];
+				var uv = uvs[index] + offset;
 				var baked = mesh.LightmapUvs[index];
 				var paint = mesh.Paint?[index] ?? NVector4.Zero;
 				surface.Vertices.Add( new MapVertex
@@ -117,6 +120,27 @@ internal sealed class UnityGeometry
 		if ( !mirrored )
 			for ( var i = surface.Indices.Count - indices.Length; i < surface.Indices.Count; i += 3 )
 				(surface.Indices[i + 1], surface.Indices[i + 2]) = (surface.Indices[i + 2], surface.Indices[i + 1]);
+	}
+
+	// A fan fitted to the inside of the bowl. UV.x measures distance
+	// from the edge so the film can fade cleanly against the ceramic.
+	public void AddBasin( Material material, NVector3 center, NVector3[] rim )
+	{
+		var surface = new Surface( material );
+		surfaces.Add( material, surface );
+		MapVertex Vertex( NVector3 point, float edge ) => new()
+		{
+			Position = UnityCoordinates.Position( point ), Normal = Vector3.Up,
+			Tangent = new Vector4( 1, 0, 0, 1 ), TextureUv = new Vector4( edge, 0, 0, 0 )
+		};
+		surface.Vertices.Add( Vertex( center, 1 ) );
+		for ( var i = 0; i < rim.Length; i++ )
+		{
+			surface.Vertices.Add( Vertex( rim[i], 0 ) );
+			surface.Indices.Add( 0 );
+			surface.Indices.Add( i + 1 );
+			surface.Indices.Add( (i + 1) % rim.Length + 1 );
+		}
 	}
 
 	public void AddTerrain( UnityTerrain terrain, Material material, NVector3 origin,
@@ -153,6 +177,7 @@ internal sealed class UnityGeometry
 
 		var collisionOffset = collisionVertices.Count;
 		var rowWidth = (endX - startX) / step + 1;
+		var layerUse = solid ? new int[layers.Length] : null;
 		if ( solid )
 			for ( var z = startZ; z <= endZ; z += step )
 				for ( var x = startX; x <= endX; x += step )
@@ -174,10 +199,19 @@ internal sealed class UnityGeometry
 				var first = collisionOffset + (z - startZ) / step * rowWidth + (x - startX) / step;
 				AddTerrainQuad( collisionIndices, first, first + 1, first + rowWidth, first + rowWidth + 1 );
 				var layer = terrain.DominantLayer( x + step * 0.5f, z + step * 0.5f );
+				if ( layer < layers.Length ) layerUse[layer]++;
 				var index = SurfaceIndex( layer < layers.Length ? layers[layer] : "dirt" );
 				triangleSurfaces.Add( index );
 				triangleSurfaces.Add( index );
 			}
+		}
+		// Some convex traces report the shape surface even on a painted patch.
+		if ( layerUse is { Length: > 0 } )
+		{
+			var dominant = 0;
+			for ( var i = 1; i < layerUse.Length; i++ )
+				if ( layerUse[i] > layerUse[dominant] ) dominant = i;
+			terrainSurface = layers[dominant];
 		}
 	}
 
@@ -220,8 +254,8 @@ internal sealed class UnityGeometry
 	public void AddRoundCollision( UnityScene.Collider collider, NMatrix transform, string surface )
 	{
 		if ( GetRoundCollider( collider, transform ) is not { } round ) return;
-		// Analytic primitives share a body surface. Mixed cells keep the engine default.
-		roundSurface = roundSurface == null || roundSurface == surface ? surface : "default";
+		// Analytic primitives share a body surface. Mixed cells use the body's fallback.
+		roundSurface = roundSurface == null || roundSurface == surface ? surface : "";
 		roundColliders.Add( round );
 	}
 
@@ -259,7 +293,7 @@ internal sealed class UnityGeometry
 		}
 	}
 
-	public Model Build( string path, bool collisionBox = false, Func<ModelBuilder, bool> buildPhysics = null )
+	public Model Build( string path, bool collisionBox = false, Func<ModelBuilder, bool> buildPhysics = null, string fallbackSurface = null )
 	{
 		var builder = Model.Builder.WithName( path );
 		var useFallback = buildPhysics?.Invoke( builder ) == false;
@@ -281,7 +315,13 @@ internal sealed class UnityGeometry
 			if ( collisionBox ) builder.AddCollisionBox( Vector3.Max( box.Size * 0.5f, Vector3.One ), box.Center );
 			else if ( useFallback ) builder.AddCollisionBox( Vector3.Max( box.Size * 0.5f, new Vector3( 0.25f ) ), box.Center );
 		}
-		if ( roundSurface != null ) builder.WithSurface( roundSurface );
+		if ( collisionIndices.Count > 0 || roundSurface != null )
+		{
+			var surface = roundSurface;
+			if ( string.IsNullOrEmpty( surface ) )
+				surface = physicsSurfaces.Count == 1 ? physicsSurfaces[0] : terrainSurface ?? fallbackSurface ?? "default";
+			builder.WithSurface( Sandbox.Surface.FindByName( surface ) is null ? "default" : surface );
+		}
 		if ( collisionIndices.Count > 0 )
 		{
 			foreach ( var name in physicsSurfaces ) builder.AddSurface( Sandbox.Surface.FindByName( name ) );

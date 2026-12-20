@@ -1,0 +1,283 @@
+// HEADER: Description = "Unity game mount surface";
+
+#include "sbox/pass.slangh"
+Mode( Forward );
+Mode( Depth, S_MODE_DEPTH );
+Feature( F_ALPHA_TEST, 0..1, "Transparency" );
+Feature( F_TRANSLUCENT, 0..1, "Transparency" );
+Feature( F_DOUBLE_SIDED, 0..1, "Transparency" );
+Feature( F_UNITY_LIGHTMAP, 0..1, "Lighting" );
+#define CUSTOM_MATERIAL_INPUTS
+StaticCombo( S_RENDER_BACKFACES, F_DOUBLE_SIDED, Sys( ALL ) );
+#include "sbox/shared.slangh"
+
+struct VertexInput
+{
+	#include "sbox/common_vertex_input.slangh"
+};
+
+struct PixelInput
+{
+	#include "sbox/common_pixel_input.slangh"
+	float2 vUnityLightmapUv : TEXCOORD16;
+};
+
+#if PROGRAM == VFX_PROGRAM_VS
+#include "sbox/vertex.slangh"
+
+[shader( "vertex" )] PixelInput MainVs( VertexInput v )
+{
+	PixelInput i = ProcessVertex( v );
+	i.vUnityLightmapUv = v.vTexCoord2.xy;
+	return FinalizeVertex( i );
+}
+#endif
+
+#if PROGRAM == VFX_PROGRAM_PS
+StaticCombo( S_ALPHA_TEST, F_ALPHA_TEST, Sys( ALL ) );
+StaticCombo( S_TRANSLUCENT, F_TRANSLUCENT, Sys( ALL ) );
+StaticCombo( S_UNITY_LIGHTMAP, F_UNITY_LIGHTMAP, Sys( ALL ) );
+#include "sbox/pixel.slangh"
+
+BoolAttribute( renderbackfaces, F_DOUBLE_SIDED != 0 );
+#if S_TRANSLUCENT
+	RenderState( BlendEnable, true );
+	RenderState( SrcBlend, SRC_ALPHA );
+	RenderState( DstBlend, INV_SRC_ALPHA );
+	RenderState( DepthWriteEnable, false );
+#endif
+
+SamplerState g_sWrap < Filter( ANISO ); AddressU( WRAP ); AddressV( WRAP ); >;
+SamplerState g_sClamp < Filter( MIN_MAG_MIP_LINEAR ); AddressU( CLAMP ); AddressV( CLAMP ); >;
+CreateInputTexture2D( ColorMap, Srgb, 8, "None", "_color", "Material", Default4( 1, 1, 1, 1 ) );
+CreateInputTexture2D( NormalMap, Linear, 8, "None", "_normal", "Material", Default4( 0.5, 0.5, 1, 0.5 ) );
+CreateInputTexture2D( PbrMap, Linear, 8, "None", "_pbr", "Material", Default4( 0, 0, 0, 0 ) );
+CreateInputTexture2D( EmissionMap, Srgb, 8, "None", "_emission", "Material", Default4( 1, 1, 1, 1 ) );
+CreateInputTexture2D( Lightmap, Linear, 8, "None", "_light", "Material", Default4( 0, 0, 0, 1 ) );
+Texture2D g_tColor < Channel( RGBA, Box( ColorMap ), Srgb ); OutputFormat( BC7 ); SrgbRead( true ); >;
+Texture2D g_tNormal < Channel( RGBA, Box( NormalMap ), Linear ); OutputFormat( BC7 ); SrgbRead( false ); >;
+Texture2D g_tUnityPbr < Channel( RGBA, Box( PbrMap ), Linear ); OutputFormat( BC7 ); SrgbRead( false ); >;
+Texture2D g_tUnityLightmap < Channel( RGBA, Box( Lightmap ), Linear ); OutputFormat( RGBA8888 ); SrgbRead( false ); >;
+Texture2D g_tUnityEmission < Channel( RGBA, Box( EmissionMap ), Srgb ); OutputFormat( BC7 ); SrgbRead( true ); >;
+CreateInputTexture2D( TintMask, Linear, 8, "None", "_tintmask", "Material", Default4( 0, 0, 0, 0 ) );
+Texture2D g_tUnityTintMask < Channel( RGBA, Box( TintMask ), Linear ); OutputFormat( BC7 ); SrgbRead( false ); >;
+CreateInputTexture2D( PanelOn, Linear, 8, "None", "_panelon", "Material", Default4( 0, 0, 0, 0 ) );
+Texture2D g_tUnityPanelOn < Channel( RGBA, Box( PanelOn ), Linear ); OutputFormat( BC7 ); SrgbRead( false ); >;
+CreateInputTexture2D( PanelOff, Linear, 8, "None", "_paneloff", "Material", Default4( 0, 0, 0, 0 ) );
+Texture2D g_tUnityPanelOff < Channel( RGBA, Box( PanelOff ), Linear ); OutputFormat( BC7 ); SrgbRead( false ); >;
+float4 g_vUnitySplits < Default4( 0, 0, 0, 0 ); >;
+float4 g_vUnityWaterPan < Default4( 0, 0, 0, 0 ); >;
+float g_flUnityFlow < Attribute( "UnityFlow" ); Default( 1 ); >;
+Texture2D g_tUnityFlameNoise < SrgbRead( false ); >;
+float4 g_vUnityImpact < Attribute( "UnityImpact" ); Default4( 0, 0, 0, 0 ); >;
+float4 g_vUnityFlame < Default4( 0, 0, 0, 0 ); >;
+float4 g_vUnityMaskUv < Default4( 1, 1, 0, 0 ); >;
+float4 g_vUnityDye < Default4( 0, 0, 0, 0 ); >;
+float g_flUnityPanel < Default( 0 ); >;
+float g_flUnityPower < Attribute( "UnityPower" ); Default( 1 ); >;
+float g_flUnityWorldProject < Default( 0 ); >;
+float4 g_vUnityScreenNoise < Default4( 0, 0, 0, 0 ); >;
+float4 g_vUnityEmissionTint < Default4( 0, 0, 0, 0 ); >;
+float4 g_vUnityEmissionUv < Default4( 1, 1, 0, 0 ); >;
+float g_flUnityFixtureEmission < Attribute( "UnityFixtureEmission" ); Default( -1 ); >;
+float g_flUnityShadeTransmission < Default( 0 ); >;
+float g_flUnityShadeStrength < Attribute( "UnityShadeStrength" ); Default( 0 ); >;
+float4 g_vUnityShadeBulb < Attribute( "UnityShadeBulb" ); Default4( 0, 0, 0, 0 ); >;
+float4 g_vUnityShadeBulbColor < Attribute( "UnityShadeBulbColor" ); Default4( 0, 0, 0, 0 ); >;
+float4 g_vUnityTint < Default4( 1, 1, 1, 1 ); >;
+float4 g_vUnityUv < Default4( 1, 1, 0, 0 ); >;
+float g_flUnityWorldTile < Default( 0 ); >;
+float g_flUnityPbrMode < Default( 0 ); >;
+float g_flNormalMode < Default( 0 ); >;
+float g_flNormalStrength < Default( 1 ); >;
+float g_flUnityRoughness < Default( 0.8 ); >;
+float g_flUnityMetalness < Default( 0 ); >;
+float g_flAlphaCutoff < Default( 0.5 ); >;
+
+[shader( "pixel" )] float4 MainPs( PixelInput i ) : SV_Target0
+{
+	float2 baseUv = i.vTextureCoords.xy;
+	if ( g_flUnityWorldTile > 0 )
+	{
+		float3 world = i.vPositionWithOffsetWs + g_vHighPrecisionLightingOffsetWs.xyz;
+		baseUv = float2( -world.y, world.x ) / g_flUnityWorldTile;
+	}
+	if ( g_flUnityWorldProject != 0 )
+	{
+		// Project in Unity metres, selecting the plane facing the surface.
+		float3 world = i.vPositionWithOffsetWs + g_vHighPrecisionLightingOffsetWs.xyz;
+		float3 p = float3( -world.y, world.z, world.x ) * g_flUnityWorldProject;
+		float3 n = abs( i.vNormalWs.yzx );
+		baseUv = n.y >= max( n.x, n.z ) ? p.xz : (n.x > n.z ? p.zy : p.xy);
+	}
+	float2 uv = baseUv * g_vUnityUv.xy + g_vUnityUv.zw;
+#if S_TRANSLUCENT
+	// A basin is a thin, alpha-blended film. Use only local illumination
+	// and leave the opaque scene (including the drain) in the colour buffer.
+	if ( g_vUnityImpact.z > 0 )
+	{
+		Material film = Material::Init( i );
+		float2 delta = (film.WorldPosition.xy - g_vUnityImpact.xy) / g_vUnityImpact.z;
+		float r = max( length( delta ), 0.001 );
+		float phase = r * 145 - g_flTime * 21;
+		float amplitude = exp( -9 * r ) * g_vUnityImpact.w;
+		float wave = sin( phase ) * amplitude;
+		film.Normal = normalize( float3( delta / r * wave * 0.28, 1 ) );
+		film.Roughness = 0.24;
+		CombinerInput input = ShadingModelStandard::MaterialToCombinerInput( film );
+		LightingTerms_t lit = InitLightingTerms();
+		ComputeDirectLighting( lit, input );
+		float3 highlight = min( lit.vSpecular.rgb, lit.vDiffuse.rgb * 0.45 );
+		float3 water = lit.vDiffuse.rgb * float3( 0.045, 0.065, 0.075 ) + highlight;
+		// At grazing angles the waterline and the fronts of the
+		// expanding rings catch more light than the flat centre.
+		float3 view = normalize( g_vCameraPositionWs - film.WorldPosition );
+		float grazing = pow( 1 - saturate( dot( film.Normal, view ) ), 3 );
+		float crest = smoothstep( 0.65, 1, cos( phase ) ) * amplitude;
+		float edge = 1 - smoothstep( 0, 0.07, baseUv.x );
+		float opacity = 0.065 + 0.16 * grazing + 0.24 * crest + 0.1 * edge;
+		return float4( water, opacity * smoothstep( 0, 0.025, baseUv.x ) );
+	}
+	if ( g_vUnityFlame.w > 0 )
+	{
+		// Unity quad UVs increase from the wick towards the tip. Anchor the
+		// lower half and let the bend travel up the flame with a phase lag.
+		float height = smoothstep( 0.46, 0.96, uv.y );
+		float phase = 0.48 * g_flTime / g_vUnityFlame.w + dot( i.vPositionWithOffsetWs.xy, float2( 0.13, 0.07 ) );
+		float2 noise = g_tUnityFlameNoise.Sample( g_sWrap, uv * 0.35 + float2( phase * 0.034, phase * 0.11 ) ).rg;
+		float bend = sin( phase - 3.5 * height ) + 0.45 * sin( phase * 1.63 - 5 * height );
+		uv += height * ((noise - 0.5) * float2( 0.05, 0.024 ) + float2( 0.031 * bend, 0 ));
+		uv = saturate( uv );
+	}
+#endif
+	float4 color = g_tColor.Sample( g_sWrap, uv ) * g_vUnityTint;
+#if S_TRANSLUCENT
+	if ( any( g_vUnityWaterPan != 0 ) )
+	{
+		float2 flowUv = uv + g_flTime * g_vUnityWaterPan.xy;
+		// The fountain texture masks gaps in the falling sheets. Do not
+		// light its white texels as opaque paint.
+		float mask = g_tColor.Sample( g_sClamp, uv ).r;
+		float streak = g_tNormal.Sample( g_sWrap, uv * float2( 5, 0.6 ) + g_flTime * g_vUnitySplits.xy ).g;
+		float detail = g_tNormal.Sample( g_sWrap, uv * float2( 11, 1.2 ) + float2( 0, g_flTime * g_vUnitySplits.z ) ).g;
+		float sheet = smoothstep( g_vUnitySplits.w - 0.15, g_vUnitySplits.w + 0.32, mask * (streak + detail) * 0.5 );
+		color = g_vUnityTint;
+		color.a *= (0.22 + 0.78 * sheet) * g_flUnityFlow;
+		uv = flowUv;
+	}
+#endif
+#if S_ALPHA_TEST
+	clip( color.a - g_flAlphaCutoff );
+#endif
+
+	Material m = Material::Init();
+	if ( g_vUnityDye.w != 0 )
+	{
+		float mask = g_tUnityTintMask.Sample( g_sWrap, baseUv * g_vUnityMaskUv.xy + g_vUnityMaskUv.zw ).r;
+		if ( g_vUnityDye.w < 0 ) mask = 1 - mask;
+		float3 dyed = abs( g_vUnityDye.w ) > 1 ? color.rgb * g_vUnityDye.rgb : g_vUnityDye.rgb;
+		color.rgb = lerp( color.rgb, dyed, mask );
+	}
+	m.Albedo = color.rgb;
+	m.GeometricNormal = m.Normal = normalize( i.vNormalWs );
+	if ( g_flNormalMode > 0 )
+	{
+		float4 encoded = g_tNormal.Sample( g_sWrap, uv );
+#if S_TRANSLUCENT
+		if ( any( g_vUnityWaterPan != 0 ) )
+			encoded = (encoded + g_tNormal.Sample( g_sWrap, baseUv + g_flTime * g_vUnityWaterPan.zw )) * 0.5;
+#endif
+		float2 xy = (float2( g_flNormalMode > 1.5 ? encoded.a : encoded.r, encoded.g ) * 2 - 1) * g_flNormalStrength;
+		float3 tangentNormal = float3( xy, sqrt( saturate( 1 - dot( xy, xy ) ) ) );
+		m.Normal = normalize( tangentNormal.x * i.vTangentUWs + tangentNormal.y * i.vTangentVWs + tangentNormal.z * m.Normal );
+	}
+#if S_RENDER_BACKFACES
+	// Shade(i,m) handles the geometric normal. The custom normal map
+	// path also needs its lighting normal oriented toward the visible side.
+	if ( !i.face && dot( m.Normal, i.vNormalWs ) > 0 ) m.Normal = -m.Normal;
+#endif
+	m.WorldTangentU = i.vTangentUWs;
+	m.WorldTangentV = i.vTangentVWs;
+	m.TextureCoords = uv;
+	m.Roughness = g_flUnityRoughness;
+	m.Metalness = g_flUnityMetalness;
+	if ( g_flUnityPbrMode > 0 )
+	{
+		float4 packed = g_tUnityPbr.Sample( g_sWrap, uv );
+		if ( g_flUnityPbrMode > 2.5 )
+			m.Roughness = 1 - packed.a * (1 - g_flUnityRoughness);
+		else if ( g_flUnityPbrMode > 1.5 )
+			m.Roughness = packed.r;
+		else
+		{
+			m.Metalness = packed.r;
+			m.Roughness = 1 - packed.a * (1 - g_flUnityRoughness);
+		}
+	}
+	m.Roughness = max( 0.08, m.Roughness );
+#if S_TRANSLUCENT
+	m.Opacity = color.a;
+	if ( g_vUnityFlame.w > 0 )
+	{
+		float phase = 0.55 * g_flTime / g_vUnityFlame.w + dot( i.vPositionWithOffsetWs.xy, float2( 0.13, 0.07 ) );
+		m.Emission = color.rgb * g_vUnityFlame.rgb * (1 + 0.07 * sin( phase ) + 0.035 * sin( phase * 2.7 ));
+	}
+#endif
+#if S_UNITY_LIGHTMAP
+	m.Emission += color.rgb * g_tUnityLightmap.Sample( g_sClamp, i.vUnityLightmapUv ).rgb;
+#endif
+	float emission = g_flUnityFixtureEmission < 0 ? g_vUnityEmissionTint.a : g_flUnityFixtureEmission;
+	if ( emission > 0 && any( g_vUnityEmissionTint.rgb > 0 ) )
+	{
+		float2 emissionUv = baseUv * g_vUnityEmissionUv.xy + g_vUnityEmissionUv.zw;
+		float3 glow = g_tUnityEmission.Sample( g_sWrap, emissionUv ).rgb;
+		if ( g_flUnityPanel > 0 )
+		{
+			float onMask = g_tUnityPanelOn.Sample( g_sWrap, emissionUv ).r;
+			float offMask = g_tUnityPanelOff.Sample( g_sWrap, emissionUv ).r;
+			// The lens albedo still catches a flashlight when unpowered.
+			// Darken only the unlit emissive pixels, never the panel surround.
+			float selected = g_flUnityPower >= 0.5 ? onMask : offMask;
+			float inactive = saturate( max( glow.r, max( glow.g, glow.b ) ) * 16 ) * (1 - selected);
+			m.Albedo *= 1 - 0.9 * inactive;
+			m.Roughness = lerp( m.Roughness, 0.85, inactive );
+			glow *= selected;
+		}
+		if ( g_vUnityScreenNoise.x > 0 )
+		{
+			// Hash the screen UVs at video rate so the grain stays on the glass.
+			float2 cell = floor( baseUv * g_vUnityScreenNoise.xy * 64.0 );
+			cell += floor( g_flTime * 30.0 ) * g_vUnityScreenNoise.zw;
+			float3 seed = frac( cell.xyx * float3( 0.1031, 0.1030, 0.0973 ) );
+			seed += dot( seed, seed.yzx + 33.33 );
+			float grain = frac( (seed.x + seed.y) * seed.z );
+			glow *= 0.04 + grain * grain;
+		}
+		float3 radiance = glow * g_vUnityEmissionTint.rgb * emission;
+		// Compensate for the difference in exposure on switched fixtures.
+		// Screens and the already boosted neon sign keep their own gain.
+		if ( g_flUnityFixtureEmission == 1 && g_vUnityScreenNoise.x == 0 )
+			radiance *= 1.75;
+		m.Emission += radiance;
+#if S_TRANSLUCENT
+		// Preserve luminous filaments behind low-alpha glass without making the pane opaque.
+		m.Opacity = max( m.Opacity, saturate( max( radiance.r, max( radiance.g, radiance.b ) ) ) );
+#endif
+	}
+	float fabric = max( g_flUnityShadeTransmission, g_flUnityShadeStrength );
+	if ( emission > 0 && fabric > 0 && g_vUnityShadeBulb.w > 0 )
+	{
+		float3 toBulb = g_vUnityShadeBulb.xyz - (i.vPositionWithOffsetWs + g_vHighPrecisionLightingOffsetWs.xyz);
+		float distanceSquared = max( dot( toBulb, toBulb ), 1 );
+		float backlight = 0.45 + 0.55 * abs( dot( m.GeometricNormal, toBulb * rsqrt( distanceSquared ) ) );
+		float falloff = 144 / (144 + distanceSquared);
+		// Light transmitted through thin fabric follows a shorter optical path
+		// than reflected light. Keep dark dyes visible on the side facing away.
+		float3 transmitted = sqrt( saturate( color.rgb ) );
+		// Scattering through the weave mixes some warm bulb light into the dye.
+		transmitted = lerp( transmitted, float3( 1, 1, 1 ), 0.12 ) * 2.25;
+		m.Emission += transmitted * g_vUnityShadeBulbColor.rgb * fabric * backlight * falloff * g_vUnityShadeBulb.w * emission;
+	}
+	return ShadingModelStandard::Shade( i, m );
+}
+#endif

@@ -38,6 +38,32 @@ internal sealed class PhasmophobiaSurfaces( Workspace content, UnityScene scene 
 		_ => null
 	};
 
+	public string ForFootsteps( long id )
+	{
+		string inferred = null;
+		for ( var depth = 0; depth < 4 && scene.Nodes.TryGetValue( id, out var node ); depth++, id = scene.Parent( id ) )
+		{
+			if ( node.Name.StartsWith( "ROOM_", StringComparison.Ordinal ) || node.Name.StartsWith( "AREA_", StringComparison.Ordinal ) ) break;
+			// Glass is a dedicated tag on debris that can be walked over. A glass
+			// material or an intact window in the hierarchy has no such meaning.
+			var tagged = node.Tag switch
+			{
+				"Stairs" or "OldWood" or "Truck" or "Snow" or "Wet" or "Gravel" or "Heavyconcrete" => node.Tag.ToLowerInvariant(),
+				_ => Tagged( node.Tag )
+			};
+			if ( tagged is not null ) return tagged;
+			if ( inferred is not null ) continue;
+			if ( materials.TryGetValue( id, out var material ) &&
+				Identify( Name( content.Resolve( scene.File, material, UnityClass.Material ) ), true ) is { } surface && surface != "glass" )
+				inferred = surface;
+			var fromName = Identify( node.Name );
+			if ( fromName != "glass" ) inferred ??= fromName;
+			if ( node.Tag == "Door" || node.Name.Contains( "Door_Frame", StringComparison.OrdinalIgnoreCase ) )
+				inferred ??= "wood";
+		}
+		return inferred ?? "default";
+	}
+
 	public string ForObject( long id, Asset? propMaterial = null )
 	{
 		// A collider manager often sits one or two levels below the actual prefab.
@@ -45,8 +71,9 @@ internal sealed class PhasmophobiaSurfaces( Workspace content, UnityScene scene 
 		{
 			if ( node.Name.StartsWith( "ROOM_", StringComparison.Ordinal ) || node.Name.StartsWith( "AREA_", StringComparison.Ordinal ) ) break;
 			if ( Tagged( node.Tag ) is { } tagged ) return tagged;
-			if ( scene.PropDrops.TryGetValue( id, out var clip ) &&
-				Identify( Name( content.Resolve( scene.File, clip, UnityClass.AudioClip ) ) ) is { } drop ) return drop;
+			if ( scene.PropDrops.TryGetValue( id, out var clips ) )
+				foreach ( var clip in clips )
+					if ( Identify( Name( content.Resolve( scene.File, clip, UnityClass.AudioClip ) ) ) is { } drop ) return drop;
 			if ( propMaterial != null && Identify( Name( propMaterial ), true ) is { } prop ) return prop;
 			if ( materials.TryGetValue( id, out var material ) &&
 				Identify( Name( content.Resolve( scene.File, material, UnityClass.Material ) ), true ) is { } surface ) return surface;
@@ -97,6 +124,15 @@ internal sealed class PhasmophobiaSurfaces( Workspace content, UnityScene scene 
 
 	public string[] TerrainLayers( UnityTerrain terrain )
 	{
-		return Array.ConvertAll( terrain.Layers, layer => Identify( Name( layer ), true ) ?? "dirt" );
+		return Array.ConvertAll( terrain.Layers, layer =>
+		{
+			if ( layer is not { } asset ) return "dirt";
+			// Many campsite layers are simply named NewLayer or mat1. Use
+			// the same diffuse texture reference as the terrain shader.
+			using var reader = asset.Open();
+			var name = reader.Text();
+			var texture = content.Resolve( asset.File, reader.Reference(), UnityClass.Texture2D );
+			return Identify( name, true ) ?? Identify( Name( texture ), true ) ?? "dirt";
+		} );
 	}
 }

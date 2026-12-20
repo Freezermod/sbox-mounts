@@ -17,9 +17,24 @@ internal sealed partial class PhasmophobiaScene
 		readonly Dictionary<Asset, bool> waterMaterials = [];
 		readonly HashSet<long> waterSurfaces = [];
 		float? oceanElevation;
+		readonly Dictionary<long, ModelRenderer> fountains = [];
+
+		bool TryPlaceFountain( UnityScene.Renderer renderer, ObjectRef reference, NMatrix world )
+		{
+			if ( scene.Nodes[renderer.Object].Name != "Fountain water mesh" ) return false;
+			var owner = scene.Parent( renderer.Object );
+			var geometry = new UnityGeometry();
+			PlaceRenderer( renderer, reference, world, geometry );
+			if ( !geometry.HasGeometry ) return false;
+			var obj = new GameObject( root, true, "Fountain flow" );
+			Attach( obj, geometry, $"fountain_{owner}", false, ModelRenderer.ShadowRenderType.Off );
+			fountains[owner] = obj.GetComponent<ModelRenderer>();
+			return true;
+		}
 
 		bool TryPlaceWater( UnityScene.Renderer renderer, ObjectRef reference, NMatrix world )
 		{
+			if ( TryPlaceFountain( renderer, reference, world ) ) return true;
 			if ( renderer.Materials.Length != 1 ||
 				Content.Resolve( scene.File, renderer.Materials[0], UnityClass.Material ) is not { } material || !IsWaterMaterial( material ) ||
 				Content.Resolve( scene.File, reference, UnityClass.Mesh ) is not { } asset || ReadMesh( asset ) is not { } mesh )
@@ -67,6 +82,23 @@ internal sealed partial class PhasmophobiaScene
 			var water = waterObject.AddComponent<WaterBody>();
 			water.Size = new Vector2( box.Size.x, box.Size.y );
 			water.Ocean = ocean;
+			// Keep the water volume for swimming, splashes and buoyancy. The
+			// authored surface is a flat mesh with animated normals.
+			if ( width > 10 * UnityCoordinates.UnitsPerMeter && Surfaces.Water( material, out var deep ) is { } surface )
+			{
+				var geometry = new UnityGeometry();
+				for ( var part = first; part < first + count; part++ )
+					geometry.AddVisual( mesh, mesh.Parts[part], surface, matrix, default );
+				if ( geometry.HasGeometry )
+				{
+					var plane = new GameObject( root, true, $"{name} surface" );
+					Attach( plane, geometry, $"water_{renderer.Object}", true, ModelRenderer.ShadowRenderType.Off );
+					water.Waves = false;
+					water.OverrideUnderwaterFogColor = true;
+					water.UnderwaterFogColor = deep;
+					waterObject.AddComponent<MountedWaterSurface>().Surface = plane.GetComponent<ModelRenderer>();
+				}
+			}
 			if ( ocean ) oceanElevation = waterObject.LocalPosition.z;
 			if ( ocean && scene.ViewDistance is > 0 and var viewDistance )
 			{
@@ -100,6 +132,24 @@ internal sealed partial class PhasmophobiaScene
 			}
 			return waterMaterials[asset] = water;
 		}
+	}
+}
+
+public sealed class MountedWaterSurface : Component
+{
+	[Property] public ModelRenderer Surface { get; set; }
+	ModelRenderer native;
+
+	protected override void OnUpdate()
+	{
+		if ( !native.IsValid() )
+			native = GetComponentsInChildren<ModelRenderer>( true, true ).FirstOrDefault( x => x.GameObject.Tags.Has( "water-surface" ) );
+		if ( native.IsValid() ) native.Enabled = !Surface.IsValid() || !Surface.Enabled;
+	}
+
+	protected override void OnDisabled()
+	{
+		if ( native.IsValid() ) native.Enabled = true;
 	}
 }
 

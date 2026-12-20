@@ -152,6 +152,9 @@ internal sealed partial class PhasmophobiaScene
 			foreach ( var marker in scene.Behaviours.Values )
 			{
 				if ( marker.Type != "FogPointLight" || marker.Data.Length != 8 ) continue;
+				// Fairy lights use invisible point lights between strings. Scattering
+				// at those positions creates floating orbs away from the bulbs.
+				if ( scene.Nodes[marker.Object].Name.StartsWith( "Fairy ", StringComparison.OrdinalIgnoreCase ) ) continue;
 				using var reader = marker.Open();
 				reader.Skip( 4 );
 				var strength = reader.ReadSingle();

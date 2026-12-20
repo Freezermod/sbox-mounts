@@ -4,6 +4,8 @@ using System.Collections.Generic;
 using System.Linq;
 using UnityMount.Formats;
 using UnityMount.Resources;
+using NMatrix = System.Numerics.Matrix4x4;
+using NVector3 = System.Numerics.Vector3;
 
 namespace UnityMount.Phasmophobia;
 
@@ -17,6 +19,7 @@ internal sealed partial class PhasmophobiaScene
 		{
 			const float units = UnityCoordinates.UnitsPerMeter;
 			var children = scene.Nodes.Keys.ToLookup( scene.Parent );
+			var plumbing = scene.Renderers().Where( x => IsPlumbing( scene.Nodes[x.Data.Object].Name ) ).ToArray();
 			foreach ( var instance in particles )
 			{
 				var source = instance.Source;
@@ -24,7 +27,7 @@ internal sealed partial class PhasmophobiaScene
 				var name = scene.Nodes[id].Name;
 				var shower = name.StartsWith( "Shower water falling", StringComparison.Ordinal );
 				if ( !shower && !name.StartsWith( "SinkParticles", StringComparison.Ordinal ) ) continue;
-				if ( !visualControls.ContainsKey( id ) ) continue;
+				if ( ControlFor( visualControls, id ) is null ) continue;
 				var parent = scene.Parent( id );
 				var start = UnityCoordinates.Position( scene.World( id ).Matrix.Translation );
 				var direction = Vector3.Down;
@@ -55,10 +58,17 @@ internal sealed partial class PhasmophobiaScene
 				}
 				else
 				{
+					var world = scene.World( id ).Matrix;
+					var emitter = NVector3.Transform( source.Shape.Offset, world );
+					var nearby = PlumbingMeshes( plumbing, emitter );
+					var (outlet, depth) = FindTapOutlet( nearby, emitter );
+					// Overlap the rim slightly so the stream joins the mesh even viewed from below.
+					start = UnityCoordinates.Position( outlet + NVector3.UnitY * 0.002f );
 					var basin = children[parent].FirstOrDefault( child => scene.Nodes[child].Name == "SinkWater" );
-					if ( basin != 0 ) drop = Math.Clamp( start.z / units - scene.World( basin ).Matrix.Translation.Y, 0.1f, 0.5f );
+					if ( float.IsFinite( depth ) ) drop = depth + 0.005f;
+					else if ( basin != 0 ) drop = Math.Clamp( start.z / units - scene.World( basin ).Matrix.Translation.Y, 0.1f, 0.5f );
 				}
-				var speed = shower ? source.StartSpeed.Mean : 2f;
+				var speed = shower ? source.StartSpeed.Mean : TapSpeed( source );
 				var down = -speed * direction.z;
 				var gravity = 9.81f * source.Gravity;
 				var duration = gravity > 0 ? 2 * drop / (MathF.Sqrt( down * down + 2 * gravity * drop ) + down) : drop / down;
@@ -69,23 +79,127 @@ internal sealed partial class PhasmophobiaScene
 
 		readonly Dictionary<long, (Vector3 Start, Vector3 Direction, float Duration, float Radius)> streams = [];
 
-		// Sink particles in Unity are invisible, with a 1 cm trail. In showers
-		// use short, faint streaks behind the spray to keep the cone readable.
-		static void AddWaterTrails( GameObject obj, bool shower, float lifetime )
+		static float TapSpeed( UnityParticles.Source source ) => source.Velocity.Y < -0.1f ? -source.Velocity.Y : 2f;
+
+		static bool IsPlumbing( string name ) => !name.Equals( "SinkWater", StringComparison.OrdinalIgnoreCase ) &&
+			(name.Contains( "sink", StringComparison.OrdinalIgnoreCase ) || name.Contains( "tap", StringComparison.OrdinalIgnoreCase ) ||
+			 name.Contains( "faucet", StringComparison.OrdinalIgnoreCase ) || name.Contains( "basin", StringComparison.OrdinalIgnoreCase ));
+
+		List<(UnityMesh Mesh, int First, int Count, NMatrix Transform)> PlumbingMeshes(
+			(UnityScene.Renderer Data, ObjectRef Mesh)[] plumbing, NVector3 emitter )
+		{
+			var nearby = new List<(UnityMesh Mesh, int First, int Count, NMatrix Transform)>();
+			foreach ( var (renderer, reference) in plumbing )
+			{
+				var world = scene.World( renderer.Object ).Matrix;
+				if ( NVector3.DistanceSquared( world.Translation, emitter ) > 1.75f * 1.75f ||
+					Content.Resolve( scene.File, reference, UnityClass.Mesh ) is not { } asset || ReadMesh( asset ) is not { } mesh ) continue;
+				var batched = renderer.PartCount > 0;
+				nearby.Add( (mesh, batched ? renderer.FirstPart : 0, batched ? renderer.PartCount : mesh.Parts.Length,
+					batched ? NMatrix.Identity : world) );
+			}
+			return nearby;
+		}
+
+		static (NVector3 Outlet, float Depth) FindTapOutlet(
+			List<(UnityMesh Mesh, int First, int Count, NMatrix Transform)> nearby, NVector3 emitter )
+		{
+			var distance = float.PositiveInfinity;
+			var outlet = emitter;
+			foreach ( var (mesh, first, count, transform) in nearby )
+			{
+				var candidate = UnityTapOutlet.Find( mesh, first, count, transform, emitter );
+				if ( candidate is not { } center || NVector3.DistanceSquared( center, emitter ) >= distance ) continue;
+				distance = NVector3.DistanceSquared( center, emitter );
+				outlet = center;
+			}
+			var depth = float.PositiveInfinity;
+			foreach ( var (mesh, first, count, transform) in nearby )
+				depth = Math.Min( depth, UnityTapOutlet.BasinDrop( mesh, first, count, transform, outlet ) );
+			return (outlet, depth);
+		}
+
+		readonly Dictionary<long, MountedTapStream> taps = [];
+
+		void BuildBasins()
+		{
+			var children = scene.Nodes.Keys.ToLookup( scene.Parent );
+			var plumbing = scene.Renderers().Where( x => IsPlumbing( scene.Nodes[x.Data.Object].Name ) ).ToArray();
+			foreach ( var (renderer, reference) in scene.SinkPlanes() )
+			{
+				var siblings = children[scene.Parent( renderer.Object )];
+				var target = siblings.FirstOrDefault( id => scene.Nodes[id].Name == "Target" );
+				var tap = siblings.FirstOrDefault( taps.ContainsKey );
+				if ( target == 0 || tap == 0 ||
+					Content.Resolve( scene.File, reference, UnityClass.Mesh ) is not { } asset || ReadMesh( asset ) is not { } mesh ) continue;
+
+				var flow = taps[tap];
+				var world = scene.World( renderer.Object ).Matrix;
+				var full = UnityCoordinates.Position( scene.World( target ).Matrix.Translation ).z;
+				if ( full <= flow.Bottom || full >= flow.WorldPosition.z ) continue;
+				var geometry = new UnityGeometry();
+				// Some tap prefabs tilt the placeholder plane with the sink.
+				// Keep its footprint but level the water so the high edge stays inside.
+				world.M12 = world.M32 = 0;
+				world.M42 = flow.Bottom / UnityCoordinates.UnitsPerMeter;
+				var nearby = PlumbingMeshes( plumbing, world.Translation );
+				var rim = UnityTapOutlet.BasinRim( mesh, world, full / UnityCoordinates.UnitsPerMeter, nearby );
+				geometry.AddBasin( Surfaces.BasinFilm(), world.Translation, rim );
+				if ( !geometry.HasGeometry ) continue;
+				var plane = new GameObject( root, true, "Sink water" );
+				Attach( plane, geometry, $"basin_{tap}", false, ModelRenderer.ShadowRenderType.Off );
+				flow.Surface = plane.GetComponent<ModelRenderer>();
+				flow.Surface.Enabled = false;
+				flow.Rise = full - flow.Bottom;
+			}
+		}
+
+		// Use short, faint streaks behind the spray to keep the shower cone readable.
+		static void AddShowerTrails( GameObject obj )
 		{
 			var trail = obj.AddComponent<ParticleTrailRenderer>();
-			trail.PointDistance = shower ? 0.35f : 0.12f;
-			trail.MaxPoints = shower ? 8 : 32;
-			trail.LifeTime = shower ? 0.045f : lifetime;
+			trail.PointDistance = 0.35f;
+			trail.MaxPoints = 8;
+			trail.LifeTime = 0.045f;
 			trail.TintFromParticle = false;
 			trail.ScaleFromParticle = false;
 			trail.CastShadows = false;
 			trail.Opaque = true;
-			var width = UnityCoordinates.UnitsPerMeter * (shower ? 0.0028f : 0.01f);
-			trail.Width = new Curve( new Curve.Frame( 0, width ), new Curve.Frame( 1, width * (shower ? 0.3f : 1) ) );
+			var width = UnityCoordinates.UnitsPerMeter * 0.0028f;
+			trail.Width = new Curve( new Curve.Frame( 0, width ), new Curve.Frame( 1, width * 0.3f ) );
 			trail.Color = new Gradient(
 				new Gradient.ColorFrame( 0, new Color( 0.31f, 0.38f, 0.43f, 1 ) ),
 				new Gradient.ColorFrame( 1, new Color( 0.18f, 0.235f, 0.28f, 1 ) ) );
 		}
+	}
+}
+
+public sealed class MountedTapStream : Component
+{
+	[Property] public MountedInteraction Control { get; set; }
+	[Property] public ParticleEffect Spray { get; set; }
+	[Property] public ModelRenderer Surface { get; set; }
+	[Property] public GameObject[] Splashes { get; set; } = [];
+	[Property] public float Bottom { get; set; }
+	[Property] public float Rise { get; set; }
+	[Property] public float Speed { get; set; }
+
+	float fill;
+	bool flowing;
+
+	protected override void OnUpdate()
+	{
+		var running = Control.IsValid() && Control.ActiveEffect;
+		if ( !Surface.IsValid() || (running == flowing && (!running || fill >= 1)) ) return;
+		flowing = running;
+		// A closed tap stops the waves but leaves the plug in place.
+		if ( running ) fill = Math.Min( fill + Time.Delta / 8, 1 );
+		var height = Rise * fill;
+		Surface.Enabled = fill > 0;
+		Surface.LocalPosition = Vector3.Up * height;
+		Surface.Attributes.Set( "UnityImpact", new Vector4( WorldPosition.x, WorldPosition.y, UnityCoordinates.UnitsPerMeter, running ? 1 : 0 ) );
+		if ( Spray.IsValid() ) Spray.Lifetime = Math.Max( 0.01f, (WorldPosition.z - Bottom - height) / Speed );
+		foreach ( var splash in Splashes )
+			if ( splash.IsValid() ) splash.WorldPosition = splash.WorldPosition.WithZ( Bottom + height + 0.03f );
 	}
 }

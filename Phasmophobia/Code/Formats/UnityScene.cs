@@ -14,13 +14,16 @@ internal sealed class UnityScene
 {
 	public readonly record struct Node( string Name, int Layer, bool Active, string Tag );
 	public readonly record struct Placement( long Parent, Matrix4x4 Local, NQuaternion Rotation );
-	public readonly record struct Renderer( long Id, long Object, bool Enabled, bool ShadowsOnly, ObjectRef[] Materials, int FirstPart, int PartCount, int Lightmap, NVector4 LightmapUv );
+	public readonly record struct Renderer( long Id, long Object, bool Enabled, bool CastsShadows, bool ShadowsOnly, ObjectRef[] Materials, int FirstPart, int PartCount, int Lightmap, NVector4 LightmapUv );
 	public readonly record struct ParticleRenderer( Renderer Renderer, int Mode, ObjectRef Mesh );
 	public readonly record struct Skin( Renderer Renderer, ObjectRef Mesh, ObjectRef RootBone, ObjectRef[] Bones );
 	public readonly record struct Environment( NVector4 AmbientSky, ObjectRef Sun, float Reflections );
 	public readonly record struct Collider( long Object, bool Trigger, UnityClass Kind, ObjectRef Mesh, NVector3 Size,
 		NVector3 Center, float Radius = 0, float Height = 0, int Axis = 0 );
-	public readonly record struct Light( long Object, bool Enabled, int Kind, NVector4 Color, float Intensity, float Range, float Outer, float Inner, bool Shadows );
+	public readonly record struct Light( long Object, bool Enabled, int Kind, NVector4 Color, float Intensity, float Range, float Outer, float Inner, int ShadowMode, float ShadowStrength )
+	{
+		public bool Shadows => ShadowMode != 0 && ShadowStrength > 0;
+	}
 	public readonly record struct Behaviour( long Object, string Type, byte[] Data )
 	{
 		public UnityReader Open() => new( new MemoryStream( Data, writable: false ) );
@@ -39,7 +42,8 @@ internal sealed class UnityScene
 	readonly List<(long Object, float Far)> sceneCameras = [];
 	readonly Dictionary<long, Behaviour> behaviours = [];
 	readonly HashSet<long> grabComponents = [];
-	public Dictionary<long, ObjectRef> PropDrops { get; } = [];
+	public Dictionary<long, ObjectRef[]> PropDrops { get; } = [];
+	public ObjectRef[][] FootstepClips { get; private set; } = [];
 	readonly HashSet<long> equipmentComponents = [];
 	readonly List<Collider> colliders = [];
 	public Dictionary<long, Collider> BoxColliders { get; } = [];
@@ -47,11 +51,15 @@ internal sealed class UnityScene
 	readonly List<Renderer> renderers = [];
 	readonly List<Skin> skinned = [];
 	readonly HashSet<long> lowerLods = [];
-	readonly HashSet<long> fingerprintRenderers = [];
+	readonly HashSet<long> litFlames = [];
+	public readonly record struct Pulse( float MinInterval, float MaxInterval, float MinIntensity, float MaxIntensity, ObjectRef Renderer );
+	public Dictionary<long, Pulse> LightPulses { get; } = [];
+	readonly HashSet<long> hiddenRenderers = [];
 
 	public SerializedFile File { get; }
 	public Dictionary<long, Node> Nodes { get; } = [];
 	public Dictionary<long, Placement> Placements { get; } = [];
+	public Dictionary<long, ObjectRef> Animators { get; } = [];
 	public Dictionary<long, Hinge> Hinges { get; } = [];
 	public Dictionary<long, Body> Rigidbodies { get; } = [];
 	public Dictionary<long, long> RigidBodyOwners { get; } = [];
@@ -88,6 +96,14 @@ internal sealed class UnityScene
 				yield return (data, mesh);
 	}
 
+	// The water plane starts inactive and is raised by the sink controller.
+	public IEnumerable<(Renderer Data, ObjectRef Mesh)> SinkPlanes()
+	{
+		foreach ( var data in renderers )
+			if ( Nodes[data.Object].Name == "SinkWater" && filters.TryGetValue( data.Object, out var mesh ) && mesh.Id != 0 )
+				yield return (data, mesh);
+	}
+
 	public IEnumerable<Skin> SkinnedRenderers( bool includeInactive = false )
 	{
 		foreach ( var skin in skinned )
@@ -96,7 +112,7 @@ internal sealed class UnityScene
 	}
 
 	bool Visible( Renderer renderer, bool includeShadowCasters = false ) => renderer.Enabled && (includeShadowCasters || !renderer.ShadowsOnly) &&
-		!lowerLods.Contains( renderer.Id ) && !fingerprintRenderers.Contains( renderer.Id ) && World( renderer.Object ).Active;
+		!lowerLods.Contains( renderer.Id ) && !hiddenRenderers.Contains( renderer.Id ) && (World( renderer.Object ).Active || litFlames.Contains( renderer.Id ));
 
 	public long TransformOwner( ObjectRef reference ) => reference.File == 0 ? transformObjects.GetValueOrDefault( reference.Id ) : 0;
 
@@ -104,6 +120,7 @@ internal sealed class UnityScene
 	{
 		File = file;
 		var tags = workspace.GameObjectTags();
+		var candles = new Dictionary<long, long>();
 		using var reader = file.Open();
 		foreach ( var (id, entry) in file.Objects )
 		{
@@ -129,6 +146,11 @@ internal sealed class UnityScene
 					Placements[owner] = new( reader.Reference().Id, Matrix4x4.CreateScale( scale ) *
 						Matrix4x4.CreateFromQuaternion( rotation ) * Matrix4x4.CreateTranslation( position ), rotation );
 					transformObjects[id] = owner;
+					break;
+				case UnityClass.Animator:
+					var animated = reader.Reference().Id;
+					reader.Skip( 16 ); // Enabled flag and avatar
+					Animators[animated] = reader.Reference();
 					break;
 				case UnityClass.MeshFilter:
 					filters[reader.Reference().Id] = reader.Reference();
@@ -215,18 +237,37 @@ internal sealed class UnityScene
 					var enabled = reader.ReadBoolean();
 					reader.Align();
 					var script = workspace.ScriptName( file, reader.Reference() );
+					if ( enabled && script == "Candle" ) candles[id] = obj;
+					if ( enabled && script == "LightPulse" )
+					{
+						reader.SkipBlob();
+						if ( entry.Offset + entry.Size - reader.BaseStream.Position != 68 ) break;
+						var target = reader.Reference();
+						var sprite = reader.Reference();
+						reader.Skip( 16 ); // Emission colour
+						var pulse = new Pulse( reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle(), sprite );
+						if ( target.File == 0 && target.Id != 0 && float.IsFinite( pulse.MinInterval + pulse.MaxInterval +
+							pulse.MinIntensity + pulse.MaxIntensity ) ) LightPulses[target.Id] = pulse;
+						break;
+					}
 					if ( enabled && script == "VRGrabbable" ) grabComponents.Add( obj );
 					if ( enabled && script == "Prop" )
 					{
 						reader.SkipBlob();
-						// Prop's first drop clip often identifies the material of an untagged item.
-						ObjectRef drop = default;
-						if ( entry.Offset + entry.Size - reader.BaseStream.Position >= 84 )
+						var end = entry.Offset + entry.Size;
+						ObjectRef[] drops = [];
+						if ( end - reader.BaseStream.Position >= 72 )
 						{
 							reader.Skip( 68 );
-							if ( reader.ReadInt32() is > 0 and <= 64 ) drop = reader.Reference();
+							drops = UnityAudio.ReadClipArray( reader, end ) ?? [];
 						}
-						PropDrops[obj] = drop;
+						PropDrops[obj] = drops;
+						break;
+					}
+					if ( enabled && script == "Footstep" && FootstepClips.Length == 0 )
+					{
+						reader.SkipBlob();
+						FootstepClips = UnityAudio.ReadFootsteps( reader, entry.Offset + entry.Size );
 						break;
 					}
 					if ( enabled && script is ("Equipment" or "PropHelmet" or "Locomotive" or "Matchbox") ) equipmentComponents.Add( obj );
@@ -236,8 +277,9 @@ internal sealed class UnityScene
 						ReadFingerprintRenderer( reader, entry );
 						break;
 					}
-					if ( !enabled || script is not ("HingeDoor" or "SlideDoor" or "Drawer" or "InteractEffects" or "Toilet" or "FuseBox" or "GarageDoorAnimator" or
+					if ( !enabled || script is not ("Candlebra" or "HingeDoor" or "SlideDoor" or "Drawer" or "InteractEffects" or "Toilet" or "FuseBox" or "GarageDoorAnimator" or
 						"ClothDoor" or "LightSwitch" or "LightSource" or "Noise" or "InteractEffects2" or "HouseAmbientSoundController" or
+						"RandomAudioClip" or "InteractEffectsAudioController" or "PlayOneshotAudioByTime" or "EnvironmentEffects" or
 						"VolumetricFog" or "FogVoid" or "FogPointLight" or "AzureSkyRenderController" or "AzureEnvironmentController") ) break;
 					reader.SkipBlob(); // Component name
 					var size = checked((int)(entry.Offset + entry.Size - reader.BaseStream.Position));
@@ -284,6 +326,70 @@ internal sealed class UnityScene
 					break;
 			}
 		}
+		// The stand powers a group of wicks with one shared light. Restore
+		// only the referenced sprites, leaving individual lights and audio dormant.
+		var burning = new HashSet<long>();
+		foreach ( var stand in behaviours.Values )
+		{
+			if ( stand.Type != "Candlebra" || stand.Data.Length < 20 || !World( stand.Object ).Active ) continue;
+			using var settings = stand.Open();
+			var count = settings.ReadInt32();
+			if ( count <= 0 || stand.Data.Length != 20 + 12L * count ) continue;
+			var members = new ObjectRef[count];
+			for ( var i = 0; i < count; i++ ) members[i] = settings.Reference();
+			var shared = settings.Reference();
+			if ( shared.File != 0 || !lights.TryGetValue( shared.Id, out var lamp ) ||
+				!lamp.Enabled || !World( lamp.Object ).Active ) continue;
+			foreach ( var member in members )
+				if ( member.File == 0 && candles.TryGetValue( member.Id, out var candle ) && World( candle ).Active )
+					burning.Add( candle );
+		}
+		if ( burning.Count > 0 )
+			foreach ( var child in renderers )
+				if ( Nodes[child.Object].Name == "Candle Flame" && burning.Contains( Parent( Parent( Parent( child.Object ) ) ) ) )
+					litFlames.Add( child.Id );
+
+		// The fountain Animator starts its source disabled and fades it to 0.2
+		// in "Fountain Turn on". Only restore the source linked by EnvironmentEffects.
+		foreach ( var effect in behaviours.Values )
+		{
+			if ( effect.Type != "EnvironmentEffects" || effect.Data.Length < 44 ||
+				Nodes.GetValueOrDefault( effect.Object ).Name != "Fountain" ) continue;
+			using var settings = effect.Open();
+			settings.Skip( 32 );
+			var source = settings.Reference();
+			if ( source.File != 0 || !file.Objects.TryGetValue( source.Id, out var entry ) || entry.Class != UnityClass.AudioSource ) continue;
+			reader.At( entry );
+			if ( UnityAudio.ReadSource( reader, entry, animatedVolume: 0.2f ) is { Loop: true } audio && audio.Object == effect.Object )
+				AudioSources[source.Id] = audio;
+		}
+		// Some prefabs have orphaned detail meshes outside the LODGroup.
+		// Require a visible, coincident parent with the same material slots.
+		var visibleMeshes = new Dictionary<long, Renderer>();
+		foreach ( var (renderer, _) in Renderers() ) visibleMeshes[renderer.Object] = renderer;
+		foreach ( var child in visibleMeshes.Values )
+		{
+			var name = Nodes[child.Object].Name;
+			// The animated scratch-reveal quad is transparent at rest. The
+			// crucifix itself is a separate solid mesh on the same parent.
+			if ( name == "Scratch Reveal" && Nodes.GetValueOrDefault( Parent( child.Object ) ).Name?.StartsWith( "Wall Crucifix", StringComparison.Ordinal ) == true )
+			{
+				hiddenRenderers.Add( child.Id );
+				continue;
+			}
+			if ( name == "Candle Flame" && Nodes.GetValueOrDefault( Parent( Parent( child.Object ) ) ).Name == "Scaler" )
+			{
+				// The ignition effect on individual matchsticks starts hidden in the game.
+				hiddenRenderers.Add( child.Id );
+				continue;
+			}
+			if ( name is not ("LOD1" or "LOD2" or "LOD3") ||
+				!Placements[child.Object].Local.IsIdentity ||
+				!visibleMeshes.TryGetValue( Parent( child.Object ), out var parent ) ||
+				!child.Materials.SequenceEqual( parent.Materials ) ) continue;
+			lowerLods.Add( child.Id );
+		}
+
 		// Some pressable controls also carry Prop and VRGrabbable components.
 		// Keep their visible mesh and interaction collider in the same place.
 		foreach ( var behaviour in behaviours.Values )
@@ -338,7 +444,7 @@ internal sealed class UnityScene
 		reader.Skip( 36 ); // Evidence and two media-value references
 		var renderer = reader.Reference();
 		if ( renderer.File == 0 && File.Objects.TryGetValue( renderer.Id, out var target ) && target.Class == UnityClass.MeshRenderer )
-			fingerprintRenderers.Add( renderer.Id );
+			hiddenRenderers.Add( renderer.Id );
 	}
 
 	void ReadSceneCamera( UnityReader reader )
@@ -361,7 +467,7 @@ internal sealed class UnityScene
 	{
 		var owner = reader.Reference().Id;
 		var enabled = reader.ReadBoolean();
-		var shadowsOnly = reader.ReadByte() == 3;
+		var shadowMode = reader.ReadByte();
 		reader.Skip( 11 ); // Receive shadows, probe, motion-vector and ray tracing flags
 		reader.Align();
 		reader.Skip( 8 ); // Rendering layer mask and priority
@@ -371,7 +477,7 @@ internal sealed class UnityScene
 		reader.Skip( 16 ); // Realtime lightmap UV transform
 		var materials = new ObjectRef[reader.Count( 12 )];
 		for ( var i = 0; i < materials.Length; i++ ) materials[i] = reader.Reference();
-		return new( id, owner, enabled, shadowsOnly, materials, reader.ReadUInt16(), reader.ReadUInt16(), lightmap, uv );
+		return new( id, owner, enabled, shadowMode != 0, shadowMode == 3, materials, reader.ReadUInt16(), reader.ReadUInt16(), lightmap, uv );
 	}
 
 	static Collider? ReadCollider( UnityReader reader, UnityClass kind )
@@ -476,6 +582,47 @@ internal sealed class UnityScene
 		return new( ambientSky, reader.Reference(), reflections );
 	}
 
+	public readonly record struct FuseBox( ObjectRef[] Panels, ObjectRef[] Lights, ObjectRef[] Renderers,
+		ObjectRef[] Sources, long Lever, NVector3 Off, NVector3 On, ObjectRef LoopSource, ObjectRef OnClip, ObjectRef OffClip, long ShakeObject );
+
+	public FuseBox? ReadFuseBox( Behaviour input )
+	{
+		if ( input.Type != "FuseBox" || input.Data.Length < 76 ) return null;
+		try
+		{
+			using var reader = input.Open();
+			reader.Skip( 4 ); // Generator variant
+			var panels = reader.References();
+			var direct = reader.References();
+			reader.SkipArray( 12 );
+			reader.SkipArray( 12 );
+			var fixtures = reader.References();
+			var sources = reader.References();
+			reader.SkipArray( 12 ); // Rotating objects
+			var loop = reader.Reference();
+			reader.Skip( 24 ); // Noise and its transform
+			var start = reader.Reference();
+			var stop = reader.Reference();
+
+			// Variable-length sound and switch lists precede a fixed tail containing
+			// the lever transform, local Euler endpoints and broken-fuse effect.
+			using var tail = input.Open();
+			tail.Skip( input.Data.Length - 64 );
+			var shake = TransformOwner( tail.Reference() );
+			var lever = TransformOwner( tail.Reference() );
+			var off = tail.Vector3();
+			var on = tail.Vector3();
+			if ( !float.IsFinite( off.LengthSquared() + on.LengthSquared() ) || off == on ||
+				(lever != input.Object && Parent( lever ) != input.Object) ) lever = 0;
+			if ( shake != input.Object && Parent( shake ) != input.Object && Parent( Parent( shake ) ) != input.Object ) shake = 0;
+			return new( panels, direct, fixtures, sources, lever, off, on, loop, start, stop, shake );
+		}
+		catch ( Exception error ) when ( error is IOException or InvalidDataException )
+		{
+			return null;
+		}
+	}
+
 	static Light ReadLight( UnityReader reader )
 	{
 		var owner = reader.Reference().Id;
@@ -488,8 +635,10 @@ internal sealed class UnityScene
 		var outer = reader.ReadSingle();
 		var inner = reader.ReadSingle();
 		reader.Skip( 4 ); // Cookie size
-		var shadows = reader.ReadInt32() != 0;
-		return new( owner, enabled, kind, color, intensity, range, outer, inner, shadows );
+		var shadows = reader.ReadInt32();
+		reader.Skip( 8 ); // Shadow resolution and custom resolution
+		var strength = reader.ReadSingle();
+		return new( owner, enabled, kind, color, intensity, range, outer, inner, shadows, strength );
 	}
 
 	void ReadLods( UnityReader reader )
