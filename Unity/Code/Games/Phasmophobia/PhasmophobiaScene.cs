@@ -418,6 +418,23 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 		void BuildCollision()
 		{
 			physics.IndexRenderers();
+			// Some perimeter kits only provide colliders for the moving gate
+			// and frame. Use the actual masonry mesh so openings stay clear.
+			var authored = scene.Colliders.Select( x => x.Object ).ToHashSet();
+			foreach ( var (renderer, reference) in scene.Renderers() )
+			{
+				var id = renderer.Object;
+				var node = scene.Nodes[id];
+				if ( node.Name is not ("Outside_post" or "Outside_wall") || authored.Contains( id ) ||
+					renderer.PartCount != 0 || objects.Role( id ) != ObjectRole.World ||
+					(collisionMask & (1u << node.Layer)) == 0 || DoorOwner( id ) != 0 || objects.MovableOwner( id ) != 0 ||
+					Content.Resolve( scene.File, reference, UnityClass.Mesh ) is not { } asset || ReadMesh( asset ) is not { } mesh ) continue;
+
+				var material = physics.ForFootsteps( id );
+				var destination = Destination( id, scene.World( id ).Matrix, out var transform, material );
+				destination.AddMeshCollision( mesh, transform, host.FootstepSurface( material ) );
+			}
+
 			foreach ( var shape in scene.Colliders )
 			{
 				if ( shape.Trigger || clothGrabObjects.Contains( shape.Object ) || objects.IsTruckExitBlocker( shape.Object ) ||
