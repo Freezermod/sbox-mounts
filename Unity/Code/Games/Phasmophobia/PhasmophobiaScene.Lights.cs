@@ -374,6 +374,8 @@ internal sealed partial class PhasmophobiaScene
 		readonly Dictionary<long, MountedLight> fixturePower = [];
 		readonly Dictionary<long, MountedLight> shadeLights = [];
 
+		readonly HashSet<NVector3> flamePositions = [];
+
 		bool TryPlaceFixtureRenderer( UnityScene.Renderer renderer, ObjectRef reference, NMatrix world )
 		{
 			if ( renderer.PartCount == 0 && scene.CameraFacing.Contains( scene.Parent( renderer.Object ) ) && renderer.Materials.Length == 1 &&
@@ -383,6 +385,7 @@ internal sealed partial class PhasmophobiaScene
 				var flame = new UnityGeometry();
 				PlaceRenderer( renderer, reference, NMatrix.CreateScale( size ), flame );
 				if ( !flame.HasGeometry ) return false;
+				if ( !flamePositions.Add( center ) ) return true;
 				var sprite = new GameObject( root, false, "Candle flame" ) { LocalPosition = UnityCoordinates.Position( center ) };
 				Attach( sprite, flame, $"flame_{renderer.Id}", false, ModelRenderer.ShadowRenderType.Off );
 				sprite.AddComponent<MountedFlame>();

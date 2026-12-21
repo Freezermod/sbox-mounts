@@ -92,6 +92,7 @@ float g_flUnityPbrMode < Default( 0 ); >;
 float g_flNormalMode < Default( 0 ); >;
 float g_flNormalStrength < Default( 1 ); >;
 float g_flUnityRoughness < Default( 0.8 ); >;
+float g_flUnityMirror < Default( 0 ); >;
 float g_flUnityMetalness < Default( 0 ); >;
 float g_flAlphaCutoff < Default( 0.5 ); >;
 
@@ -124,7 +125,7 @@ float g_flAlphaCutoff < Default( 0.5 ); >;
 			float2 bend = g_tUnityFlameNoise.Sample( g_sWrap, noiseUv ).rg - g_vUnityFlameMotion.xy;
 			flameUv += bend * (baseUv.y * baseUv.y);
 		}
-		float4 sprite = g_tColor.Sample( g_sWrap, flameUv );
+		float4 sprite = g_tColor.Sample( g_sClamp, flameUv );
 		clip( sprite.a - 0.5 );
 		return float4( sprite.rgb * g_vUnityFlame.rgb, sprite.a );
 	}
@@ -193,12 +194,16 @@ float g_flAlphaCutoff < Default( 0.5 ); >;
 			m.Roughness = 1 - packed.a * (1 - g_flUnityRoughness);
 		}
 	}
+	// Mirror glass shares its atlas with the frame. Both specular and
+	// metallic workflows store the polish mask in the gloss channel.
+	float mirror = g_flUnityMirror * (1 - smoothstep( 0.05, 0.25, m.Roughness ));
+	m.Metalness = lerp( m.Metalness, 1, mirror );
 	m.Roughness = max( 0.08, m.Roughness );
 #if S_TRANSLUCENT
 	m.Opacity = color.a;
 #endif
 #if S_UNITY_LIGHTMAP
-	m.Emission += color.rgb * g_tUnityLightmap.Sample( g_sClamp, i.vUnityLightmapUv ).rgb;
+	m.Emission += (1 - mirror) * color.rgb * g_tUnityLightmap.Sample( g_sClamp, i.vUnityLightmapUv ).rgb;
 #endif
 	float emission = g_flUnityFixtureEmission < 0 ? g_vUnityEmissionTint.a : g_flUnityFixtureEmission;
 	if ( emission > 0 && any( g_vUnityEmissionTint.rgb > 0 ) )

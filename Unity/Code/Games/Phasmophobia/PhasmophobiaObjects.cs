@@ -21,6 +21,8 @@ internal sealed class PhasmophobiaObjects( UnityScene scene )
 		role = Role( scene.Parent( obj ) );
 		if ( role != ObjectRole.World ) return roles[obj] = role;
 		if ( node.Name is "---NAV---" or "Volumetric Fog" or "ObjectPooler" or "Cursed Possessions" or
+			// Fluorescent decals are invisible without the UV flashlight.
+			"UV Secrets" or
 			"GhostController" or "GhostEventPlayer" or "Slenderman Spawn Points" or "_Fall Teleport Boxes" ||
 			IsOversizedDisplay( obj, node ) )
 			return roles[obj] = ObjectRole.Hidden;

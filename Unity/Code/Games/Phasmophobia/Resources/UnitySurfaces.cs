@@ -318,6 +318,8 @@ internal sealed class UnitySurfaces( Workspace content, string prefix, Action<st
 		if ( pbrAsset is { } packed && Texture( packed ) is { Texture: { } pbrTexture, Name: var pbrName } )
 		{
 			var isRoughness = IsRoughness( pbrName );
+			if ( pbrName.StartsWith( "Mirror", StringComparison.OrdinalIgnoreCase ) )
+				material.Set( "g_flUnityMirror", 1f );
 			material.Set( "g_tUnityPbr", pbrTexture );
 			// Legacy specular slots also hold converted metallic/smoothness
 			// maps. A true specular map supplies gloss in alpha, not metal in red.
@@ -342,7 +344,9 @@ internal sealed class UnitySurfaces( Workspace content, string prefix, Action<st
 		// Tent windows use source alpha and one-minus-source-alpha in their distance shader.
 		var blendedBaseAlpha = input.Floats.GetValueOrDefault( "_UseBaseColorAlpha" ) > 0.5f &&
 			input.Floats.GetValueOrDefault( "_SrcBlend" ) == 5 && input.Floats.GetValueOrDefault( "_DstBlend" ) == 10;
-		var translucent = !cutout && (fountain || flame || numbers || input.Textures.GetValueOrDefault( "_Albedo_OpacityA" ).Texture.Id != 0 || blurGlass || blendedBaseAlpha || input.Floats.GetValueOrDefault( "_Surface" ) > 0.5f ||
+		// Cutout and blending are independent. A glass pane can enable alpha
+		// testing with a zero threshold and still need its full alpha range.
+		var translucent = (fountain || flame || numbers || input.Textures.GetValueOrDefault( "_Albedo_OpacityA" ).Texture.Id != 0 || blurGlass || blendedBaseAlpha || input.Floats.GetValueOrDefault( "_Surface" ) > 0.5f ||
 			input.Keywords.Contains( "_SURFACE_TYPE_TRANSPARENT" ) || renderType == "Transparent");
 		if ( cutout )
 		{
