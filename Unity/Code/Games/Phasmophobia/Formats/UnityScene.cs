@@ -14,7 +14,7 @@ internal sealed class UnityScene
 {
 	public readonly record struct Node( string Name, int Layer, bool Active, string Tag );
 	public readonly record struct Placement( long Parent, Matrix4x4 Local, NQuaternion Rotation );
-	public readonly record struct Renderer( long Id, long Object, bool Enabled, bool CastsShadows, bool ShadowsOnly, ObjectRef[] Materials, int FirstPart, int PartCount, int Lightmap, NVector4 LightmapUv, uint RenderingLayers );
+	public readonly record struct Renderer( long Id, long Object, bool Enabled, bool CastsShadows, bool ShadowsOnly, ObjectRef[] Materials, int FirstPart, int PartCount, int Lightmap, NVector4 LightmapUv, uint? RenderingLayers );
 	public readonly record struct Sink( ObjectRef Plane, ObjectRef Target, ObjectRef Renderer );
 	public readonly record struct ParticleRenderer( Renderer Renderer, int Mode, ObjectRef Mesh );
 	public readonly record struct Skin( Renderer Renderer, ObjectRef Mesh, ObjectRef RootBone, ObjectRef[] Bones );
@@ -490,7 +490,9 @@ internal sealed class UnityScene
 		var owner = reader.Reference().Id;
 		var enabled = reader.ReadBoolean();
 		var shadowMode = reader.ReadByte();
-		reader.Skip( 11 ); // Receive shadows, probe, motion-vector and ray tracing flags
+		reader.Skip( 4 ); // Receive shadows, dynamic occlusion, static shadow caster and motion vectors
+		var useProbes = reader.ReadByte() != 0;
+		reader.Skip( 6 ); // Reflection probe and ray tracing flags
 		reader.Align();
 		var layers = reader.ReadUInt32();
 		reader.Skip( 4 ); // Renderer priority
@@ -500,7 +502,7 @@ internal sealed class UnityScene
 		reader.Skip( 16 ); // Realtime lightmap UV transform
 		var materials = new ObjectRef[reader.Count( 12 )];
 		for ( var i = 0; i < materials.Length; i++ ) materials[i] = reader.Reference();
-		return new( id, owner, enabled, shadowMode != 0, shadowMode == 3, materials, reader.ReadUInt16(), reader.ReadUInt16(), lightmap, uv, layers );
+		return new( id, owner, enabled, shadowMode != 0, shadowMode == 3, materials, reader.ReadUInt16(), reader.ReadUInt16(), lightmap, uv, useProbes ? layers : null );
 	}
 
 	static Collider? ReadCollider( UnityReader reader, UnityClass kind )

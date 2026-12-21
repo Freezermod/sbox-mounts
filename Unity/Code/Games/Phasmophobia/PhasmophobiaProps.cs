@@ -9,7 +9,7 @@ namespace UnityMount.Phasmophobia;
 
 internal sealed class PhasmophobiaProps
 {
-	public readonly record struct Piece( Asset Mesh, Asset?[] Materials, NMatrix Transform, uint RenderingLayers );
+	public readonly record struct Piece( Asset Mesh, Asset?[] Materials, NMatrix Transform, uint? RenderingLayers );
 	public readonly record struct Shape( UnityScene.Collider Collider, Asset? Mesh, NMatrix Transform );
 	public sealed record Model( string Path, string Surface, float Mass, Piece[] Pieces, Shape[] Shapes, Asset[] DropClips );
 

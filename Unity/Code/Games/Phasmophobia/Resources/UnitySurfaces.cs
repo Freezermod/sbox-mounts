@@ -12,7 +12,7 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 {
 	const string Shader = "shaders/unity/phasmophobia_surface.shader";
 	const string GroundShader = "shaders/unity/phasmophobia_ground.shader";
-	readonly Dictionary<(Asset?, Asset?, uint), Material> materials = [];
+	readonly Dictionary<(Asset?, Asset?, uint?), Material> materials = [];
 	readonly Dictionary<(Asset Asset, int Slice), (Texture Texture, int Usage, string Name)> textures = [];
 	readonly Dictionary<Asset, UnityMesh> meshes = [];
 	readonly Dictionary<Asset, (Material Material, Color Deep)> waters = [];
@@ -28,12 +28,13 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 
 	public bool HasEmissionMap( Material material ) => mappedEmission.Contains( material );
 
-	public Material Material( Asset? source, Asset? baked = null, uint renderingLayers = 1 )
+	public Material Material( Asset? source, Asset? baked = null, uint? renderingLayers = 1 )
 	{
 		if ( materials.TryGetValue( (source, baked, renderingLayers), out var existing ) ) return existing;
 		var id = source is { } asset ? $"{asset.File.Name}/{asset.Id}" : "default";
 		var name = $"{prefix}/materials/{id}/{baked?.Id ?? 0}";
-		if ( renderingLayers != 1 ) name += $"/layers_{renderingLayers}";
+		if ( renderingLayers is null ) name += "/no_probes";
+		else if ( renderingLayers != 1 ) name += $"/layers_{renderingLayers}";
 		Material material = null;
 		if ( source is { } file )
 		{
@@ -46,7 +47,7 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 					: null;
 				material = Sandbox.Material.Create( name, painted is not null ? GroundShader : Shader );
 				if ( painted is { } array ) BindPaintedGround( material, file, input, layers, array );
-				else if ( !TryBindLit( material, file, input, renderingLayers ) ) BindSurface( material, file, input );
+				else if ( !TryBindLit( material, file, input, baked is null ? renderingLayers : null ) ) BindSurface( material, file, input );
 			}
 			catch ( Exception error ) when ( error is IOException or InvalidDataException )
 			{
@@ -502,7 +503,9 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 				var name = $"{prefix}/textures/{asset.File.Name}/{asset.Id}";
 				if ( slice != 0 ) name += $"/slice_{slice}";
 				var limit = TextureLimit();
-				var texture = PhasmophobiaMount.StreamTextures ? StreamTexture( content, source, name, limit ) : null;
+				// RGBM lightmaps carry the irradiance multiplier in alpha.
+				var texture = PhasmophobiaMount.StreamTextures && input.Usage is not (1 or 2)
+					? StreamTexture( content, source, name, limit ) : null;
 				if ( texture is { IsError: false } )
 					streamed[texture] = new( key, source, name );
 				texture ??= Upload( source.Load(), name, Math.Min( limit, textureSizes.GetValueOrDefault( asset, 1024 ) ) );
@@ -534,7 +537,7 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 	{
 		var format = PixelFormat( texture );
 		if ( format == ImageFormat.None ) return null;
-		var bake = texture.Format == 4 && texture.Usage is 1 or 2;
+		var bake = texture.Format is 4 or 12 && texture.Usage is 1 or 2;
 		if ( bake ) format = ImageFormat.RGBA16161616F;
 
 		var mips = new List<(int Offset, int Bytes, int Width, int Height)>();
@@ -568,19 +571,34 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 		var usedBytes = offset - top.Offset;
 
 		var convert = texture.Format is 1 or 3 or 5;
-		var outputLength = bake ? checked(usedBytes * 2) : texture.Format switch
+		var outputLength = bake ? 0 : texture.Format switch
 		{
 			1 => checked(usedBytes * 4),
 			3 => usedBytes / 3 * 4,
 			_ => usedBytes
 		};
+		if ( bake )
+			for ( var i = first; i < mips.Count; i++ )
+				outputLength = checked(outputLength + mips[i].Width * mips[i].Height * 8);
 		var output = new byte[outputLength];
 		var cursor = 0;
 		for ( var i = mips.Count - 1; i >= first; i-- )
 		{
 			var (start, length, _, _) = mips[i];
 			var source = texture.Data.AsSpan( start, length );
-			if ( bake )
+			if ( bake && texture.Format == 12 )
+			{
+				var mip = mips[i];
+				for ( var y = 0; y < mip.Height; y++ )
+				for ( var x = 0; x < mip.Width; x++ )
+				{
+					var block = (y / 4 * ((mip.Width + 3) / 4) + x / 4) * 16;
+					ProbeCube.Decode( source.Slice( block, 16 ), (y % 4) * 4 + x % 4, texture.Usage == 2,
+						output.AsSpan( cursor, 8 ), texture.Usage == 1 ? 4.59f : 1 );
+					cursor += 8;
+				}
+			}
+			else if ( bake )
 			{
 				for ( var j = 0; j < source.Length; j += 4 )
 				{

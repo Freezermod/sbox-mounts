@@ -36,12 +36,43 @@ internal sealed partial class UnitySurfaces
 
 	readonly Dictionary<Texture, StreamedMap> streamed = [];
 	readonly Queue<Texture> pending = [];
+	readonly Dictionary<Material, List<StreamedMap>> materialMaps = [];
+
+	internal bool HasStreamedMaps( Material material ) => materialMaps.ContainsKey( material );
+
+	internal void RequestMips( Material material, int target, HashSet<Texture> seen,
+		List<(Texture Texture, int Size)> result, ref int budget )
+	{
+		if ( !materialMaps.TryGetValue( material, out var maps ) ) return;
+		foreach ( var map in maps )
+		{
+			var texture = textures[map.Key].Texture;
+			if ( texture is null || !seen.Add( texture ) ) continue;
+			var width = texture.Width;
+			var height = texture.Height;
+			// A complete BC mip chain costs about 4/3 of its top level.
+			var divisor = map.Source.Header.Format is 10 or 26 ? 6 : 3;
+			while ( Math.Max( width, height ) > target || (long)width * height * 4 / divisor > budget )
+			{
+				width >>= 1;
+				height >>= 1;
+				if ( Math.Max( width, height ) < 256 ) break;
+			}
+			var size = Math.Max( width, height );
+			if ( size < 256 ) continue;
+			budget -= Math.Max( width, 1 ) * Math.Max( height, 1 ) * 4 / divisor;
+			result.Add( (texture, size) );
+		}
+	}
 	int requestedLimit;
 
 	void BindTexture( Material material, string slot, Texture texture )
 	{
 		material.Set( slot, texture );
-		if ( texture is not null && streamed.TryGetValue( texture, out var map ) ) map.Bindings.Add( (material, slot) );
+		if ( texture is null || !streamed.TryGetValue( texture, out var map ) ) return;
+		map.Bindings.Add( (material, slot) );
+		if ( !materialMaps.TryGetValue( material, out var maps ) ) materialMaps[material] = maps = [];
+		maps.Add( map );
 	}
 
 	// Scene files and prop models can outlive a map switch. Rebind the existing
@@ -90,6 +121,7 @@ internal sealed partial class UnitySurfaces
 		foreach ( var entry in textures.Values ) entry.Texture?.Dispose();
 		textures.Clear();
 		streamed.Clear();
+		materialMaps.Clear();
 		pending.Clear();
 	}
 

@@ -36,12 +36,21 @@ internal sealed partial class UnitySurfaces
 		probeOptions = options;
 		probeScale = scale;
 		if ( probeTexture is null ) return;
-		foreach ( var (material, _) in litMaterials )
+		foreach ( var (material, layers) in litMaterials )
 		{
 			if ( !material.IsValid() ) continue;
 			material.Set( "g_flUnityProbeScale", scale );
-			material.Set( "g_vUnityProbeOptions", options );
+			material.Set( "g_vUnityProbeOptions", OptionsFor( layers ) );
 		}
+	}
+
+	Vector4 OptionsFor( uint layers )
+	{
+		// Unassigned renderers combine both masks. Warping their coordinates can
+		// introduce seams across otherwise uniform surfaces.
+		var options = probeOptions;
+		if ( options.y < 0 ) options.y = (layers & (firstLayer | secondLayer)) != 0 ? 1 : 0;
+		return options;
 	}
 
 	void BindProbes( Material material, uint layers )
@@ -49,13 +58,13 @@ internal sealed partial class UnitySurfaces
 		// URP combines all validity layers for unassigned renderers.
 		var mask = ((layers & firstLayer) != 0 ? 1 : 0) | ((layers & secondLayer) != 0 ? 2 : 0);
 		material.Set( "g_flUnityProbeLayers", mask == 0 ? 3f : (float)mask );
-		material.Set( "g_vUnityProbeOptions", probeOptions );
+		material.Set( "g_vUnityProbeOptions", OptionsFor( layers ) );
 		material.Set( "g_tUnityProbes", probeTexture );
 		material.Set( "g_vUnityProbeGrid", probeGrid );
 		material.Set( "g_flUnityProbeScale", probeScale );
 	}
 
-	bool TryBindLit( Material material, Asset asset, SurfaceAsset saved, uint layers )
+	bool TryBindLit( Material material, Asset asset, SurfaceAsset saved, uint? layers )
 	{
 		if ( content.Resolve( asset.File, saved.Shader, UnityClass.Shader ) is not { } shader ) return false;
 		var family = content.ShaderName( shader );
@@ -95,8 +104,11 @@ internal sealed partial class UnitySurfaces
 
 		material.SetFeature( "F_UNITY_LIT", 1 );
 		BindSurface( material, asset, input );
-		litMaterials.Add( (material, layers) );
-		if ( probeTexture is not null ) BindProbes( material, layers );
+		if ( layers is { } mask )
+		{
+			litMaterials.Add( (material, mask) );
+			if ( probeTexture is not null ) BindProbes( material, mask );
+		}
 		if ( !uvSets )
 			material.Set( "g_flUnityMetallicScale", input.Floats.GetValueOrDefault( "_Metallic", 1 ) );
 

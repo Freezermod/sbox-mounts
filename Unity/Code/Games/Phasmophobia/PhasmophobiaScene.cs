@@ -82,6 +82,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 		var retained = LiveScenes.Any( scene => scene.GetComponentsInChildren<ModelRenderer>( true )
 			.Any( renderer => renderer.Model is { } model && owned.Contains( model ) ) );
 		if ( !retained ) surfaces?.ReleaseTextures();
+		placements.Clear();
 		models.Clear();
 		surfaces = null;
 	}
@@ -444,8 +445,13 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 				int.TryParse( cell.Name.AsSpan( 9, cell.Name.Length - 10 ), out var index ) && index is > 0 and < 100 )
 				offset = new( index % 7 / 7f, -(index / 7) / 15f );
 
+			var position = UnityCoordinates.Position( scene.World( renderer.Object ).Matrix.Translation );
 			for ( var i = 0; i < count; i++ )
-				destination.AddVisual( mesh, mesh.Parts[first + i], RendererMaterial( renderer, i ), transform, renderer.LightmapUv, offset );
+			{
+				var material = RendererMaterial( renderer, i );
+				destination.AddVisual( mesh, mesh.Parts[first + i], material, transform, renderer.LightmapUv, offset );
+				if ( !renderer.ShadowsOnly && Surfaces.HasStreamedMaps( material ) ) host.placements.Add( (position, material) );
+			}
 		}
 
 		Material RendererMaterial( UnityScene.Renderer renderer, int slot )
