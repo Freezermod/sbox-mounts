@@ -69,6 +69,7 @@ float4 g_vUnitySplits < Default4( 0, 0, 0, 0 ); >;
 float4 g_vUnityWaterPan < Default4( 0, 0, 0, 0 ); >;
 float g_flUnityFlow < Attribute( "UnityFlow" ); Default( 1 ); >;
 Texture2D g_tUnityFlameNoise < SrgbRead( false ); >;
+float4 g_vUnityImpact < Attribute( "UnityImpact" ); Default4( 0, 0, 0, 0 ); >;
 float4 g_vUnityFlame < Default4( 0, 0, 0, 0 ); >;
 float4 g_vUnityFlameMotion < Default4( 0, 0, 0, 0 ); >;
 float g_flUnityFlameWorldScale < Default( 0 ); >;
@@ -92,7 +93,6 @@ float g_flUnityPbrMode < Default( 0 ); >;
 float g_flNormalMode < Default( 0 ); >;
 float g_flNormalStrength < Default( 1 ); >;
 float g_flUnityRoughness < Default( 0.8 ); >;
-float g_flUnityMirror < Default( 0 ); >;
 float g_flUnityMetalness < Default( 0 ); >;
 float g_flAlphaCutoff < Default( 0.5 ); >;
 
@@ -114,6 +114,33 @@ float g_flAlphaCutoff < Default( 0.5 ); >;
 	}
 	float2 uv = baseUv * g_vUnityUv.xy + g_vUnityUv.zw;
 #if S_TRANSLUCENT
+	// A basin is a thin, alpha-blended film. Use only local illumination
+	// and leave the opaque scene (including the drain) in the colour buffer.
+	if ( g_vUnityImpact.z > 0 )
+	{
+		Material film = Material::Init( i.vPositionWithOffsetWs.xyz, i.vPositionSs );
+		film.GeometricNormal = normalize( i.vNormalWs );
+		float2 delta = (film.WorldPosition.xy - g_vUnityImpact.xy) / g_vUnityImpact.z;
+		float r = max( length( delta ), 0.001 );
+		float phase = r * 145 - g_flTime * 21;
+		float amplitude = exp( -9 * r ) * g_vUnityImpact.w;
+		float wave = sin( phase ) * amplitude;
+		film.Normal = normalize( float3( delta / r * wave * 0.28, 1 ) );
+		film.Roughness = 0.24;
+		CombinerInput input = ShadingModelStandard::MaterialToCombinerInput( film );
+		LightingTerms_t lit = InitLightingTerms();
+		ComputeDirectLighting( lit, input );
+		float3 highlight = min( lit.vSpecular.rgb, lit.vDiffuse.rgb * 0.45 );
+		float3 water = lit.vDiffuse.rgb * float3( 0.045, 0.065, 0.075 ) + highlight;
+		// At grazing angles the waterline and the fronts of the
+		// expanding rings catch more light than the flat centre.
+		float3 view = normalize( g_vCameraPositionWs - film.WorldPosition );
+		float grazing = pow( 1 - saturate( dot( film.Normal, view ) ), 3 );
+		float crest = smoothstep( 0.65, 1, cos( phase ) ) * amplitude;
+		// The source mesh has ordinary UVs. Its visible edge comes from
+		// the intersection with the bowl, not a radial UV gradient.
+		return float4( water, 0.065 + 0.16 * grazing + 0.24 * crest );
+	}
 	if ( g_vUnityFlame.w > 0 )
 	{
 		float2 flameUv = baseUv;
@@ -194,16 +221,12 @@ float g_flAlphaCutoff < Default( 0.5 ); >;
 			m.Roughness = 1 - packed.a * (1 - g_flUnityRoughness);
 		}
 	}
-	// Mirror glass shares its atlas with the frame. Both specular and
-	// metallic workflows store the polish mask in the gloss channel.
-	float mirror = g_flUnityMirror * (1 - smoothstep( 0.05, 0.25, m.Roughness ));
-	m.Metalness = lerp( m.Metalness, 1, mirror );
 	m.Roughness = max( 0.08, m.Roughness );
 #if S_TRANSLUCENT
 	m.Opacity = color.a;
 #endif
 #if S_UNITY_LIGHTMAP
-	m.Emission += (1 - mirror) * color.rgb * g_tUnityLightmap.Sample( g_sClamp, i.vUnityLightmapUv ).rgb;
+	m.Emission += color.rgb * g_tUnityLightmap.Sample( g_sClamp, i.vUnityLightmapUv ).rgb;
 #endif
 	float emission = g_flUnityFixtureEmission < 0 ? g_vUnityEmissionTint.a : g_flUnityFixtureEmission;
 	if ( emission > 0 && any( g_vUnityEmissionTint.rgb > 0 ) )

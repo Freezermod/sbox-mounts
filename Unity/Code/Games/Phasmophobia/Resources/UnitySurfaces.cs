@@ -14,7 +14,7 @@ internal sealed class UnitySurfaces( Workspace content, string prefix, Action<st
 	readonly Dictionary<(Asset?, Asset?), Material> materials = [];
 	readonly Dictionary<(Asset Asset, int Slice), (Texture Texture, int Usage, string Name)> textures = [];
 	readonly Dictionary<Asset, UnityMesh> meshes = [];
-	readonly Dictionary<(Asset Asset, bool Basin), (Material Material, Color Deep)> waters = [];
+	readonly Dictionary<Asset, (Material Material, Color Deep)> waters = [];
 	readonly HashSet<Material> mappedEmission = [];
 
 	public UnityMesh Mesh( Asset asset )
@@ -60,9 +60,20 @@ internal sealed class UnitySurfaces( Workspace content, string prefix, Action<st
 		return materials[(source, baked)] = material;
 	}
 
-	public Material Water( Asset asset, out Color deep, bool basin = false )
+	Material basinFilm;
+	public Material BasinFilm()
 	{
-		if ( waters.TryGetValue( (asset, basin), out var existing ) )
+		if ( basinFilm is not null ) return basinFilm;
+		basinFilm = Sandbox.Material.Create( $"{prefix}/water/basin_film", Shader );
+		basinFilm.SetFeature( "F_TRANSLUCENT", 1 );
+		basinFilm.SetFeature( "F_DOUBLE_SIDED", 1 );
+		basinFilm.Set( "g_vUnityTint", Vector4.Zero );
+		return basinFilm;
+	}
+
+	public Material Water( Asset asset, out Color deep )
+	{
+		if ( waters.TryGetValue( asset, out var existing ) )
 		{
 			deep = existing.Deep;
 			return existing.Material;
@@ -97,12 +108,12 @@ internal sealed class UnitySurfaces( Workspace content, string prefix, Action<st
 		material.Set( "g_flNormalAlpha", usage == 3 || normalName == "SmallWaves" ? 1f : 0f );
 		material.Set( "g_flUnitsPerMeter", UnityCoordinates.UnitsPerMeter );
 		material.Set( "g_vOptics", new Vector4( Value( "_NormalScale", 1 ), Value( "_Distortion", 0 ),
-			Value( basin ? "_WaterMetallic" : "_WaterSpecular", 0.04f ), Value( "_WaterSmoothness", 1 ) ) );
+			Value( "_WaterSpecular", 0.04f ), Value( "_WaterSmoothness", 1 ) ) );
 		material.Set( "g_vDepthFalloff", new Vector4( Value( "_WaterDepth", 1.6f ), Value( "_WaterFalloff", -1.8f ),
 			Value( "_FoamDepth", 1.4f ), Value( "_FoamFalloff", -4 ) ) );
-		material.Set( "g_vAppearance", new Vector4( basin ? Value( "_Opacity", 0.574f ) : 1, Value( "_FoamSpecular", 0 ),
-			Value( "_FoamSmoothness", 0 ), basin ? 1 : 0 ) );
-		waters[(asset, basin)] = (material, deep);
+		material.Set( "g_vAppearance", new Vector4( 1, Value( "_FoamSpecular", 0 ),
+			Value( "_FoamSmoothness", 0 ), 0 ) );
+		waters[asset] = (material, deep);
 		return material;
 	}
 
