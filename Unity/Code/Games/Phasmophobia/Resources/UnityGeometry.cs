@@ -54,6 +54,7 @@ internal sealed class UnityGeometry
 	readonly List<Vector3> collisionVertices = [];
 	readonly List<int> collisionIndices = [];
 	readonly List<RoundCollider> roundColliders = [];
+	readonly List<(Vector3 HalfSize, Vector3 Center, Rotation Rotation)> thinBoxes = [];
 	readonly List<byte> triangleSurfaces = [];
 	readonly List<string> physicsSurfaces = [];
 	string roundSurface;
@@ -78,7 +79,7 @@ internal sealed class UnityGeometry
 
 	static readonly int[] boxIndices = [0, 2, 1, 1, 2, 3, 4, 5, 6, 5, 7, 6, 0, 1, 4, 1, 5, 4, 2, 6, 3, 3, 6, 7, 0, 4, 2, 2, 4, 6, 1, 3, 5, 3, 7, 5];
 
-	public bool HasGeometry => surfaces.Count > 0 || collisionIndices.Count > 0 || roundColliders.Count > 0;
+	public bool HasGeometry => surfaces.Count > 0 || collisionIndices.Count > 0 || roundColliders.Count > 0 || thinBoxes.Count > 0;
 
 	public void AddVisual( UnityMesh mesh, UnityMesh.Part part, Material material, NMatrix transform, NVector4 lightmapUv, NVector2 offset = default )
 		=> AddVisual( mesh, mesh.Triangles( part ), material, transform, lightmapUv, offset );
@@ -238,7 +239,27 @@ internal sealed class UnityGeometry
 
 	public void AddBoxCollision( NVector3 center, NVector3 size, NMatrix transform, string surface )
 	{
-		if ( size.X <= 0 || size.Y <= 0 || size.Z <= 0 ) return;
+		if ( !float.IsFinite( size.LengthSquared() ) || size == NVector3.Zero ) return;
+		size = NVector3.Abs( size );
+		var x = UnityCoordinates.Position( NVector3.TransformNormal( NVector3.UnitZ, transform ) );
+		var y = UnityCoordinates.Position( NVector3.TransformNormal( -NVector3.UnitX, transform ) );
+		var z = UnityCoordinates.Position( NVector3.TransformNormal( NVector3.UnitY, transform ) );
+		var dimensions = new Vector3( x.Length * size.Z, y.Length * size.X, z.Length * size.Y );
+		if ( Math.Min( dimensions.x, Math.Min( dimensions.y, dimensions.z ) ) < 3 &&
+			x.LengthSquared > 0 && y.LengthSquared > 0 && z.LengthSquared > 0 &&
+			Math.Abs( Vector3.Dot( x.Normal, y.Normal ) ) < 0.001f &&
+			Math.Abs( Vector3.Dot( x.Normal, z.Normal ) ) < 0.001f &&
+			Math.Abs( Vector3.Dot( y.Normal, z.Normal ) ) < 0.001f )
+		{
+			// Unity ships zero-width boxes on some walls. Preserve them as solid
+			// primitives so thin gates and panels also block sweeps from both sides.
+			var rotation = Rotation.LookAt( x.Normal, z.Normal );
+			thinBoxes.Add( (Vector3.Max( dimensions * 0.5f, new Vector3( 0.125f ) ),
+				UnityCoordinates.Position( NVector3.Transform( center, transform ) ), rotation) );
+			SurfaceIndex( surface );
+			return;
+		}
+		if ( size.X == 0 || size.Y == 0 || size.Z == 0 ) return;
 		var first = collisionVertices.Count;
 		for ( var i = 0; i < 8; i++ )
 			collisionVertices.Add( BoxCorner( center, size, transform, i ) );
@@ -315,7 +336,7 @@ internal sealed class UnityGeometry
 			if ( collisionBox ) builder.AddCollisionBox( Vector3.Max( box.Size * 0.5f, Vector3.One ), box.Center );
 			else if ( useFallback ) builder.AddCollisionBox( Vector3.Max( box.Size * 0.5f, new Vector3( 0.25f ) ), box.Center );
 		}
-		if ( collisionIndices.Count > 0 || roundSurface != null )
+		if ( collisionIndices.Count > 0 || roundSurface != null || thinBoxes.Count > 0 )
 		{
 			var surface = roundSurface;
 			if ( string.IsNullOrEmpty( surface ) )
@@ -328,6 +349,7 @@ internal sealed class UnityGeometry
 			builder.AddCollisionMesh( collisionVertices, collisionIndices, triangleSurfaces );
 		}
 		foreach ( var round in roundColliders ) round.AddTo( builder );
+		foreach ( var thin in thinBoxes ) builder.AddCollisionBox( thin.HalfSize, thin.Center, thin.Rotation );
 		return builder.Create();
 	}
 }
