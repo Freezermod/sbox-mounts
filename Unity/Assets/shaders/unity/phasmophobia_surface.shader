@@ -105,6 +105,32 @@ float g_flUnityOcclusion < Default( 0 ); >;
 float g_flAlphaCutoff < Default( 0.5 ); >;
 
 #if S_UNITY_LIT
+Texture3D g_tUnityProbes < SrgbRead( false ); >;
+float4 g_vUnityProbeGrid < Default4( 0, 0, 0, 0 ); >;
+float g_flUnityProbeScale < Default( 0 ); >;
+
+float3 ProbeIrradiance( float3 position )
+{
+	if ( g_flUnityProbeScale <= 0 ) return 0;
+	float3 cell = float3( -position.y, position.z, position.x ) * g_vUnityProbeGrid.w - g_vUnityProbeGrid.xyz;
+	if ( any( cell < 0 ) || any( cell >= 4 ) ) return 0;
+	int3 tile = 0;
+	// First look up the cell, then descend up to five 3x3x3 subdivisions.
+	[loop] for ( int level = 0; level < 6; ++level )
+	{
+		uint link = f32tof16( g_tUnityProbes.Load( int4( tile + int3( cell ), 0 ) ).a );
+		if ( link <= 1024 ) break;
+		uint id = link - 1024;
+		tile = 4 * int3( id % 32, (id / 32) % 32, id / 1024 );
+		cell = frac( cell ) * 3;
+	}
+	if ( all( tile == 0 ) ) return 0;
+	uint width, height, depth;
+	g_tUnityProbes.GetDimensions( width, height, depth );
+	float3 uvw = (float3( tile ) + cell + 0.5) / float3( width, height, depth );
+	return g_tUnityProbes.SampleLevel( g_sClamp, uvw, 0 ).rgb * g_flUnityProbeScale;
+}
+
 float4 ShadeUnityLit( PixelInput i, Material m )
 {
 	m.WorldPositionWithOffset = i.vPositionWithOffsetWs;
@@ -133,6 +159,7 @@ float4 ShadeUnityLit( PixelInput i, Material m )
 	CalculateIndirectLighting( terms, input );
 	terms.vDiffuse = unityDiffuseLight;
 	terms.vSpecular = unitySpecularLight * f0;
+	terms.vIndirectDiffuse += ProbeIrradiance( m.WorldPosition );
 	terms.vIndirectDiffuse *= CalculateDiffuseAmbientOcclusion( input, terms );
 	terms.vIndirectSpecular *= CalculateSpecularAmbientOcclusion( input, terms );
 	float3 radiance = diffuse * (terms.vDiffuse + terms.vIndirectDiffuse) +

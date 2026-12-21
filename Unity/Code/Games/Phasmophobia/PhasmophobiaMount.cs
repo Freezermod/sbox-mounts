@@ -25,6 +25,12 @@ public sealed partial class PhasmophobiaMount : BaseGameMount
 	[ConVar( "phasmophobia_surface_budget_mb", Help = "Static mode only. Extra compressed colour and gloss texture budget per map in MiB (0–512, applied on next map load)." )]
 	public static int SurfaceBudgetMb { get; set; } = 192;
 
+	[ConVar( "phasmophobia_probe_lighting", Help = "Baked Unity diffuse irradiance on lit surfaces (0 off, 1 authored, 2 maximum)." )]
+	public static float ProbeLighting { get; set; } = 1;
+
+	internal ProbeVolume ReadProbes( int level ) => ProbeVolume.Read( Content, level,
+		path => files.OpenRead( $"{DataFolder}/StreamingAssets/{path}" ) );
+
 	const int AppId = 739630;
 	const string DataFolder = "Phasmophobia_Data";
 	BaseFileSystem files;

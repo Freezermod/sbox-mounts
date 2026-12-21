@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using UnityMount.Formats;
+using UnityMount.Phasmophobia;
 using NVector2 = System.Numerics.Vector2;
 
 namespace UnityMount.Resources;
@@ -10,6 +11,36 @@ namespace UnityMount.Resources;
 internal sealed partial class UnitySurfaces
 {
 	readonly Dictionary<Asset, ShaderProperties> declarations = [];
+
+	Texture probeTexture;
+	Vector4 probeGrid;
+	float probeScale = MountedPostProcessing.Limit( PhasmophobiaMount.ProbeLighting );
+	readonly List<Material> litMaterials = [];
+
+	internal void SetProbes( ProbeVolume probes, Texture texture )
+	{
+		probeTexture = texture;
+		var first = probes.FirstCell;
+		probeGrid = new( first.X, first.Y, first.Z, 1 / (probes.CellSize * UnityCoordinates.UnitsPerMeter) );
+		foreach ( var material in litMaterials )
+			if ( material.IsValid() ) BindProbes( material );
+	}
+
+	internal void SetProbeScale( float scale )
+	{
+		if ( probeScale == scale ) return;
+		probeScale = scale;
+		if ( probeTexture is null ) return;
+		foreach ( var material in litMaterials )
+			if ( material.IsValid() ) material.Set( "g_flUnityProbeScale", scale );
+	}
+
+	void BindProbes( Material material )
+	{
+		material.Set( "g_tUnityProbes", probeTexture );
+		material.Set( "g_vUnityProbeGrid", probeGrid );
+		material.Set( "g_flUnityProbeScale", probeScale );
+	}
 
 	bool TryBindLit( Material material, Asset asset, SurfaceAsset saved )
 	{
@@ -51,6 +82,8 @@ internal sealed partial class UnitySurfaces
 
 		material.SetFeature( "F_UNITY_LIT", 1 );
 		BindSurface( material, asset, input );
+		litMaterials.Add( material );
+		if ( probeTexture is not null ) BindProbes( material );
 		if ( !uvSets )
 			material.Set( "g_flUnityMetallicScale", input.Floats.GetValueOrDefault( "_Metallic", 1 ) );
 

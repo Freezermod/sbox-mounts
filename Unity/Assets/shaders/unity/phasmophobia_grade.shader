@@ -24,11 +24,14 @@ public struct PhasmophobiaGrade : IPostProcess
 		{
 			float extent = min( 0.42, PhasmRadius * 0.5 / depth );
 			float2 scale = extent * float2( g_vViewportSize.y / g_vViewportSize.x, 1 );
-			float2 direction = float2( 1, 0 );
+			// Stable per-pixel stratification breaks up repeated silhouettes.
+			float noise = frac( 52.9829189 * frac( dot( floor( i.Position.xy ), float2( 0.06711056, 0.00583715 ) ) ) );
+			float angle = 6.2831853 * noise;
+			float2 direction = float2( cos( angle ), sin( angle ) );
 			float3 bounce = 0;
 			[unroll] for ( int tap = 0; tap < 12; ++tap )
 			{
-				float2 offset = scale * direction * ((tap + 1.0) / 12);
+				float2 offset = scale * direction * ((tap + 0.5) / 12);
 				direction = float2( -0.73737 * direction.x - 0.67549 * direction.y,
 					0.67549 * direction.x - 0.73737 * direction.y );
 				float2 sampleUv = uv + offset;
@@ -36,12 +39,17 @@ public struct PhasmophobiaGrade : IPostProcess
 				float3 ray = i.WorldPosition( sampleUv ) - position;
 				float distanceSq = max( dot( ray, ray ), 0.01 );
 				float cosine = saturate( dot( ray, normal ) * rsqrt( distanceSq ) );
-				float weight = cosine * saturate( 1 - distanceSq / (PhasmRadius * PhasmRadius) );
+				// Reject samples across large depth steps and intervening geometry.
+				float visibility = saturate( 1 - abs( i.Depth( sampleUv ) - depth ) / PhasmRadius );
+				float midDepth = i.Depth( uv + 0.5 * offset );
+				visibility *= saturate( 1 - max( 0, min( depth, i.Depth( sampleUv ) ) - midDepth ) * 4 / PhasmRadius );
+				float weight = cosine * visibility * saturate( 1 - distanceSq / (PhasmRadius * PhasmRadius) );
 				// Filter the source patch and limit the influence of tiny emitters.
 				float3 patch = max( g_tPostSceneColor.SampleLevel( g_sTrilinearClamp, sampleUv, 1 + tap * 0.33 ).rgb, 0 );
 				bounce += weight * patch / (1 + max( patch.r, max( patch.g, patch.b ) ));
 			}
-			colour += bounce * (PhasmGrade.z / 12);
+			// Limit the contribution where the receiving surface is dark.
+			colour += min( bounce * (PhasmGrade.z / 12), colour * PhasmGrade.z );
 		}
 
 		if ( PhasmGrade.w > 0 )

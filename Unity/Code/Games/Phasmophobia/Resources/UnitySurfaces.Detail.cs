@@ -111,7 +111,7 @@ internal sealed partial class UnitySurfaces
 					var (offset, size) = levels[first + mip.Level];
 					if ( mip.Data.Length != size || payload.Offset + offset > stream.Length - size )
 						throw new IOException( $"Invalid Unity texture mip in {payload.Path}" );
-					stream.Position = payload.Offset + offset;
+					if ( stream.Position != payload.Offset + offset ) stream.Position = payload.Offset + offset;
 					stream.ReadExactly( mip.Data );
 				}
 			} ).Finish();

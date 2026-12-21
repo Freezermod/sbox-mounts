@@ -33,9 +33,35 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 		var root = new GameObject( true, Title );
 		root.AddComponent<MountedTextureQuality>().ScenePath = Path;
 		surfaces = new( Host.Content, ResourcePrefix, message => Log.Warning( message ) );
+		if ( !Application.IsHeadless )
+		{
+			try
+			{
+				if ( Host.ReadProbes( level ) is { } probes )
+				{
+					var texture = Texture.CreateVolume( ProbeVolume.Width, ProbeVolume.Width, probes.Depth, ImageFormat.RGBA16161616F )
+						.WithStaticUsage().WithData( probes.Pixels ).Finish();
+					if ( texture is { IsError: false } )
+					{
+						surfaces.SetProbes( probes, texture );
+						Host.PropSurfaces.GetValueOrDefault( level )?.SetProbes( probes, texture );
+					}
+				}
+			}
+			catch ( Exception error ) when ( error is IOException or InvalidDataException )
+			{
+				Log.Warning( $"Could not read {Title} probe lighting. {error.Message}" );
+			}
+		}
 		var builder = new SceneBuilder( this, scene, root, Host.MovableProps( level ), Host.MapParticles( level ) );
 		builder.Build();
 		surfaces.ClearMeshes();
+	}
+
+	internal void SetProbeScale( float scale )
+	{
+		surfaces?.SetProbeScale( scale );
+		Host.PropSurfaces.GetValueOrDefault( level )?.SetProbeScale( scale );
 	}
 
 	internal bool UpdateResolution( int limit )

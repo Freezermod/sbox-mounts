@@ -25,8 +25,8 @@ public sealed class MountedPostProcessing : Component, Component.ExecuteInEditor
 	[ConVar( "phasmophobia_pp_contrast", Help = "Multiplier on profile log contrast (0 off, 1 profile)." )]
 	public static float Contrast { get; set; } = 1;
 
-	[ConVar( "phasmophobia_pp_indirect", Help = "Screen-space diffuse bounce intensity (0 off, 0–2)." )]
-	public static float Indirect { get; set; } = 0.4f;
+	[ConVar( "phasmophobia_pp_indirect", Help = "Experimental screen-space diffuse bounce (0 off by default, 0–2)." )]
+	public static float Indirect { get; set; }
 	[ConVar( "phasmophobia_pp_indirect_radius", Help = "Maximum distance between visible surfaces for diffuse bounce in metres (0.5–6)." )]
 	public static float IndirectRadius { get; set; } = 3;
 
