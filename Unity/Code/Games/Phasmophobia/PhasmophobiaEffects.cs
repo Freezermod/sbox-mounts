@@ -230,7 +230,7 @@ internal sealed record PhasmophobiaEffect( string Action, Asset[] On, Asset[] Of
 			{
 				"Piano Interact Effects" or "Guitar Interact Effects" or "Zither" or "EDG_Guitar_A" or "Electric Guitar B EDG" or "Electric Guitar C EDG" => "Play",
 				_ when train => loops.Count > 0 ? "Train" : accent.Count > 1 ? "Whistle" : "Steam",
-				"InteractionCube" or "Tap Interaction" => "Tap",
+				_ when scene.Sinks.ContainsKey( id ) => "Tap",
 				"Showertap" or "Shower Effect" or "InteractObject" => "Shower",
 				"Radio Interacts" => "Radio",
 				"Phone TGL" or "Office Phone DIN" or "House Phone" => "Dial",

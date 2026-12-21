@@ -19,6 +19,7 @@ internal sealed partial class PhasmophobiaScene
 		{
 			const float units = UnityCoordinates.UnitsPerMeter;
 			var children = scene.Nodes.Keys.ToLookup( scene.Parent );
+			var basinByControl = scene.SinkPlanes().ToDictionary( x => x.Control );
 			var plumbing = scene.Renderers().Where( x => IsPlumbing( scene.Nodes[x.Data.Object].Name ) ).ToArray();
 			foreach ( var instance in particles )
 			{
@@ -64,9 +65,9 @@ internal sealed partial class PhasmophobiaScene
 					var (outlet, depth) = FindTapOutlet( nearby, emitter );
 					// Overlap the rim slightly so the stream joins the mesh even viewed from below.
 					start = UnityCoordinates.Position( outlet + NVector3.UnitY * 0.002f );
-					var basin = children[parent].FirstOrDefault( child => scene.Nodes[child].Name == "SinkWater" );
+					var sink = children[parent].FirstOrDefault( basinByControl.ContainsKey );
 					if ( float.IsFinite( depth ) ) drop = depth + 0.005f;
-					else if ( basin != 0 ) drop = Math.Clamp( start.z / units - scene.World( basin ).Matrix.Translation.Y, 0.1f, 0.5f );
+					else if ( sink != 0 ) drop = Math.Clamp( start.z / units - scene.World( basinByControl[sink].Data.Object ).Matrix.Translation.Y, 0.06f, 0.6f );
 				}
 				var speed = shower ? source.StartSpeed.Mean : TapSpeed( source );
 				var down = -speed * direction.z;
@@ -92,7 +93,8 @@ internal sealed partial class PhasmophobiaScene
 			foreach ( var (renderer, reference) in plumbing )
 			{
 				var world = scene.World( renderer.Object ).Matrix;
-				if ( NVector3.DistanceSquared( world.Translation, emitter ) > 1.75f * 1.75f ||
+				// The mesh pivot may be at the far end of a countertop.
+				if ( NVector3.DistanceSquared( world.Translation, emitter ) > 3 * 3 ||
 					Content.Resolve( scene.File, reference, UnityClass.Mesh ) is not { } asset || ReadMesh( asset ) is not { } mesh ) continue;
 				var batched = renderer.PartCount > 0;
 				nearby.Add( (mesh, batched ? renderer.FirstPart : 0, batched ? renderer.PartCount : mesh.Parts.Length,
@@ -123,35 +125,46 @@ internal sealed partial class PhasmophobiaScene
 
 		void BuildBasins()
 		{
-			var children = scene.Nodes.Keys.ToLookup( scene.Parent );
-			var plumbing = scene.Renderers().Where( x => IsPlumbing( scene.Nodes[x.Data.Object].Name ) ).ToArray();
-			foreach ( var (renderer, reference) in scene.SinkPlanes() )
+			var renderers = scene.Renderers().ToArray();
+			foreach ( var (id, target, renderer, reference) in scene.SinkPlanes() )
 			{
-				var siblings = children[scene.Parent( renderer.Object )];
-				var target = siblings.FirstOrDefault( id => scene.Nodes[id].Name == "Target" );
-				var tap = siblings.FirstOrDefault( taps.ContainsKey );
-				if ( target == 0 || tap == 0 ||
+				if ( !controls.TryGetValue( id, out var control ) || renderer.Materials.Length == 0 ||
+					Content.Resolve( scene.File, renderer.Materials[0], UnityClass.Material ) is not { } material ||
 					Content.Resolve( scene.File, reference, UnityClass.Mesh ) is not { } asset || ReadMesh( asset ) is not { } mesh ) continue;
 
-				var flow = taps[tap];
 				var world = scene.World( renderer.Object ).Matrix;
-				var full = UnityCoordinates.Position( scene.World( target ).Matrix.Translation ).z;
-				if ( full <= flow.Bottom || full >= flow.WorldPosition.z ) continue;
-				var geometry = new UnityGeometry();
-				// Some tap prefabs tilt the placeholder plane with the sink.
-				// Keep its footprint but level the water so the high edge stays inside.
-				world.M12 = world.M32 = 0;
-				world.M42 = flow.Bottom / UnityCoordinates.UnitsPerMeter;
+				var full = scene.World( target ).Matrix.Translation.Y;
+				var start = world.Translation.Y;
+				if ( !float.IsFinite( full - start ) || full <= start ) continue;
+				var fixture = scene.Parent( scene.Parent( id ) );
+				var plumbing = renderers.Where( x => x.Data.Object != renderer.Object &&
+					(IsPlumbing( scene.Nodes[x.Data.Object].Name ) || IsInFixture( x.Data.Object, fixture )) ).ToArray();
 				var nearby = PlumbingMeshes( plumbing, world.Translation );
-				var rim = UnityTapOutlet.BasinRim( mesh, world, full / UnityCoordinates.UnitsPerMeter, nearby );
-				geometry.AddBasin( Surfaces.BasinFilm(), world.Translation, rim );
-				if ( !geometry.HasGeometry ) continue;
-				var plane = new GameObject( root, true, "Sink water" );
-				Attach( plane, geometry, $"basin_{tap}", false, ModelRenderer.ShadowRenderType.Off );
-				flow.Surface = plane.GetComponent<ModelRenderer>();
-				flow.Surface.Enabled = false;
-				flow.Rise = full - flow.Bottom;
+				var rims = UnityTapOutlet.BasinRims( mesh, world, start, full, nearby );
+				var profile = rims.SelectMany( x => x ).Select( UnityCoordinates.Position ).ToArray();
+				if ( !profile.Any( x => x.LengthSquared > 0 ) ) continue;
+				if ( Surfaces.Water( material, out _, basin: true ) is not { } water ) continue;
+				var basin = UnityGeometry.BuildBasin( $"{host.ResourcePrefix}/basin_{id}.vmdl", water, profile, rims[0].Length );
+				host.models.Add( basin.Model );
+				var plane = new GameObject( root, true, "Sink water" ) { LocalPosition = UnityCoordinates.Position( world.Translation ) };
+				var surface = plane.AddComponent<ModelRenderer>();
+				surface.Model = basin.Model;
+				surface.RenderType = ModelRenderer.ShadowRenderType.Off;
+				surface.Enabled = false;
+				var flow = taps.Values.FirstOrDefault( x => x.Control == control ) ?? control.GameObject.AddComponent<MountedTapStream>();
+				flow.Control = control;
+				flow.Surface = surface;
+				flow.Profile = profile;
+				flow.PointsPerRim = rims[0].Length;
+				flow.Rise = (full - start) * UnityCoordinates.UnitsPerMeter;
 			}
+		}
+
+		bool IsInFixture( long id, long fixture )
+		{
+			for ( ; id != 0; id = scene.Parent( id ) )
+				if ( id == fixture ) return true;
+			return false;
 		}
 
 		// Use short, faint streaks behind the spray to keep the shower cone readable.
@@ -180,10 +193,14 @@ public sealed class MountedTapStream : Component
 	[Property] public ParticleEffect Spray { get; set; }
 	[Property] public ModelRenderer Surface { get; set; }
 	[Property] public GameObject[] Splashes { get; set; } = [];
-	[Property] public float Bottom { get; set; }
-	[Property] public float Rise { get; set; }
 	[Property] public float Speed { get; set; }
+	[Property] public Vector3[] Profile { get; set; } = [];
+	[Property] public int PointsPerRim { get; set; }
+	[Property] public float Rise { get; set; }
 
+	Mesh mesh;
+	BBox bounds;
+	Vector3 rest;
 	float fill;
 	bool flowing;
 
@@ -193,13 +210,28 @@ public sealed class MountedTapStream : Component
 		if ( !Surface.IsValid() || (running == flowing && (!running || fill >= 1)) ) return;
 		flowing = running;
 		// A closed tap stops the waves but leaves the plug in place.
-		if ( running ) fill = Math.Min( fill + Time.Delta / 8, 1 );
-		var height = Rise * fill;
+		if ( running && fill < 1 )
+		{
+			if ( mesh is null )
+			{
+				var water = Surface.Model?.Materials.FirstOrDefault();
+				if ( water is null || PointsPerRim < 3 || Profile.Length < PointsPerRim ) return;
+				rest = Surface.LocalPosition;
+				var basin = UnityGeometry.BuildBasin( $"phasmophobia/basin_{Surface.Id}.vmdl", water, Profile, PointsPerRim );
+				Surface.Model = basin.Model;
+				mesh = basin.Mesh;
+				bounds = basin.Bounds;
+			}
+			fill = Math.Min( fill + Time.Delta / 8, 1 );
+			UnityGeometry.UpdateBasin( mesh, Profile, PointsPerRim, fill, bounds );
+		}
 		Surface.Enabled = fill > 0;
-		Surface.LocalPosition = Vector3.Up * height;
-		Surface.Attributes.Set( "UnityImpact", new Vector4( WorldPosition.x, WorldPosition.y, UnityCoordinates.UnitsPerMeter, running ? 1 : 0 ) );
-		if ( Spray.IsValid() ) Spray.Lifetime = Math.Max( 0.01f, (WorldPosition.z - Bottom - height) / Speed );
+		Surface.LocalPosition = rest + Vector3.Up * (Rise * fill);
+		var impact = Spray.IsValid() ? WorldPosition : Surface.WorldPosition;
+		Surface.Attributes.Set( "UnityImpact", new Vector4( impact.x, impact.y, UnityCoordinates.UnitsPerMeter, running && Spray.IsValid() ? 1 : 0 ) );
+		var waterline = Surface.WorldPosition.z;
+		if ( Spray.IsValid() ) Spray.Lifetime = Math.Max( 0.01f, (WorldPosition.z - waterline) / Speed );
 		foreach ( var splash in Splashes )
-			if ( splash.IsValid() ) splash.WorldPosition = splash.WorldPosition.WithZ( Bottom + height + 0.03f );
+			if ( splash.IsValid() ) splash.WorldPosition = splash.WorldPosition.WithZ( waterline + 0.03f );
 	}
 }

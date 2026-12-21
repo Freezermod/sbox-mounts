@@ -14,7 +14,7 @@ internal sealed class UnitySurfaces( Workspace content, string prefix, Action<st
 	readonly Dictionary<(Asset?, Asset?), Material> materials = [];
 	readonly Dictionary<(Asset Asset, int Slice), (Texture Texture, int Usage, string Name)> textures = [];
 	readonly Dictionary<Asset, UnityMesh> meshes = [];
-	readonly Dictionary<Asset, (Material Material, Color Deep)> waters = [];
+	readonly Dictionary<(Asset Asset, bool Basin), (Material Material, Color Deep)> waters = [];
 	readonly HashSet<Material> mappedEmission = [];
 
 	public UnityMesh Mesh( Asset asset )
@@ -60,20 +60,9 @@ internal sealed class UnitySurfaces( Workspace content, string prefix, Action<st
 		return materials[(source, baked)] = material;
 	}
 
-	Material basinFilm;
-	public Material BasinFilm()
+	public Material Water( Asset asset, out Color deep, bool basin = false )
 	{
-		if ( basinFilm is not null ) return basinFilm;
-		basinFilm = Sandbox.Material.Create( $"{prefix}/water/basin_film", Shader );
-		basinFilm.SetFeature( "F_TRANSLUCENT", 1 );
-		basinFilm.SetFeature( "F_DOUBLE_SIDED", 1 );
-		basinFilm.Set( "g_vUnityTint", Vector4.Zero );
-		return basinFilm;
-	}
-
-	public Material Water( Asset asset, out Color deep )
-	{
-		if ( waters.TryGetValue( asset, out var existing ) )
+		if ( waters.TryGetValue( (asset, basin), out var existing ) )
 		{
 			deep = existing.Deep;
 			return existing.Material;
@@ -83,38 +72,37 @@ internal sealed class UnitySurfaces( Workspace content, string prefix, Action<st
 		if ( !input.Colors.TryGetValue( "_ShalowColor", out var shallow ) ||
 			!input.Colors.TryGetValue( "_DeepColor", out var body ) ||
 			content.Resolve( asset.File, input.Textures.GetValueOrDefault( "_WaterNormal" ).Texture, UnityClass.Texture2D ) is not { } normal ||
-			content.Resolve( asset.File, input.Textures.GetValueOrDefault( "_Foam" ).Texture, UnityClass.Texture2D ) is not { } foam ||
-			Texture( normal ) is not { Texture: { IsError: false } bump, Usage: var usage, Name: var normalName } ||
-			Texture( foam ).Texture is not { IsError: false } froth ) return null;
+			Texture( normal ) is not { Texture: { IsError: false } bump, Usage: var usage, Name: var normalName } ) return null;
 
 		var material = Sandbox.Material.Create( $"{prefix}/water/{asset.File.Name}/{asset.Id}", "shaders/unity/phasmophobia_water.shader" );
 		if ( material is not { IsError: false } ) return null;
 		float Value( string key, float fallback ) => input.Floats.GetValueOrDefault( key, fallback );
-		// The lake and ocean carry both legacy colour fields and the newer
-		// shoreline gradient. Keep the authored body colour for deep water.
-		var mid = input.Colors.GetValueOrDefault( "_WaterMidwaterTint", body );
-		var depthTint = input.Colors.GetValueOrDefault( "_WaterDepthTint", body );
-		shallow = input.Colors.GetValueOrDefault( "_WaterShorelineTint", shallow );
-		body = System.Numerics.Vector4.Lerp( body, depthTint, 0.35f );
-		static Vector4 Linear( System.Numerics.Vector4 c, float opacity ) =>
-			new( MathF.Pow( c.X, 2.2f ), MathF.Pow( c.Y, 2.2f ), MathF.Pow( c.Z, 2.2f ), opacity );
-		var deepTint = Linear( body, Value( "_WaterOpacity", 0.42f ) );
+		static Vector4 ColorValue( System.Numerics.Vector4 c ) =>
+			new( MathF.Pow( Math.Max( 0, c.X ), 2.2f ), MathF.Pow( Math.Max( 0, c.Y ), 2.2f ), MathF.Pow( Math.Max( 0, c.Z ), 2.2f ), c.W );
+		static Vector4 Tiling( TextureBinding binding ) => new( binding.Scale.X, binding.Scale.Y, binding.Offset.X, binding.Offset.Y );
+		var deepTint = ColorValue( body );
 		deep = new Color( deepTint.x, deepTint.y, deepTint.z );
-		material.Set( "g_vMid", Linear( mid, 1 ) );
+		material.Set( "g_vDeep", deepTint );
+		material.Set( "g_vShallow", ColorValue( shallow ) );
 		material.Set( "g_tWaterNormal", bump );
-		material.Set( "g_tFoam", froth );
-		// Unity DXT5nm stores X in alpha and leaves red white.
+		material.Set( "g_vNormalUv", Tiling( input.Textures["_WaterNormal"] ) );
+		var foam = input.Textures.GetValueOrDefault( "_Foam" );
+		if ( content.Resolve( asset.File, foam.Texture, UnityClass.Texture2D ) is { } foamAsset &&
+			Texture( foamAsset ).Texture is { IsError: false } froth )
+		{
+			material.Set( "g_tFoam", froth );
+			material.Set( "g_vFoamUv", Tiling( foam ) );
+			material.Set( "g_flFoamTexture", 1f );
+		}
 		material.Set( "g_flNormalAlpha", usage == 3 || normalName == "SmallWaves" ? 1f : 0f );
 		material.Set( "g_flUnitsPerMeter", UnityCoordinates.UnitsPerMeter );
-		material.Set( "g_vShallow", Linear( shallow, Value( "_WaterOpacityShoreline", 0.25f ) ) );
-		material.Set( "g_vDeep", deepTint );
-		material.Set( "g_vFlow", new Vector4( Value( "_WaterHorizontalNormalTilingX", 10 ), Value( "_WaterHorizontalNormalTilingY", 10 ),
-			Value( "_WaterHorizontalNormalFlowSpeed", 0.5f ), Value( "_WaterHorizontalNormalFlowStrength", 0.4f ) ) );
-		material.Set( "g_vOptics", new Vector4( Value( "_WaterDepth", 1.6f ) * UnityCoordinates.UnitsPerMeter,
-			Value( "_WaterReflectionFresnelStrength", 0.07f ), Value( "_WaterSpecular", 0.1f ), Value( "_WaterReflectionWobble", 0.015f ) ) );
-		material.Set( "g_vShore", new Vector4( Value( "_FoamShorelineTilingX", 10 ), Value( "_FoamShorelineTilingY", 10 ),
-			Value( "_FoamShorelineFlowSpeed", 0.2f ), Value( "_FoamShorelineColorStrength", 0.5f ) * Value( "_FoamShorelineEnable", 0 ) ) );
-		waters[asset] = (material, deep);
+		material.Set( "g_vOptics", new Vector4( Value( "_NormalScale", 1 ), Value( "_Distortion", 0 ),
+			Value( basin ? "_WaterMetallic" : "_WaterSpecular", 0.04f ), Value( "_WaterSmoothness", 1 ) ) );
+		material.Set( "g_vDepthFalloff", new Vector4( Value( "_WaterDepth", 1.6f ), Value( "_WaterFalloff", -1.8f ),
+			Value( "_FoamDepth", 1.4f ), Value( "_FoamFalloff", -4 ) ) );
+		material.Set( "g_vAppearance", new Vector4( basin ? Value( "_Opacity", 0.574f ) : 1, Value( "_FoamSpecular", 0 ),
+			Value( "_FoamSmoothness", 0 ), basin ? 1 : 0 ) );
+		waters[(asset, basin)] = (material, deep);
 		return material;
 	}
 
@@ -278,10 +266,19 @@ internal sealed class UnitySurfaces( Workspace content, string prefix, Action<st
 			tint = new( text.X, text.Y, text.Z, tint.W );
 		if ( flame && input.Colors.TryGetValue( "_TintColour", out var fire ) )
 		{
+			var offset = input.Colors.GetValueOrDefault( "_Offset" );
+			var noiseScale = 0f;
 			if ( content.Resolve( asset.File, FindTexture( "_NoiseTexture" ).Texture, UnityClass.Texture2D ) is { } noise &&
 				Texture( noise ).Texture is { IsError: false } noiseTexture )
+			{
 				material.Set( "g_tUnityFlameNoise", noiseTexture );
-			material.Set( "g_vUnityFlame", new Vector4( fire.X, fire.Y, fire.Z, input.Floats.GetValueOrDefault( "_FlameFlickerSpeed", 0.1f ) ) );
+				noiseScale = input.Floats.GetValueOrDefault( "_NoiseScale", 1 );
+			}
+			material.Set( "g_vUnityFlame", new Vector4( fire.X, fire.Y, fire.Z, 1 ) );
+			material.Set( "g_vUnityFlameMotion", new Vector4( offset.X, offset.Y,
+				input.Floats.GetValueOrDefault( "_FlameFlickerSpeed", 0.1647059f ), noiseScale ) );
+			material.Set( "g_flUnityFlameWorldScale", input.Floats.GetValueOrDefault( "_Localspacenoise", 1 ) == 0
+				? 1 / UnityCoordinates.UnitsPerMeter : 0 );
 		}
 		if ( graph && input.Colors.TryGetValue( "_Base_Color_Tint", out var baseTint ) )
 			tint = new( baseTint.X, baseTint.Y, baseTint.Z, tint.W );

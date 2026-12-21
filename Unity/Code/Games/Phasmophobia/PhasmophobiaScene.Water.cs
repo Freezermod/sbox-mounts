@@ -35,25 +35,87 @@ internal sealed partial class PhasmophobiaScene
 		bool TryPlaceWater( UnityScene.Renderer renderer, ObjectRef reference, NMatrix world )
 		{
 			if ( TryPlaceFountain( renderer, reference, world ) ) return true;
-			if ( renderer.Materials.Length != 1 ||
-				Content.Resolve( scene.File, renderer.Materials[0], UnityClass.Material ) is not { } material || !IsWaterMaterial( material ) ||
-				Content.Resolve( scene.File, reference, UnityClass.Mesh ) is not { } asset || ReadMesh( asset ) is not { } mesh )
-				return false;
+			var materials = renderer.Materials.Select( reference => Content.Resolve( scene.File, reference, UnityClass.Material ) ).ToArray();
+			if ( !materials.Any( asset => asset is { } material && IsWaterMaterial( material ) ) ||
+				Content.Resolve( scene.File, reference, UnityClass.Mesh ) is not { } source || ReadMesh( source ) is not { } mesh ) return false;
 
-			var axis = UnityCoordinates.Direction( NVector3.TransformNormal( NVector3.UnitX, world ) ).WithZ( 0 );
-			if ( axis.LengthSquared < 0.001f ) return false;
-			var rotation = Rotation.LookAt( axis.Normal );
-			var inverse = rotation.Inverse;
 			var batched = renderer.PartCount > 0;
 			var matrix = batched ? NMatrix.Identity : world;
-			var vertices = mesh.Positions.Select( point => inverse * UnityCoordinates.Position( NVector3.Transform( point, matrix ) ) ).ToArray();
 			var first = batched ? renderer.FirstPart : 0;
 			var count = batched ? Math.Min( renderer.PartCount, mesh.Parts.Length - first ) : mesh.Parts.Length;
+			var visual = new UnityGeometry();
+			var waterParts = new List<UnityMesh.Part>();
+			Color deep = default;
+			for ( var slot = 0; slot < count; slot++ )
+			{
+				var part = mesh.Parts[first + slot];
+				if ( materials[Math.Min( slot, materials.Length - 1 )] is { } asset && IsWaterMaterial( asset ) &&
+					Surfaces.Water( asset, out var tint ) is { } surface )
+				{
+					visual.AddVisual( mesh, part, surface, matrix, default );
+					waterParts.Add( part );
+					deep = tint;
+				}
+			}
+			if ( !visual.HasGeometry ) return false;
+
+			// Water in one slot must leave the neighboring dry parts on the
+			// usual visual and collision paths.
+			if ( waterParts.Count == count ) waterSurfaces.Add( renderer.Object );
+			else
+			{
+				var destination = Destination( renderer.Object, world, out var transform );
+				if ( batched ) transform = doors.TryGetValue( DoorOwner( renderer.Object ), out var door ) ? door.Inverse : NMatrix.Identity;
+				for ( var slot = 0; slot < count; slot++ )
+					if ( !waterParts.Contains( mesh.Parts[first + slot] ) )
+						destination.AddVisual( mesh, mesh.Parts[first + slot], RendererMaterial( renderer, slot ), transform, renderer.LightmapUv );
+			}
+
+			var name = scene.Nodes[renderer.Object].Name;
+			var plane = new GameObject( root, true, $"{name} surface" );
+			Attach( plane, visual, $"water_{renderer.Object}", true, ModelRenderer.ShadowRenderType.Off );
+			if ( WaterRectangle( mesh, waterParts, matrix, world ) is not { } footprint ) return true;
+
+			var (box, rotation) = footprint;
+			var width = Math.Min( box.Size.x, box.Size.y );
+			var ocean = width > 1000 * UnityCoordinates.UnitsPerMeter;
+			var waterObject = new GameObject( root, false, name )
+			{
+				LocalPosition = rotation * box.Center,
+				LocalRotation = rotation
+			};
+			var water = waterObject.AddComponent<WaterBody>();
+			water.Size = new Vector2( box.Size.x, box.Size.y );
+			water.Ocean = ocean;
+			water.Waves = false;
+			water.OverrideUnderwaterFogColor = true;
+			water.UnderwaterFogColor = deep;
+			waterObject.AddComponent<MountedWaterSurface>().Surface = plane.GetComponent<ModelRenderer>();
+			if ( ocean ) oceanElevation = waterObject.LocalPosition.z;
+			if ( ocean && scene.ViewDistance is > 0 and var viewDistance )
+			{
+				// A short camera far plane cuts the distant ocean off below the visible horizon.
+				var view = root.GetComponent<MountedOceanView>() ?? root.AddComponent<MountedOceanView>();
+				view.Distance = Math.Min( viewDistance * UnityCoordinates.UnitsPerMeter, 100000 );
+			}
+			// The source planes carry no fluid volume or bottom elevation.
+			water.Depth = ocean ? 2048 : Math.Clamp( width * 0.2f, 16, water.Depth );
+			waterObject.Enabled = true;
+			return true;
+		}
+
+		static (BBox Bounds, Rotation Rotation)? WaterRectangle( UnityMesh mesh, List<UnityMesh.Part> parts, NMatrix matrix, NMatrix world )
+		{
+			var axis = UnityCoordinates.Direction( NVector3.TransformNormal( NVector3.UnitX, world ) ).WithZ( 0 );
+			if ( axis.LengthSquared < 0.001f ) return null;
+			var rotation = Rotation.LookAt( axis.Normal );
+			var inverse = rotation.Inverse;
+			var vertices = mesh.Positions.Select( point => inverse * UnityCoordinates.Position( NVector3.Transform( point, matrix ) ) ).ToArray();
 			BBox? footprint = null;
 			var area = 0.0;
-			for ( var part = first; part < first + count; part++ )
+			foreach ( var part in parts )
 			{
-				var triangles = mesh.Triangles( mesh.Parts[part] );
+				var triangles = mesh.Triangles( part );
 				for ( var i = 0; i < triangles.Length; i += 3 )
 				{
 					var a = vertices[triangles[i]];
@@ -64,54 +126,11 @@ internal sealed partial class PhasmophobiaScene
 					area += Math.Abs( Vector3.Cross( b - a, c - a ).z ) * 0.5;
 				}
 			}
-			// A native finite WaterBody has a rectangular footprint. Check that
-			// adopting the bounds will not flood gaps or an irregular shoreline.
-			if ( footprint is not { } box || box.Size.z > 0.5f || box.Size.x < 1 || box.Size.y < 1 ) return false;
+			// A finite WaterBody has a rectangular footprint. Preserve the
+			// render mesh even when a rectangle would flood the shoreline.
+			if ( footprint is not { } box || box.Size.z > 0.5f || box.Size.x < 1 || box.Size.y < 1 ) return null;
 			var rectangle = (double)box.Size.x * box.Size.y;
-			if ( Math.Abs( area - rectangle ) > rectangle * 0.01 ) return false;
-
-			var name = scene.Nodes[renderer.Object].Name;
-			var width = Math.Min( box.Size.x, box.Size.y );
-			var ocean = name.Contains( "Ocean", StringComparison.OrdinalIgnoreCase ) &&
-				width > 1000 * UnityCoordinates.UnitsPerMeter;
-			var waterObject = new GameObject( root, false, name )
-			{
-				LocalPosition = rotation * box.Center,
-				LocalRotation = rotation
-			};
-			var water = waterObject.AddComponent<WaterBody>();
-			water.Size = new Vector2( box.Size.x, box.Size.y );
-			water.Ocean = ocean;
-			// Keep the water volume for swimming, splashes and buoyancy. The
-			// authored surface is a flat mesh with animated normals.
-			if ( width > 10 * UnityCoordinates.UnitsPerMeter && Surfaces.Water( material, out var deep ) is { } surface )
-			{
-				var geometry = new UnityGeometry();
-				for ( var part = first; part < first + count; part++ )
-					geometry.AddVisual( mesh, mesh.Parts[part], surface, matrix, default );
-				if ( geometry.HasGeometry )
-				{
-					var plane = new GameObject( root, true, $"{name} surface" );
-					Attach( plane, geometry, $"water_{renderer.Object}", true, ModelRenderer.ShadowRenderType.Off );
-					water.Waves = false;
-					water.OverrideUnderwaterFogColor = true;
-					water.UnderwaterFogColor = deep;
-					waterObject.AddComponent<MountedWaterSurface>().Surface = plane.GetComponent<ModelRenderer>();
-				}
-			}
-			if ( ocean ) oceanElevation = waterObject.LocalPosition.z;
-			if ( ocean && scene.ViewDistance is > 0 and var viewDistance )
-			{
-				// A short camera far plane cuts the distant ocean off below the visible horizon.
-				var view = root.GetComponent<MountedOceanView>() ?? root.AddComponent<MountedOceanView>();
-				view.Distance = Math.Min( viewDistance * UnityCoordinates.UnitsPerMeter, 100000 );
-			}
-			// The source planes carry no fluid depth. Use shallower volumes for pools,
-			// the engine's default limit for finite water and a deeper ocean volume.
-			water.Depth = ocean ? 2048 : Math.Clamp( width * 0.2f, 16, water.Depth );
-			waterObject.Enabled = true;
-			waterSurfaces.Add( renderer.Object );
-			return true;
+			return Math.Abs( area - rectangle ) <= rectangle * 0.01 ? (box, rotation) : null;
 		}
 
 		bool IsWaterMaterial( Asset asset )

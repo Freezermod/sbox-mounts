@@ -15,6 +15,7 @@ internal sealed class UnityScene
 	public readonly record struct Node( string Name, int Layer, bool Active, string Tag );
 	public readonly record struct Placement( long Parent, Matrix4x4 Local, NQuaternion Rotation );
 	public readonly record struct Renderer( long Id, long Object, bool Enabled, bool CastsShadows, bool ShadowsOnly, ObjectRef[] Materials, int FirstPart, int PartCount, int Lightmap, NVector4 LightmapUv );
+	public readonly record struct Sink( ObjectRef Plane, ObjectRef Target, ObjectRef Renderer );
 	public readonly record struct ParticleRenderer( Renderer Renderer, int Mode, ObjectRef Mesh );
 	public readonly record struct Skin( Renderer Renderer, ObjectRef Mesh, ObjectRef RootBone, ObjectRef[] Bones );
 	public readonly record struct Environment( NVector4 AmbientSky, ObjectRef Sun, float Reflections );
@@ -75,6 +76,8 @@ internal sealed class UnityScene
 		.Select( camera => camera.Far ).DefaultIfEmpty().Max();
 	public IReadOnlyDictionary<long, Behaviour> Behaviours => behaviours;
 	public Dictionary<long, ObjectEntry> Cloth { get; } = [];
+	public Dictionary<long, Sink> Sinks { get; } = [];
+	public HashSet<long> CameraFacing { get; } = [];
 	public IEnumerable<Collider> Colliders => colliders.Where( x => World( x.Object ).Active );
 
 	public Dictionary<long, UnityAudio.Switch> NeonClicks { get; } = [];
@@ -97,11 +100,19 @@ internal sealed class UnityScene
 	}
 
 	// The water plane starts inactive and is raised by the sink controller.
-	public IEnumerable<(Renderer Data, ObjectRef Mesh)> SinkPlanes()
+	public IEnumerable<(long Control, long Target, Renderer Data, ObjectRef Mesh)> SinkPlanes()
 	{
-		foreach ( var data in renderers )
-			if ( Nodes[data.Object].Name == "SinkWater" && filters.TryGetValue( data.Object, out var mesh ) && mesh.Id != 0 )
-				yield return (data, mesh);
+		if ( Sinks.Count == 0 ) yield break;
+		var byId = renderers.ToDictionary( x => x.Id );
+		foreach ( var (control, sink) in Sinks )
+		{
+			var plane = TransformOwner( sink.Plane );
+			var target = TransformOwner( sink.Target );
+			if ( target != 0 && World( control ).Active && sink.Renderer.File == 0 &&
+				byId.TryGetValue( sink.Renderer.Id, out var renderer ) && renderer.Object == plane &&
+				filters.TryGetValue( plane, out var mesh ) && mesh.Id != 0 )
+				yield return (control, target, renderer, mesh);
+		}
 	}
 
 	public IEnumerable<Skin> SkinnedRenderers( bool includeInactive = false )
@@ -238,6 +249,14 @@ internal sealed class UnityScene
 					reader.Align();
 					var script = workspace.ScriptName( file, reader.Reference() );
 					if ( enabled && script == "Candle" ) candles[id] = obj;
+					if ( enabled && script == "FaceCamera" ) CameraFacing.Add( obj );
+					if ( enabled && script == "Sink" )
+					{
+						reader.SkipBlob();
+						if ( entry.Offset + entry.Size - reader.BaseStream.Position >= 36 )
+							Sinks[obj] = new( reader.Reference(), reader.Reference(), reader.Reference() );
+						break;
+					}
 					if ( enabled && script == "LightPulse" )
 					{
 						reader.SkipBlob();

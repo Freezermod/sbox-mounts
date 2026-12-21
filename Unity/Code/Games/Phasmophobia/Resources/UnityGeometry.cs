@@ -123,25 +123,47 @@ internal sealed class UnityGeometry
 				(surface.Indices[i + 1], surface.Indices[i + 2]) = (surface.Indices[i + 2], surface.Indices[i + 1]);
 	}
 
-	// A fan fitted to the inside of the bowl. UV.x measures distance
-	// from the edge so the film can fade cleanly against the ceramic.
-	public void AddBasin( Material material, NVector3 center, NVector3[] rim )
+	public static (Model Model, Mesh Mesh, BBox Bounds) BuildBasin( string path, Material material, Vector3[] profile, int rimSize )
 	{
-		var surface = new Surface( material );
-		surfaces.Add( material, surface );
-		MapVertex Vertex( NVector3 point, float edge ) => new()
+		var bounds = new BBox( Vector3.Zero, Vector3.Zero );
+		foreach ( var point in profile ) bounds = bounds.AddPoint( point );
+		var mesh = new Mesh( material ) { Bounds = bounds };
+		var vertices = new MapVertex[rimSize + 1];
+		var indices = new int[rimSize * 3];
+		BasinVertices( vertices, profile, rimSize, 0, bounds );
+		for ( var i = 0; i < rimSize; i++ )
 		{
-			Position = UnityCoordinates.Position( point ), Normal = Vector3.Up,
-			Tangent = new Vector4( 1, 0, 0, 1 ), TextureUv = new Vector4( edge, 0, 0, 0 )
-		};
-		surface.Vertices.Add( Vertex( center, 1 ) );
-		for ( var i = 0; i < rim.Length; i++ )
-		{
-			surface.Vertices.Add( Vertex( rim[i], 0 ) );
-			surface.Indices.Add( 0 );
-			surface.Indices.Add( i + 1 );
-			surface.Indices.Add( (i + 1) % rim.Length + 1 );
+			indices[i * 3 + 1] = i + 1;
+			indices[i * 3 + 2] = (i + 1) % rimSize + 1;
 		}
+		mesh.CreateVertexBuffer<MapVertex>( vertices.Length, vertices.AsSpan() );
+		mesh.CreateIndexBuffer( indices.Length, indices );
+		return (Model.Builder.WithName( path ).WithViewBounds( bounds ).AddMesh( mesh ).Create(), mesh, bounds);
+	}
+
+	public static void UpdateBasin( Mesh mesh, Vector3[] profile, int rimSize, float fill, BBox bounds )
+	{
+		Span<MapVertex> vertices = stackalloc MapVertex[rimSize + 1];
+		BasinVertices( vertices, profile, rimSize, fill, bounds );
+		mesh.SetVertexBufferData( vertices );
+	}
+
+	static void BasinVertices( Span<MapVertex> vertices, Vector3[] profile, int rimSize, float fill, BBox bounds )
+	{
+		var last = profile.Length / rimSize - 1;
+		var sample = fill * last;
+		var first = (int)sample;
+		var next = Math.Min( first + 1, last );
+		vertices[0] = Vertex( Vector3.Zero );
+		for ( var i = 0; i < rimSize; i++ )
+			vertices[i + 1] = Vertex( Vector3.Lerp( profile[first * rimSize + i], profile[next * rimSize + i], sample - first ) );
+
+		MapVertex Vertex( Vector3 point ) => new()
+		{
+			Position = point, Normal = Vector3.Up, Tangent = new Vector4( 1, 0, 0, 1 ),
+			TextureUv = new Vector4( (point.x - bounds.Mins.x) / Math.Max( 0.001f, bounds.Size.x ),
+				(point.y - bounds.Mins.y) / Math.Max( 0.001f, bounds.Size.y ), 0, 0 ), Color = Color32.White
+		};
 	}
 
 	public void AddTerrain( UnityTerrain terrain, Material material, NVector3 origin,

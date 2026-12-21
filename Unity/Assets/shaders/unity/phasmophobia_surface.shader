@@ -69,8 +69,9 @@ float4 g_vUnitySplits < Default4( 0, 0, 0, 0 ); >;
 float4 g_vUnityWaterPan < Default4( 0, 0, 0, 0 ); >;
 float g_flUnityFlow < Attribute( "UnityFlow" ); Default( 1 ); >;
 Texture2D g_tUnityFlameNoise < SrgbRead( false ); >;
-float4 g_vUnityImpact < Attribute( "UnityImpact" ); Default4( 0, 0, 0, 0 ); >;
 float4 g_vUnityFlame < Default4( 0, 0, 0, 0 ); >;
+float4 g_vUnityFlameMotion < Default4( 0, 0, 0, 0 ); >;
+float g_flUnityFlameWorldScale < Default( 0 ); >;
 float4 g_vUnityMaskUv < Default4( 1, 1, 0, 0 ); >;
 float4 g_vUnityDye < Default4( 0, 0, 0, 0 ); >;
 float g_flUnityPanel < Default( 0 ); >;
@@ -112,42 +113,20 @@ float g_flAlphaCutoff < Default( 0.5 ); >;
 	}
 	float2 uv = baseUv * g_vUnityUv.xy + g_vUnityUv.zw;
 #if S_TRANSLUCENT
-	// A basin is a thin, alpha-blended film. Use only local illumination
-	// and leave the opaque scene (including the drain) in the colour buffer.
-	if ( g_vUnityImpact.z > 0 )
-	{
-		Material film = Material::Init( i );
-		float2 delta = (film.WorldPosition.xy - g_vUnityImpact.xy) / g_vUnityImpact.z;
-		float r = max( length( delta ), 0.001 );
-		float phase = r * 145 - g_flTime * 21;
-		float amplitude = exp( -9 * r ) * g_vUnityImpact.w;
-		float wave = sin( phase ) * amplitude;
-		film.Normal = normalize( float3( delta / r * wave * 0.28, 1 ) );
-		film.Roughness = 0.24;
-		CombinerInput input = ShadingModelStandard::MaterialToCombinerInput( film );
-		LightingTerms_t lit = InitLightingTerms();
-		ComputeDirectLighting( lit, input );
-		float3 highlight = min( lit.vSpecular.rgb, lit.vDiffuse.rgb * 0.45 );
-		float3 water = lit.vDiffuse.rgb * float3( 0.045, 0.065, 0.075 ) + highlight;
-		// At grazing angles the waterline and the fronts of the
-		// expanding rings catch more light than the flat centre.
-		float3 view = normalize( g_vCameraPositionWs - film.WorldPosition );
-		float grazing = pow( 1 - saturate( dot( film.Normal, view ) ), 3 );
-		float crest = smoothstep( 0.65, 1, cos( phase ) ) * amplitude;
-		float edge = 1 - smoothstep( 0, 0.07, baseUv.x );
-		float opacity = 0.065 + 0.16 * grazing + 0.24 * crest + 0.1 * edge;
-		return float4( water, opacity * smoothstep( 0, 0.025, baseUv.x ) );
-	}
 	if ( g_vUnityFlame.w > 0 )
 	{
-		// Unity quad UVs increase from the wick towards the tip. Anchor the
-		// lower half and let the bend travel up the flame with a phase lag.
-		float height = smoothstep( 0.46, 0.96, uv.y );
-		float phase = 0.48 * g_flTime / g_vUnityFlame.w + dot( i.vPositionWithOffsetWs.xy, float2( 0.13, 0.07 ) );
-		float2 noise = g_tUnityFlameNoise.Sample( g_sWrap, uv * 0.35 + float2( phase * 0.034, phase * 0.11 ) ).rg;
-		float bend = sin( phase - 3.5 * height ) + 0.45 * sin( phase * 1.63 - 5 * height );
-		uv += height * ((noise - 0.5) * float2( 0.05, 0.024 ) + float2( 0.031 * bend, 0 ));
-		uv = saturate( uv );
+		float2 flameUv = baseUv;
+		if ( g_vUnityFlameMotion.w != 0 )
+		{
+			float3 world = i.vPositionWithOffsetWs + g_vHighPrecisionLightingOffsetWs.xyz;
+			float2 noiseUv = g_flUnityFlameWorldScale > 0 ? float2( -world.y, world.z ) * g_flUnityFlameWorldScale : baseUv;
+			noiseUv = noiseUv * g_vUnityFlameMotion.w - float2( 0, g_flTime * g_vUnityFlameMotion.z );
+			float2 bend = g_tUnityFlameNoise.Sample( g_sWrap, noiseUv ).rg - g_vUnityFlameMotion.xy;
+			flameUv += bend * (baseUv.y * baseUv.y);
+		}
+		float4 sprite = g_tColor.Sample( g_sWrap, flameUv );
+		clip( sprite.a - 0.5 );
+		return float4( sprite.rgb * g_vUnityFlame.rgb, sprite.a );
 	}
 #endif
 	float4 color = g_tColor.Sample( g_sWrap, uv ) * g_vUnityTint;
@@ -217,11 +196,6 @@ float g_flAlphaCutoff < Default( 0.5 ); >;
 	m.Roughness = max( 0.08, m.Roughness );
 #if S_TRANSLUCENT
 	m.Opacity = color.a;
-	if ( g_vUnityFlame.w > 0 )
-	{
-		float phase = 0.55 * g_flTime / g_vUnityFlame.w + dot( i.vPositionWithOffsetWs.xy, float2( 0.13, 0.07 ) );
-		m.Emission = color.rgb * g_vUnityFlame.rgb * (1 + 0.07 * sin( phase ) + 0.035 * sin( phase * 2.7 ));
-	}
 #endif
 #if S_UNITY_LIGHTMAP
 	m.Emission += color.rgb * g_tUnityLightmap.Sample( g_sClamp, i.vUnityLightmapUv ).rgb;

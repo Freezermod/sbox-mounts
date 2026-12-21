@@ -1,7 +1,6 @@
-// HEADER: Description = "Phasmophobia lake and ocean";
+// HEADER: Description = "Phasmophobia sink, lake and ocean water";
 #include "sbox/pass.slangh"
 Mode( Forward );
-Mode( Depth, "depth_only.shader" );
 #include "sbox/common_features.slangh"
 #include "sbox/shared.slangh"
 
@@ -34,66 +33,70 @@ Texture2D g_tWaterNormal < SrgbRead( false ); >;
 Texture2D g_tFoam < SrgbRead( false ); >;
 Texture2D g_tScene < Attribute( "FrameBufferCopyTexture" ); SrgbRead( false ); >;
 float4 g_vCopy < Attribute( "FrameBufferCopyRectangle" ); Default4( 0, 0, 1, 1 ); >;
-float4 g_vShallow < Default4( 0.04, 0.02, 0.01, 0.25 ); >;
-float4 g_vMid < Default4( 0.01, 0.04, 0.04, 1 ); >;
-float4 g_vDeep < Default4( 0.01, 0.02, 0.01, 0.42 ); >;
-float4 g_vFlow < Default4( 10, 10, 0.5, 0.4 ); >;
-float4 g_vOptics < Default4( 66, 0.069, 0.03, 0.015 ); >;
-float4 g_vShore < Default4( 10, 10, 0.2, 0.5 ); >;
+float4 g_vShallow < Default4( 0.08, 0.05, 0.03, 1 ); >;
+float4 g_vDeep < Default4( 0.01, 0.02, 0.01, 1 ); >;
+float4 g_vNormalUv < Default4( 1, 1, 0, 0 ); >;
+float4 g_vFoamUv < Default4( 1, 1, 0, 0 ); >;
+float4 g_vOptics < Default4( 1, 0, 0.04, 1 ); >;
+float4 g_vDepthFalloff < Default4( 1.6, -1.8, 1.4, -4 ); >;
+float4 g_vAppearance < Default4( 1, 0, 0, 0 ); >;
+float4 g_vUnityImpact < Attribute( "UnityImpact" ); Default4( 0, 0, 0, 0 ); >;
 float g_flNormalAlpha < Default( 0 ); >;
+float g_flFoamTexture < Default( 0 ); >;
 float g_flUnitsPerMeter < Default( 41.34 ); >;
 
-float2 Ripple( float2 uv )
+float3 Ripple( float2 uv )
 {
 	float4 texel = g_tWaterNormal.Sample( g_sTrilinearWrap, uv );
-	return float2( lerp( texel.r, texel.a, g_flNormalAlpha ), texel.g ) * 2 - 1;
+	float2 slope = float2( lerp( texel.r, texel.r * texel.a, g_flNormalAlpha ), texel.g ) * 2 - 1;
+	float z = sqrt( 1 - saturate( dot( slope, slope ) ) );
+	return float3( slope * g_vOptics.x, lerp( 1, z, saturate( g_vOptics.x ) ) );
 }
 
 [shader( "pixel" )] float4 MainPs( PixelInput i ) : SV_Target0
 {
 	Material m = Material::Init( i );
-	float2 metres = float2( -m.WorldPosition.y, m.WorldPosition.x ) / g_flUnitsPerMeter;
-	float2 uv = metres * (0.05 * g_vFlow.xy);
-	float phase = g_flTime * g_vFlow.z;
-	float2 wave = Ripple( uv + phase * float2( 0.041, 0.026 ) )
-	            + Ripple( uv.yx * 1.73 + phase * float2( -0.03, 0.052 ) ).yx;
-	// SmallWaves has a narrow range around neutral. Preserve the fine
-	// normals under a moving flashlight even when the sky probe is dark.
-	float2 slope = wave * (g_vFlow.w * 1.1);
-	m.Normal = normalize( float3( slope, 1 ) );
-	m.Roughness = lerp( 0.23, 0.13, saturate( g_vOptics.z ) );
+	float2 uv = i.vTextureCoords.xy * g_vNormalUv.xy + g_vNormalUv.zw;
+	float3 a = Ripple( uv + g_flTime * float2( -0.03, 0 ) );
+	float3 b = Ripple( uv + g_flTime * float2( 0.04, 0.04 ) );
+	float3 wave = normalize( float3( a.xy * b.z + b.xy * a.z, a.z * b.z ) );
+	if ( g_vUnityImpact.z > 0 && g_vUnityImpact.w > 0 )
+	{
+		float2 delta = (m.WorldPosition.xy - g_vUnityImpact.xy) / g_vUnityImpact.z;
+		float r = max( length( delta ), 0.001 );
+		wave.xy += delta / r * (0.16 * exp( -9 * r ) * sin( r * 145 - g_flTime * 21 ));
+	}
+	m.Normal = normalize( m.WorldTangentU * wave.x + m.WorldTangentV * wave.y + m.Normal * wave.z );
 
-	float column = max( m.WorldPosition.z - Depth::GetWorldPosition( i.vPositionSs.xy ).z, 0 );
-	// An empty depth buffer is open water. Only form foam at a real
-	// intersection, never against the sky or a coplanar depth sample.
-	float depth = column > 0.05 && Depth::Get( i.vPositionSs.xy ) > 0 ? saturate( column / max( g_vOptics.x, 1 ) ) : 1;
-	float4 tint = lerp( g_vShallow, g_vDeep, depth );
-	tint.rgb = lerp( g_vMid.rgb, g_vDeep.rgb, smoothstep( 0.1, 1, depth ) );
-	tint.rgb = lerp( g_vShallow.rgb, tint.rgb, smoothstep( 0, 0.055, depth ) );
-	float2 screen = CalculateViewportUv( i.vPositionSs.xy );
-	float2 bent = saturate( screen + m.Normal.xy * (g_vOptics.w * depth) );
+	float2 pixel = i.vPositionSs.xy;
+	float sceneDepth = Depth::Get( pixel );
+	float metres = sceneDepth > 0 ? abs( Depth::Linearize( Depth::Normalize( sceneDepth ), pixel ) - Depth::Linearize( i.vPositionSs.z, pixel ) ) / g_flUnitsPerMeter : 10000;
+	float shallow = saturate( pow( max( metres + g_vDepthFalloff.x, 0.001 ), g_vDepthFalloff.y ) );
+	float foam = 0;
+	if ( g_flFoamTexture > 0 )
+	{
+		float2 foamUv = i.vTextureCoords.xy * g_vFoamUv.xy + g_vFoamUv.zw + g_flTime * float2( -0.01, 0.01 );
+		foam = g_tFoam.Sample( g_sTrilinearWrap, foamUv ).r * saturate( pow( max( metres + g_vDepthFalloff.z, 0.001 ), g_vDepthFalloff.w ) );
+	}
+
+	float2 screen = CalculateViewportUv( pixel );
+	float2 bent = saturate( screen + wave.xy * g_vOptics.y * shallow );
 	if ( Depth::Get( bent * g_vViewportSize + g_vViewportOffset ) > i.vPositionSs.z ) bent = screen;
 	float3 bottom = g_tScene.SampleLevel( g_sBilinearClamp, bent * g_vCopy.zw, 0 ).rgb;
-
-	float2 shoreUv = metres * g_vShore.xy * 0.05 + wave * 0.035 + g_flTime * g_vShore.z * 0.08;
-	float foam = g_tFoam.Sample( g_sTrilinearWrap, shoreUv ).r;
-	foam = smoothstep( 0.72, 0.98, foam ) * g_vShore.w * (1 - smoothstep( 0, 0.045, depth )) * 0.22;
-	float luminance = dot( tint.rgb, float3( 0.2126, 0.7152, 0.0722 ) );
-	float3 muted = lerp( luminance.xxx, tint.rgb, 0.28 ) * 0.68;
-	m.Albedo = lerp( muted, float3( 0.3, 0.32, 0.31 ), foam );
+	m.Albedo = lerp( lerp( g_vDeep.rgb, g_vShallow.rgb, shallow ), 1, foam );
+	m.Metalness = g_vAppearance.w > 0 ? saturate( g_vOptics.z ) : 0;
+	m.Roughness = max( 0.08, 1 - saturate( lerp( g_vOptics.w, g_vAppearance.z, foam ) ) );
 	CombinerInput input = ShadingModelStandard::MaterialToCombinerInput( m );
 	LightingTerms_t lighting = InitLightingTerms();
 	ComputeDirectLighting( lighting, input );
 	CalculateIndirectLighting( lighting, input );
-	float3 lit = m.Albedo * (lighting.vDiffuse.rgb + lighting.vIndirectDiffuse.rgb);
+	float3 water = m.Albedo * (lighting.vDiffuse.rgb + lighting.vIndirectDiffuse.rgb);
 	float3 view = normalize( g_vCameraPositionWs - m.WorldPosition );
-	float grazing = pow( 1 - saturate( dot( view, m.Normal ) ), 5 );
+	float specular = g_vAppearance.w > 0 ? 0.04 : max( 0.02, g_vOptics.z );
+	specular = saturate( lerp( specular, g_vAppearance.y, foam ) );
+	float fresnel = specular + (1 - specular) * pow( 1 - saturate( dot( view, m.Normal ) ), 5 );
 	float3 reflected = EnvMap::From( m.WorldPosition, m.ScreenPosition, m.Normal, m.Roughness.xx );
-	// Leave some of the real framebuffer visible.
-	float opacity = saturate( tint.a + 0.35 * depth + foam );
-	float3 water = lit + reflected * (g_vOptics.y + 0.14 * grazing) + lighting.vSpecular.rgb * max( g_vOptics.z, 0.22 );
+	water += min( lighting.vSpecular.rgb, 4 ) + reflected * fresnel;
 	if ( g_bFogEnabled ) water = Fog::Apply( m.WorldPosition, m.ScreenPosition.xy, water );
-	float refraction = (1 - opacity) * 0.55;
-	float alpha = opacity + refraction;
-	return float4( (bottom * refraction + water * opacity) / max( alpha, 0.001 ), alpha );
+	return float4( lerp( water, bottom, shallow * (1 - fresnel) ), saturate( g_vAppearance.x ) );
 }

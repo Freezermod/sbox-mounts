@@ -376,9 +376,7 @@ internal sealed partial class PhasmophobiaScene
 
 		bool TryPlaceFixtureRenderer( UnityScene.Renderer renderer, ObjectRef reference, NMatrix world )
 		{
-			// The candle sprite is a vertical Unity quad. Rotate about its
-			// centre so it cannot vanish when viewed along its authored edge.
-			if ( renderer.PartCount == 0 && renderer.Materials.Length == 1 &&
+			if ( renderer.PartCount == 0 && scene.CameraFacing.Contains( scene.Parent( renderer.Object ) ) && renderer.Materials.Length == 1 &&
 				RendererMaterial( renderer, 0 ).GetVector4( "g_vUnityFlame" ).w > 0 &&
 				NMatrix.Decompose( world, out var size, out _, out var center ) )
 			{

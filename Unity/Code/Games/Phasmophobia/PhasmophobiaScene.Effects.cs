@@ -92,7 +92,7 @@ internal sealed partial class PhasmophobiaScene
 				control.OffSamples = input.Off.Select( x => Path( x, false ) ).ToArray();
 				control.Loops = input.Loops.Select( x => Path( x, true ) ).ToArray();
 				if ( input.Action == "Blind" ) (control.OnSamples, control.OffSamples) = (control.OffSamples, control.OnSamples);
-				control.Toggle = input.Action is "Turn" or "Tilt" or "Laptop" or "Vise" || input.Breaker || input.Off.Length > 0 || input.Loops.Length > 0;
+				control.Toggle = scene.Sinks.ContainsKey( id ) || input.Action is "Turn" or "Tilt" or "Laptop" or "Vise" || input.Breaker || input.Off.Length > 0 || input.Loops.Length > 0;
 				if ( input.Action is "Whistle" or "Steam" ) control.Toggle = false;
 				controls[id] = control;
 				if ( input.ShakeObject != 0 ) generatorEngines[input.ShakeObject] = control;

@@ -33,62 +33,95 @@ internal static class UnityTapOutlet
 		return nearest;
 	}
 
-	// Intersect the actual porcelain with a horizontal slice just below
-	// the full mark. Each spoke stops at the first wall it encounters.
-	public static NVector3[] BasinRim( UnityMesh plane, Matrix4x4 world, float full,
+	// The prefab's fill mesh bounds the water. Intersect the surrounding
+	// porcelain at each fill height to follow stepped and tapered bowls.
+	public static NVector3[][] BasinRims( UnityMesh plane, Matrix4x4 world, float start, float full,
 		List<(UnityMesh Mesh, int First, int Count, Matrix4x4 Transform)> nearby )
 	{
 		var center = world.Translation;
-		var slice = new NVector3( center.X, full - 0.003f, center.Z );
-		var edges = new List<(NVector2 Start, NVector2 End)>();
+		var origin = new NVector3( center.X, 0, center.Z );
+		var footprint = new List<(NVector2 Start, NVector2 End)>();
+		foreach ( var part in plane.Parts )
+		{
+			var triangles = plane.Triangles( part );
+			for ( var i = 0; i < triangles.Length; i += 3 )
+			{
+				var a = Project( NVector3.Transform( plane.Positions[triangles[i]], world ) - origin );
+				var b = Project( NVector3.Transform( plane.Positions[triangles[i + 1]], world ) - origin );
+				var c = Project( NVector3.Transform( plane.Positions[triangles[i + 2]], world ) - origin );
+				footprint.Add( (a, b) );
+				footprint.Add( (b, c) );
+				footprint.Add( (c, a) );
+			}
+		}
+		var trianglesInBowl = new List<(NVector3 A, NVector3 B, NVector3 C)>();
 		foreach ( var (mesh, first, count, transform) in nearby )
 		for ( var part = first; part < Math.Min( first + count, mesh.Parts.Length ); part++ )
 		{
 			var indices = mesh.Triangles( mesh.Parts[part] );
-			NVector3 Point( int index ) => NVector3.Transform( mesh.Positions[indices[index]], transform ) - slice;
+			NVector3 Point( int index ) => NVector3.Transform( mesh.Positions[indices[index]], transform ) - origin;
 			for ( var i = 0; i < indices.Length; i += 3 )
 			{
 				var a = Point( i );
 				var b = Point( i + 1 );
 				var c = Point( i + 2 );
-				if ( (a.Y < 0) == (b.Y < 0) && (a.Y < 0) == (c.Y < 0) ) continue;
-				// Put the lone vertex on one side of the cut first.
-				if ( (a.Y < 0) == (b.Y < 0) ) (a, c) = (c, a);
-				else if ( (a.Y < 0) == (c.Y < 0) ) (a, b) = (b, a);
-				edges.Add( (Cut( a, b ), Cut( a, c )) );
+				if ( Math.Min( a.Y, Math.Min( b.Y, c.Y ) ) > full || Math.Max( a.Y, Math.Max( b.Y, c.Y ) ) < start ) continue;
+				trianglesInBowl.Add( (a, b, c) );
 			}
 		}
 
-		var extent = NVector3.Zero;
-		foreach ( var p in plane.Positions ) extent = NVector3.Max( extent, NVector3.Abs( p ) );
-		var rim = new NVector3[64];
-		for ( var i = 0; i < rim.Length; i++ )
+		var rays = new NVector2[64];
+		for ( var i = 0; i < rays.Length; i++ )
 		{
-			var (sin, cos) = MathF.SinCos( MathF.Tau * i / rim.Length );
-			// Use an inset rounded rectangle where the source bowl is open
-			// or batched into unrelated room geometry.
-			var rounded = MathF.Pow( MathF.Pow( cos, 6 ) + MathF.Pow( sin, 6 ), -1f / 6 );
-			var offset = NVector3.TransformNormal( new NVector3( extent.X * cos, 0, extent.Z * sin ), world ) * (rounded * 0.91f);
-			var ray = new NVector2( offset.X, offset.Z );
-			var fraction = 1f;
-			foreach ( var (start, end) in edges )
-			{
-				var line = end - start;
-				var denominator = Cross( ray, line );
-				if ( Math.Abs( denominator ) < 1e-9f ) continue;
-				var along = Cross( start, ray ) / denominator;
-				var t = Cross( start, line ) / denominator;
-				if ( along is >= 0 and <= 1 && t > 0.15f && t < fraction ) fraction = t;
-			}
-			rim[i] = center + offset * (fraction * 0.99f);
+			var (sin, cos) = MathF.SinCos( MathF.Tau * i / rays.Length );
+			var direction = new NVector2( cos, sin );
+			var extent = 0f;
+			foreach ( var (a, b) in footprint ) extent = Math.Max( extent, Intersect( direction, a, b ) );
+			rays[i] = direction * extent;
 		}
-		return rim;
+
+		var rims = new NVector3[9][];
+		for ( var level = 0; level < rims.Length; level++ )
+		{
+			var height = start + (full - start) * level / (rims.Length - 1);
+			var cut = height - 0.001f;
+			var edges = new List<(NVector2 Start, NVector2 End)>();
+			foreach ( var (a, b, c) in trianglesInBowl )
+			{
+				var first = a;
+				var second = b;
+				var third = c;
+				if ( (a.Y < cut) == (b.Y < cut) && (a.Y < cut) == (c.Y < cut) ) continue;
+				if ( (a.Y < cut) == (b.Y < cut) ) (first, third) = (third, first);
+				else if ( (a.Y < cut) == (c.Y < cut) ) (first, second) = (second, first);
+				edges.Add( (Slice( first, second, cut ), Slice( first, third, cut )) );
+			}
+			var rim = rims[level] = new NVector3[rays.Length];
+			for ( var i = 0; i < rim.Length; i++ )
+			{
+				var ray = rays[i];
+				var reach = 1f;
+				foreach ( var (a, b) in edges )
+				{
+					var distance = Intersect( ray, a, b );
+					if ( distance > 0.08f && distance < reach ) reach = distance;
+				}
+				var offset = ray * reach * 0.995f;
+				rim[i] = new( offset.X, 0, offset.Y );
+			}
+		}
+		return rims;
 
 		static float Cross( NVector2 a, NVector2 b ) => a.X * b.Y - a.Y * b.X;
-		static NVector2 Cut( NVector3 a, NVector3 b )
+		static NVector2 Project( NVector3 p ) => new( p.X, p.Z );
+		static NVector2 Slice( NVector3 a, NVector3 b, float height ) => Project( NVector3.Lerp( a, b, (height - a.Y) / (b.Y - a.Y) ) );
+		static float Intersect( NVector2 ray, NVector2 a, NVector2 b )
 		{
-			var p = NVector3.Lerp( a, b, a.Y / (a.Y - b.Y) );
-			return new( p.X, p.Z );
+			var line = b - a;
+			var denominator = Cross( ray, line );
+			if ( Math.Abs( denominator ) < 1e-9f ) return 0;
+			var along = Cross( a, ray ) / denominator;
+			return along is >= 0 and <= 1 ? Cross( a, line ) / denominator : 0;
 		}
 	}
 

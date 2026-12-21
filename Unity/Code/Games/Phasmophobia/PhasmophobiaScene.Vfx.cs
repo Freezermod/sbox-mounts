@@ -286,7 +286,6 @@ internal sealed partial class PhasmophobiaScene
 					}
 					var stream = taps[source.Object] = obj.AddComponent<MountedTapStream>();
 					stream.Control = control;
-					stream.Bottom = impacts[source.Object].z;
 					stream.Spray = native;
 					stream.Speed = speed;
 				}
