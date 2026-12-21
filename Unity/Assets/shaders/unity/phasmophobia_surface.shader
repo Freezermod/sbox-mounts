@@ -139,7 +139,7 @@ float g_flAlphaCutoff < Default( 0.5 ); >;
 		float crest = smoothstep( 0.65, 1, cos( phase ) ) * amplitude;
 		// The source mesh has ordinary UVs. Its visible edge comes from
 		// the intersection with the bowl, not a radial UV gradient.
-		return float4( water, 0.065 + 0.16 * grazing + 0.24 * crest );
+		return float4( water, 0.10 + 0.16 * grazing + 0.24 * crest );
 	}
 	if ( g_vUnityFlame.w > 0 )
 	{

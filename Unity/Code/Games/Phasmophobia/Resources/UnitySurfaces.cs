@@ -320,6 +320,12 @@ internal sealed class UnitySurfaces( Workspace content, string prefix, Action<st
 		}
 		// Without a scene-color blur, use translucent glass and a fallback opacity for untextured panes.
 		if ( blurGlass && colorTexture is not { IsError: false } ) tint.W = Math.Min( tint.W, 0.35f );
+		// The window atlas also covers opaque wooden frames. Only the
+		// transparent panes have opposing faces with different alpha UVs.
+		var window = input.Keywords.Contains( "_SURFACE_TYPE_TRANSPARENT" ) &&
+			diffuse.Name?.EndsWith( "Window Frames_AlbedoTransparency", StringComparison.OrdinalIgnoreCase ) == true;
+		// Split opacity between the two faces, respecting lower authored opacity.
+		if ( window ) tint.W *= Math.Clamp( input.Floats.GetValueOrDefault( "_Opacity", 0.5f ), 0, 0.5f );
 		material.Set( "g_vUnityTint", new Vector4( tint.X, tint.Y, tint.Z, tint.W ) );
 		var pbr = FindTexture( "_MetallicGlossMap", "_Metallic_Map", "_MetallicGloss", "_MetallicSmoothness", "_Metallic_Texture_Array", "_Metallic", "_SpecularGlossMap", "_SpecGlossMap" );
 		var pbrAsset = content.Resolve( asset.File, pbr.Texture, UnityClass.Texture2D ) ??
@@ -331,9 +337,11 @@ internal sealed class UnitySurfaces( Workspace content, string prefix, Action<st
 			var isRoughness = IsRoughness( pbrName );
 			material.Set( "g_tUnityPbr", pbrTexture );
 			// Legacy specular slots also hold converted metallic/smoothness
-			// maps. A true specular map supplies gloss in alpha, not metal in red.
+			// maps. The M/AO/G convention packs metal in red, occlusion
+			// in green and gloss in alpha, including the washroom mirrors.
 			var specular = pbr == FindTexture( "_SpecularGlossMap", "_SpecGlossMap" ) &&
-				!pbrName.Contains( "MetallicSmoothness", StringComparison.OrdinalIgnoreCase );
+				!pbrName.Contains( "MetallicSmoothness", StringComparison.OrdinalIgnoreCase ) &&
+				!pbrName.EndsWith( "_m_ao_g", StringComparison.OrdinalIgnoreCase );
 			material.Set( "g_flUnityPbrMode", isRoughness ? 2f : specular ? 3f : 1f );
 			material.Set( "g_flUnityMetalness", 0f );
 		}
@@ -363,7 +371,7 @@ internal sealed class UnitySurfaces( Workspace content, string prefix, Action<st
 			material.Set( "g_flAlphaCutoff", Math.Clamp( input.Floats.GetValueOrDefault( foliage ? "_Alpha_Cutoff" : "_Cutoff", 0.5f ), 0, 1 ) );
 		}
 		if ( translucent ) material.SetFeature( "F_TRANSLUCENT", 1 );
-		if ( !fountain && (flame || foliage || (input.Floats.TryGetValue( "_Cull", out var cull ) && cull == 0)) ) material.SetFeature( "F_DOUBLE_SIDED", 1 );
+		if ( !fountain && (flame || foliage || window || (input.Floats.TryGetValue( "_Cull", out var cull ) && cull == 0)) ) material.SetFeature( "F_DOUBLE_SIDED", 1 );
 	}
 
 	void BindEmission( Material material, Asset asset, SurfaceAsset input )
