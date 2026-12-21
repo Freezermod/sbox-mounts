@@ -139,8 +139,10 @@ internal sealed partial class PhasmophobiaScene
 				// clips the submerged edges as the plane moves toward its target.
 				var geometry = new UnityGeometry();
 				world.Translation = NVector3.Zero;
+				var source = Content.Resolve( scene.File, renderer.Materials.FirstOrDefault(), UnityClass.Material );
+				var film = Surfaces.BasinFilm( source );
 				foreach ( var part in mesh.Parts )
-					geometry.AddVisual( mesh, part, Surfaces.BasinFilm(), world, default );
+					geometry.AddVisual( mesh, part, film, world, default );
 				if ( !geometry.HasGeometry ) continue;
 				var plane = new GameObject( root, true, "Sink water" )
 				{
@@ -152,7 +154,7 @@ internal sealed partial class PhasmophobiaScene
 				var flow = taps.Values.FirstOrDefault( x => x.Control == control ) ?? control.GameObject.AddComponent<MountedTapStream>();
 				flow.Control = control;
 				flow.Surface = surface;
-				if ( renderer.Materials.Length > 0 && Content.Resolve( scene.File, renderer.Materials[0], UnityClass.Material ) is { } water )
+				if ( source is { } water )
 					flow.DirtyWaterPath = $"mount://{host.Host.Ident}/{SinkWaterLoader.ResourcePath( water )}.vmat";
 				flow.Travel = UnityCoordinates.Position( travel );
 				flow.Rest = plane.LocalPosition;

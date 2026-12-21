@@ -61,8 +61,17 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 	}
 
 	Material basinFilm;
-	public Material BasinFilm()
+	readonly Dictionary<Asset, Material> cleanBasins = [];
+	public Material BasinFilm( Asset? source )
 	{
+		if ( source is { } asset )
+		{
+			if ( cleanBasins.TryGetValue( asset, out var existing ) ) return existing;
+			var path = $"{prefix}/water/clean/{asset.File.Name}/{asset.Id}";
+			if ( SinkWater( asset, path, true ) is { } clean )
+				return cleanBasins[asset] = clean;
+		}
+		// Fall back to the procedural film if the authored wave texture is missing.
 		if ( basinFilm is not null ) return basinFilm;
 		basinFilm = Sandbox.Material.Create( $"{prefix}/water/basin_film", Shader );
 		basinFilm.SetFeature( "F_TRANSLUCENT", 1 );
@@ -72,7 +81,7 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 	}
 
 	// The scene serializes the event material on the moving plane even for clean taps.
-	public Material SinkEventMaterial( Asset asset, string path )
+	public Material SinkWater( Asset asset, string path, bool clean )
 	{
 		try
 		{
@@ -80,11 +89,11 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 			if ( content.Resolve( asset.File, saved.Shader, UnityClass.Shader ) is not { } shader ||
 				content.ShaderName( shader ) != "Water for Sinks" ) return null;
 			var input = ShaderProperties.Read( shader ).Resolve( saved );
-			return CreateWater( asset, input, true, path, out _ );
+			return CreateWater( asset, input, true, path, out _, clean );
 		}
 		catch ( Exception error ) when ( error is IOException or InvalidDataException )
 		{
-			warn( $"Skipping sink event material {asset.Id}. {error.Message}" );
+			warn( $"Skipping sink material {asset.Id}. {error.Message}" );
 			return null;
 		}
 	}
@@ -99,7 +108,7 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 		return CreateWater( asset, SurfaceAsset.Read( asset ), false, $"{prefix}/water/{asset.File.Name}/{asset.Id}", out deep );
 	}
 
-	Material CreateWater( Asset asset, SurfaceAsset input, bool basin, string path, out Color deep )
+	Material CreateWater( Asset asset, SurfaceAsset input, bool basin, string path, out Color deep, bool clean = false )
 	{
 		deep = default;
 		if ( !input.Colors.TryGetValue( "_ShalowColor", out var shallow ) ||
@@ -107,7 +116,7 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 			content.Resolve( asset.File, input.Textures.GetValueOrDefault( "_WaterNormal" ).Texture, UnityClass.Texture2D ) is not { } normal ||
 			Texture( normal ) is not { Texture: { IsError: false } bump, Usage: var usage, Name: var normalName } ) return null;
 
-		var material = Sandbox.Material.Create( path, "shaders/unity/phasmophobia_water.shader" );
+		var material = Sandbox.Material.Create( path, clean ? "shaders/unity/phasmophobia_basin.shader" : "shaders/unity/phasmophobia_water.shader" );
 		if ( material is not { IsError: false } ) return null;
 		float Value( string key, float fallback ) => input.Floats.GetValueOrDefault( key, fallback );
 		static Vector4 ColorValue( System.Numerics.Vector4 c ) =>
@@ -115,10 +124,21 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 		static Vector4 Tiling( TextureBinding binding ) => new( binding.Scale.X, binding.Scale.Y, binding.Offset.X, binding.Offset.Y );
 		var deepTint = ColorValue( body );
 		deep = new Color( deepTint.x, deepTint.y, deepTint.z );
-		material.Set( "g_vDeep", deepTint );
 		material.Set( "g_vShallow", ColorValue( shallow ) );
 		material.Set( "g_tWaterNormal", bump );
 		material.Set( "g_vNormalUv", Tiling( input.Textures["_WaterNormal"] ) );
+		material.Set( "g_flNormalAlpha", usage == 3 || normalName == "SmallWaves" ? 1f : 0f );
+		if ( clean )
+		{
+			material.SetFeature( "F_TRANSLUCENT", 1 );
+			material.SetFeature( "F_DOUBLE_SIDED", 1 );
+			material.Set( "g_flNormalScale", Value( "_NormalScale", 1 ) );
+			material.Set( "g_flWaterDepth", Value( "_WaterDepth", 1.6f ) * UnityCoordinates.UnitsPerMeter );
+			material.Set( "g_flSmoothness", Value( "_WaterSmoothness", 1 ) );
+			material.Set( "g_flOpacity", Value( "_Opacity", 1 ) );
+			return material;
+		}
+		material.Set( "g_vDeep", deepTint );
 		var foam = input.Textures.GetValueOrDefault( "_Foam" );
 		if ( content.Resolve( asset.File, foam.Texture, UnityClass.Texture2D ) is { } foamAsset &&
 			Texture( foamAsset ).Texture is { IsError: false } froth )
@@ -127,7 +147,6 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 			material.Set( "g_vFoamUv", Tiling( foam ) );
 			material.Set( "g_flFoamTexture", 1f );
 		}
-		material.Set( "g_flNormalAlpha", usage == 3 || normalName == "SmallWaves" ? 1f : 0f );
 		material.Set( "g_flUnitsPerMeter", UnityCoordinates.UnitsPerMeter );
 		material.Set( "g_vOptics", new Vector4( Value( "_NormalScale", 1 ), Value( "_Distortion", 0 ),
 			Value( basin ? "_WaterMetallic" : "_WaterSpecular", 0.04f ), Value( "_WaterSmoothness", 1 ) ) );
@@ -135,7 +154,7 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 			Value( "_FoamDepth", 1.4f ), Value( "_FoamFalloff", -4 ) ) );
 		material.Set( "g_vAppearance", new Vector4( basin ? Value( "_Opacity", 1 ) : 1, Value( "_FoamSpecular", 0 ),
 			Value( "_FoamSmoothness", 0 ), basin ? 1 : 0 ) );
-		waters[asset] = (material, deep);
+		if ( !basin ) waters[asset] = (material, deep);
 		return material;
 	}
 
@@ -479,7 +498,7 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 			{
 				var name = $"{prefix}/textures/{asset.File.Name}/{asset.Id}";
 				if ( slice != 0 ) name += $"/slice_{slice}";
-				var limit = Math.Min( TextureLimit(), detailedNormals.Contains( asset ) ? 2048 : 1024 );
+				var limit = Math.Min( TextureLimit(), textureSizes.GetValueOrDefault( asset, 1024 ) );
 				return textures[key] = (Upload( input, name, limit ), input.Usage, input.Name);
 			}
 		}

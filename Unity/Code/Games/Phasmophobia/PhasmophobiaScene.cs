@@ -68,7 +68,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 		public void Build()
 		{
 			collisionMask = Content.PlayerCollisionMask();
-			Surfaces.SelectNormalDetail( scene, objects, PhasmophobiaMount.NormalBudgetMb );
+			Surfaces.SelectDetail( scene, objects );
 			PrepareInteractions();
 			PrepareBreakers();
 			PlaceProps();
@@ -579,7 +579,14 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 					light.ShadowHardness = input.ShadowMode == 1 ? 1f : 0.45f;
 				// Unity serializes inspector colours in sRGB. SceneLight consumes linear RGB.
 				light.LightColor = LightTint( input.Color );
-				light.Intensity = input.Intensity * (controlled && input.Kind != 1 && input.Cookie.Id == 0 ? 1.25f : 1f);
+				// Native attenuation saturates at roughly 100 units. Move the
+				// near clamp to one Unity metre. Scaling both coefficients
+				// keeps the inverse-square tail and range cutoff unchanged.
+				const float ratio = 100f / UnityCoordinates.UnitsPerMeter;
+				const float scale = ratio * ratio;
+				if ( light is SpotLight spot ) spot.Attenuation = scale;
+				if ( light is PointLight point ) point.Attenuation = scale;
+				light.Intensity = input.Intensity * (input.Kind == 1 ? 1 : scale);
 				if ( input.Kind != 1 && scene.LightPulses.TryGetValue( id, out var pulse ) )
 				{
 					var flicker = lamp.AddComponent<MountedLightPulse>();
@@ -700,8 +707,21 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 				occlusion.Radius = (int)(UnityCoordinates.UnitsPerMeter * 0.45f);
 				occlusion.Intensity = 0.8f;
 				var tone = exposure.AddComponent<Tonemapping>();
-				tone.Mode = Tonemapping.TonemappingMode.HableFilmic;
+				var profile = host.Host.DesktopProfile;
+				tone.Mode = profile?.Aces == true ? Tonemapping.TonemappingMode.ACES : Tonemapping.TonemappingMode.HableFilmic;
 				tone.AutoExposureEnabled = false;
+				if ( profile is null ) return;
+				// Fixed exposure compensation is ignored when automatic exposure
+				// is off. Use the desktop profile's EV as a linear gain instead.
+				if ( profile.PostExposure != 0 )
+					exposure.AddComponent<ColorAdjustments>().Brightness = MathF.Pow( 2, profile.PostExposure );
+				if ( profile.BloomIntensity > 0 )
+				{
+					var bloom = exposure.AddComponent<Bloom>();
+					bloom.Strength = profile.BloomIntensity;
+					bloom.Threshold = profile.BloomThreshold;
+					bloom.Scatter = profile.Scatter;
+				}
 			}
 		}
 

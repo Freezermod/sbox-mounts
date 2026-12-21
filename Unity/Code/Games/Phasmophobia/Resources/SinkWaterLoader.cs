@@ -15,6 +15,6 @@ internal sealed class SinkWaterLoader( Asset asset ) : ResourceLoader<Phasmophob
 	protected override object Load()
 	{
 		var surfaces = new UnitySurfaces( Host.Content, Path, message => Log.Warning( message ) );
-		return surfaces.SinkEventMaterial( asset, Path );
+		return surfaces.SinkWater( asset, Path, false );
 	}
 }

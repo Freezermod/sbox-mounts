@@ -13,8 +13,11 @@ namespace UnityMount.Phasmophobia;
 
 public sealed partial class PhasmophobiaMount : BaseGameMount
 {
-	[ConVar( "phasmophobia_normal_budget_mb", Help = "Extra compressed normal map budget per map in MiB (0–256, applied on next map load)." )]
-	public static int NormalBudgetMb { get; set; } = 64;
+	[ConVar( "phasmophobia_normal_budget_mb", Help = "Extra compressed normal map budget per map in MiB (0–512, applied on next map load)." )]
+	public static int NormalBudgetMb { get; set; } = 128;
+
+	[ConVar( "phasmophobia_surface_budget_mb", Help = "Extra compressed colour and gloss texture budget per map in MiB (0–512, applied on next map load)." )]
+	public static int SurfaceBudgetMb { get; set; } = 192;
 
 	const int AppId = 739630;
 	const string DataFolder = "Phasmophobia_Data";
@@ -28,6 +31,7 @@ public sealed partial class PhasmophobiaMount : BaseGameMount
 	public override string Title => "Phasmophobia";
 	public override long? SteamAppId => AppId;
 	internal Workspace Content { get; private set; }
+	internal CameraProfile DesktopProfile { get; private set; }
 
 	protected override void Initialize( InitializeContext context )
 	{
@@ -76,6 +80,12 @@ public sealed partial class PhasmophobiaMount : BaseGameMount
 		mapParticles.Clear();
 		controls.Clear();
 		Content = content;
+		try { DesktopProfile = CameraProfile.Read( content ); }
+		catch ( Exception error ) when ( error is IOException or InvalidDataException )
+		{
+			DesktopProfile = null;
+			Log.Warning( $"Could not read desktop volume. {error.Message}" );
+		}
 		foreach ( var map in maps )
 		{
 			context.Add( ResourceType.Scene, $"maps/{map.Path}", new PhasmophobiaScene( map.Index, map.Name.Replace( '_', ' ' ) ) );
@@ -100,6 +110,7 @@ public sealed partial class PhasmophobiaMount : BaseGameMount
 		mapParticles.Clear();
 		controls.Clear();
 		Content = null;
+		DesktopProfile = null;
 	}
 
 	void RegisterSceneAssets( MountContext context, int index, string map )
