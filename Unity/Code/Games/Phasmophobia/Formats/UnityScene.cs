@@ -14,7 +14,7 @@ internal sealed class UnityScene
 {
 	public readonly record struct Node( string Name, int Layer, bool Active, string Tag );
 	public readonly record struct Placement( long Parent, Matrix4x4 Local, NQuaternion Rotation );
-	public readonly record struct Renderer( long Id, long Object, bool Enabled, bool CastsShadows, bool ShadowsOnly, ObjectRef[] Materials, int FirstPart, int PartCount, int Lightmap, NVector4 LightmapUv );
+	public readonly record struct Renderer( long Id, long Object, bool Enabled, bool CastsShadows, bool ShadowsOnly, ObjectRef[] Materials, int FirstPart, int PartCount, int Lightmap, NVector4 LightmapUv, uint RenderingLayers );
 	public readonly record struct Sink( ObjectRef Plane, ObjectRef Target, ObjectRef Renderer );
 	public readonly record struct ParticleRenderer( Renderer Renderer, int Mode, ObjectRef Mesh );
 	public readonly record struct Skin( Renderer Renderer, ObjectRef Mesh, ObjectRef RootBone, ObjectRef[] Bones );
@@ -492,14 +492,15 @@ internal sealed class UnityScene
 		var shadowMode = reader.ReadByte();
 		reader.Skip( 11 ); // Receive shadows, probe, motion-vector and ray tracing flags
 		reader.Align();
-		reader.Skip( 8 ); // Rendering layer mask and priority
+		var layers = reader.ReadUInt32();
+		reader.Skip( 4 ); // Renderer priority
 		var lightmap = reader.ReadUInt16();
 		reader.Skip( 2 ); // Realtime lightmap index
 		var uv = reader.Vector4();
 		reader.Skip( 16 ); // Realtime lightmap UV transform
 		var materials = new ObjectRef[reader.Count( 12 )];
 		for ( var i = 0; i < materials.Length; i++ ) materials[i] = reader.Reference();
-		return new( id, owner, enabled, shadowMode != 0, shadowMode == 3, materials, reader.ReadUInt16(), reader.ReadUInt16(), lightmap, uv );
+		return new( id, owner, enabled, shadowMode != 0, shadowMode == 3, materials, reader.ReadUInt16(), reader.ReadUInt16(), lightmap, uv, layers );
 	}
 
 	static Collider? ReadCollider( UnityReader reader, UnityClass kind )

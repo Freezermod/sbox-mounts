@@ -28,6 +28,21 @@ public sealed partial class PhasmophobiaMount : BaseGameMount
 	[ConVar( "phasmophobia_probe_lighting", Help = "Baked Unity diffuse irradiance on lit surfaces (0 off, 1 authored, 2 maximum)." )]
 	public static float ProbeLighting { get; set; } = 1;
 
+	[ConVar( "phasmophobia_probe_directional", Help = "Evaluate directional baked lighting against the surface normal." )]
+	public static bool ProbeDirectional { get; set; } = true;
+
+	[ConVar( "phasmophobia_probe_validity", Help = "Experimental. Use Unity rendering layers and neighbour masks to reduce light leaks." )]
+	public static bool ProbeValidity { get; set; }
+
+	[ConVar( "phasmophobia_probe_bias", Help = "Multiplier for Unity normal and view sampling offsets with probe validity enabled (0–2)." )]
+	public static float ProbeBias { get; set; } = 1;
+
+	internal static Vector4 ProbeOptions( Vector2 bias )
+	{
+		var scale = MountedPostProcessing.Limit( ProbeBias ) * UnityCoordinates.UnitsPerMeter;
+		return new( ProbeDirectional ? 1 : 0, ProbeValidity ? 1 : 0, bias.x * scale, bias.y * scale );
+	}
+
 	internal ProbeVolume ReadProbes( int level ) => ProbeVolume.Read( Content, level,
 		path => files.OpenRead( $"{DataFolder}/StreamingAssets/{path}" ) );
 

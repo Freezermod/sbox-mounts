@@ -7,6 +7,11 @@ namespace UnityMount.Formats;
 // have their own weights and activation rules and must not affect the base map.
 internal sealed class CameraProfile
 {
+	// ProbeVolumesOptions defaults apply when the volume has no active override.
+	public const float DefaultNormalBias = 0.05f;
+	public const float DefaultViewBias = 0.1f;
+	public float ProbeNormalBias { get; private set; } = DefaultNormalBias;
+	public float ProbeViewBias { get; private set; } = DefaultViewBias;
 	public bool Aces { get; private set; }
 	public float PostExposure { get; private set; }
 	public float Contrast { get; private set; }
@@ -62,6 +67,10 @@ internal sealed class CameraProfile
 
 		switch ( type )
 		{
+			case "ProbeVolumesOptions" when length >= 20:
+				ProbeNormalBias = Parameter( DefaultNormalBias, 0, 2 );
+				ProbeViewBias = Parameter( DefaultViewBias, 0, 2 );
+				break;
 			case "Tonemapping" when length >= 12:
 				Aces = reader.ReadInt32() == 1 && reader.ReadInt32() == 2;
 				break;

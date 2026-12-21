@@ -6,9 +6,11 @@ namespace UnityMount.Phasmophobia;
 public sealed class MountedTextureQuality : Component, Component.ExecuteInEditor
 {
 	[Property] public string ScenePath { get; set; }
+	[Property] public Vector2 ProbeBias { get; set; }
 	TimeUntil nextCheck;
 	int appliedLimit;
 	float probeScale = -1;
+	Vector4 probeOptions;
 
 	protected override void OnEnabled()
 	{
@@ -22,11 +24,14 @@ public sealed class MountedTextureQuality : Component, Component.ExecuteInEditor
 		var limit = UnitySurfaces.TextureLimit();
 		nextCheck = 0.5f;
 		var scale = MountedPostProcessing.Limit( PhasmophobiaMount.ProbeLighting );
-		if ( appliedLimit == limit && probeScale == scale ) return;
+		var options = PhasmophobiaMount.ProbeOptions( ProbeBias );
+		var updateLighting = probeScale != scale || probeOptions != options;
+		if ( appliedLimit == limit && !updateLighting ) return;
 		if ( Sandbox.Mounting.Directory.Get( "phasmophobia" )?.GetByPath( ScenePath ) is not PhasmophobiaScene scene ) return;
-		if ( probeScale != scale )
+		if ( updateLighting )
 		{
-			scene.SetProbeScale( scale );
+			scene.SetProbeLighting( scale, options );
+			probeOptions = options;
 			probeScale = scale;
 		}
 		if ( scene.UpdateResolution( limit ) )

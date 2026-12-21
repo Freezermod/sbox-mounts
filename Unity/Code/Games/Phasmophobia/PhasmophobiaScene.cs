@@ -31,7 +31,10 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 		var source = Host.Content.GetFile( $"level{level}" );
 		var scene = new UnityScene( Host.Content, source );
 		var root = new GameObject( true, Title );
-		root.AddComponent<MountedTextureQuality>().ScenePath = Path;
+		var quality = root.AddComponent<MountedTextureQuality>();
+		quality.ScenePath = Path;
+		quality.ProbeBias = new( Host.DesktopProfile?.ProbeNormalBias ?? CameraProfile.DefaultNormalBias,
+			Host.DesktopProfile?.ProbeViewBias ?? CameraProfile.DefaultViewBias );
 		surfaces = new( Host.Content, ResourcePrefix, message => Log.Warning( message ) );
 		if ( !Application.IsHeadless )
 		{
@@ -43,6 +46,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 						.WithStaticUsage().WithData( probes.Pixels ).Finish();
 					if ( texture is { IsError: false } )
 					{
+						SetProbeLighting( MountedPostProcessing.Limit( PhasmophobiaMount.ProbeLighting ), PhasmophobiaMount.ProbeOptions( quality.ProbeBias ) );
 						surfaces.SetProbes( probes, texture );
 						Host.PropSurfaces.GetValueOrDefault( level )?.SetProbes( probes, texture );
 					}
@@ -58,10 +62,10 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 		surfaces.ClearMeshes();
 	}
 
-	internal void SetProbeScale( float scale )
+	internal void SetProbeLighting( float scale, Vector4 options )
 	{
-		surfaces?.SetProbeScale( scale );
-		Host.PropSurfaces.GetValueOrDefault( level )?.SetProbeScale( scale );
+		surfaces?.SetProbeLighting( scale, options );
+		Host.PropSurfaces.GetValueOrDefault( level )?.SetProbeLighting( scale, options );
 	}
 
 	internal bool UpdateResolution( int limit )
@@ -159,6 +163,8 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 
 		void BuildProbes()
 		{
+			var probes = new List<EnvmapProbe>();
+			var intensities = new List<float>();
 			foreach ( var input in scene.Probes )
 			{
 				var (matrix, active) = scene.World( input.Object );
@@ -178,10 +184,15 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 				probe.Bounds = new BBox( center - half, center + half );
 				probe.Feathering = input.Blend * UnityCoordinates.UnitsPerMeter;
 				probe.Priority = input.Priority;
-				// Keep the baked highlight contribution subdued under the mount’s night exposure.
-				probe.TintColor = Color.White * (0.25f * Math.Min( input.Intensity, 1 ));
+				probe.TintColor = Color.White * (MountedPostProcessing.Limit( MountedReflections.Strength ) * input.Intensity);
+				probes.Add( probe );
+				intensities.Add( input.Intensity );
 				obj.Enabled = true;
 			}
+			if ( probes.Count == 0 ) return;
+			var reflections = root.AddComponent<MountedReflections>();
+			reflections.Probes = probes.ToArray();
+			reflections.Intensities = intensities.ToArray();
 		}
 
 		void PlaceProps()
@@ -444,7 +455,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 			var baked = renderer.Lightmap < scene.Lightmaps.Length
 				? Content.Resolve( scene.File, scene.Lightmaps[renderer.Lightmap], UnityClass.Texture2D )
 				: null;
-			return Surfaces.Material( material, baked );
+			return Surfaces.Material( material, baked, renderer.RenderingLayers );
 		}
 
 		long SwitchOwner( long obj )

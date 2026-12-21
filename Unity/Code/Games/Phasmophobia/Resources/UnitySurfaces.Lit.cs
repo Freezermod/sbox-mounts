@@ -15,34 +15,47 @@ internal sealed partial class UnitySurfaces
 	Texture probeTexture;
 	Vector4 probeGrid;
 	float probeScale = MountedPostProcessing.Limit( PhasmophobiaMount.ProbeLighting );
-	readonly List<Material> litMaterials = [];
+	Vector4 probeOptions;
+	uint firstLayer, secondLayer;
+	readonly List<(Material Material, uint Layers)> litMaterials = [];
 
 	internal void SetProbes( ProbeVolume probes, Texture texture )
 	{
 		probeTexture = texture;
+		firstLayer = probes.FirstLayer;
+		secondLayer = probes.SecondLayer;
 		var first = probes.FirstCell;
 		probeGrid = new( first.X, first.Y, first.Z, 1 / (probes.CellSize * UnityCoordinates.UnitsPerMeter) );
-		foreach ( var material in litMaterials )
-			if ( material.IsValid() ) BindProbes( material );
+		foreach ( var (material, layers) in litMaterials )
+			if ( material.IsValid() ) BindProbes( material, layers );
 	}
 
-	internal void SetProbeScale( float scale )
+	internal void SetProbeLighting( float scale, Vector4 options )
 	{
-		if ( probeScale == scale ) return;
+		if ( probeScale == scale && probeOptions == options ) return;
+		probeOptions = options;
 		probeScale = scale;
 		if ( probeTexture is null ) return;
-		foreach ( var material in litMaterials )
-			if ( material.IsValid() ) material.Set( "g_flUnityProbeScale", scale );
+		foreach ( var (material, _) in litMaterials )
+		{
+			if ( !material.IsValid() ) continue;
+			material.Set( "g_flUnityProbeScale", scale );
+			material.Set( "g_vUnityProbeOptions", options );
+		}
 	}
 
-	void BindProbes( Material material )
+	void BindProbes( Material material, uint layers )
 	{
+		// URP combines all validity layers for unassigned renderers.
+		var mask = ((layers & firstLayer) != 0 ? 1 : 0) | ((layers & secondLayer) != 0 ? 2 : 0);
+		material.Set( "g_flUnityProbeLayers", mask == 0 ? 3f : (float)mask );
+		material.Set( "g_vUnityProbeOptions", probeOptions );
 		material.Set( "g_tUnityProbes", probeTexture );
 		material.Set( "g_vUnityProbeGrid", probeGrid );
 		material.Set( "g_flUnityProbeScale", probeScale );
 	}
 
-	bool TryBindLit( Material material, Asset asset, SurfaceAsset saved )
+	bool TryBindLit( Material material, Asset asset, SurfaceAsset saved, uint layers )
 	{
 		if ( content.Resolve( asset.File, saved.Shader, UnityClass.Shader ) is not { } shader ) return false;
 		var family = content.ShaderName( shader );
@@ -82,8 +95,8 @@ internal sealed partial class UnitySurfaces
 
 		material.SetFeature( "F_UNITY_LIT", 1 );
 		BindSurface( material, asset, input );
-		litMaterials.Add( material );
-		if ( probeTexture is not null ) BindProbes( material );
+		litMaterials.Add( (material, layers) );
+		if ( probeTexture is not null ) BindProbes( material, layers );
 		if ( !uvSets )
 			material.Set( "g_flUnityMetallicScale", input.Floats.GetValueOrDefault( "_Metallic", 1 ) );
 

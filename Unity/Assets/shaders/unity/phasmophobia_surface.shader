@@ -109,9 +109,30 @@ Texture3D g_tUnityProbes < SrgbRead( false ); >;
 float4 g_vUnityProbeGrid < Default4( 0, 0, 0, 0 ); >;
 float g_flUnityProbeScale < Default( 0 ); >;
 
-float3 ProbeIrradiance( float3 position )
+float g_flUnityProbeLayers < Default( 3 ); >;
+float4 g_vUnityProbeOptions < Default4( 1, 1, 0, 0 ); >;
+
+// Unity APV performance leak reduction. Shift the hardware interpolation
+// point towards the centroid of valid corners of the current voxel.
+float3 ProbeSamplePoint( float3 cell, uint mask )
+{
+	if ( mask == 255 ) return cell;
+	float3 f = frac( cell );
+	float4 xy = float4( 1 - f.x, f.x, 1 - f.x, f.x ) * float4( 1 - f.y, 1 - f.y, f.y, f.y );
+	float4 lower = xy * (1 - f.z) * float4( (uint4( mask, mask >> 1, mask >> 2, mask >> 3 ) & 1) );
+	float4 upper = xy * f.z * float4( (uint4( mask >> 4, mask >> 5, mask >> 6, mask >> 7 ) & 1) );
+	float4 both = lower + upper;
+	float total = both.x + both.y + both.z + both.w;
+	float3 moment = float3( both.y + both.w, both.z + both.w, upper.x + upper.y + upper.z + upper.w );
+	return floor( cell ) + moment / max( total, 0.0001 );
+}
+
+float3 ProbeIrradiance( float3 position, float3 normal )
 {
 	if ( g_flUnityProbeScale <= 0 ) return 0;
+	// Unity 6 normal and view bias keep the lookup on the visible side of the wall.
+	if ( g_vUnityProbeOptions.y > 0 )
+		position += normal * g_vUnityProbeOptions.z + unityView * g_vUnityProbeOptions.w;
 	float3 cell = float3( -position.y, position.z, position.x ) * g_vUnityProbeGrid.w - g_vUnityProbeGrid.xyz;
 	if ( any( cell < 0 ) || any( cell >= 4 ) ) return 0;
 	int3 tile = 0;
@@ -127,8 +148,29 @@ float3 ProbeIrradiance( float3 position )
 	if ( all( tile == 0 ) ) return 0;
 	uint width, height, depth;
 	g_tUnityProbes.GetDimensions( width, height, depth );
+	// Four equal slabs hold L0 and tree links, L1G/Ry, L1B/Rz, and Rx/masks.
+	if ( g_vUnityProbeOptions.y > 0 )
+	{
+		int3 baseProbe = tile + int3( cell ) + int3( 0, 0, depth * 3 / 4 );
+		uint2 masks = uint2( g_tUnityProbes.Load( int4( baseProbe, 0 ) ).yz );
+		uint layers = uint( g_flUnityProbeLayers );
+		uint mask = ((layers & 1) ? masks.x : 0) | ((layers & 2) ? masks.y : 0);
+		if ( mask == 0 ) return 0;
+		cell = ProbeSamplePoint( cell, mask );
+	}
 	float3 uvw = (float3( tile ) + cell + 0.5) / float3( width, height, depth );
-	return g_tUnityProbes.SampleLevel( g_sClamp, uvw, 0 ).rgb * g_flUnityProbeScale;
+	float3 irradiance = g_tUnityProbes.SampleLevel( g_sClamp, uvw, 0 ).rgb;
+	if ( g_vUnityProbeOptions.x > 0 )
+	{
+		float4 green = g_tUnityProbes.SampleLevel( g_sClamp, uvw + float3( 0, 0, 0.25 ), 0 );
+		float4 blue = g_tUnityProbes.SampleLevel( g_sClamp, uvw + float3( 0, 0, 0.5 ), 0 );
+		float rx = g_tUnityProbes.SampleLevel( g_sClamp, uvw + float3( 0, 0, 0.75 ), 0 ).r;
+		float3 red = float3( rx, green.w, blue.w );
+		float3 n = float3( -normal.y, normal.z, normal.x );
+		float3 response = float3( dot( red - 0.5, n ), dot( green.rgb - 0.5, n ), dot( blue.rgb - 0.5, n ) );
+		irradiance *= max( 0, 1 + 4 * response );
+	}
+	return irradiance * g_flUnityProbeScale;
 }
 
 float4 ShadeUnityLit( PixelInput i, Material m )
@@ -159,7 +201,7 @@ float4 ShadeUnityLit( PixelInput i, Material m )
 	CalculateIndirectLighting( terms, input );
 	terms.vDiffuse = unityDiffuseLight;
 	terms.vSpecular = unitySpecularLight * f0;
-	terms.vIndirectDiffuse += ProbeIrradiance( m.WorldPosition );
+	terms.vIndirectDiffuse += ProbeIrradiance( m.WorldPosition, m.Normal );
 	terms.vIndirectDiffuse *= CalculateDiffuseAmbientOcclusion( input, terms );
 	terms.vIndirectSpecular *= CalculateSpecularAmbientOcclusion( input, terms );
 	float3 radiance = diffuse * (terms.vDiffuse + terms.vIndirectDiffuse) +

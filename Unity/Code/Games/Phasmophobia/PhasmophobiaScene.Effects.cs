@@ -102,7 +102,7 @@ internal sealed partial class PhasmophobiaScene
 					for ( var slot = 0; slot < mesh.Parts.Length; slot++ )
 					{
 						var material = button.Materials.Length == 0 ? null : button.Materials[Math.Min( slot, button.Materials.Length - 1 )];
-						geometry.AddVisual( mesh, mesh.Parts[slot], Surfaces.Material( material ), button.Transform, default );
+						geometry.AddVisual( mesh, mesh.Parts[slot], Surfaces.Material( material, renderingLayers: button.RenderingLayers ), button.Transform, default );
 					}
 					if ( geometry.HasGeometry )
 					{

@@ -12,7 +12,7 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 {
 	const string Shader = "shaders/unity/phasmophobia_surface.shader";
 	const string GroundShader = "shaders/unity/phasmophobia_ground.shader";
-	readonly Dictionary<(Asset?, Asset?), Material> materials = [];
+	readonly Dictionary<(Asset?, Asset?, uint), Material> materials = [];
 	readonly Dictionary<(Asset Asset, int Slice), (Texture Texture, int Usage, string Name)> textures = [];
 	readonly Dictionary<Asset, UnityMesh> meshes = [];
 	readonly Dictionary<Asset, (Material Material, Color Deep)> waters = [];
@@ -28,11 +28,12 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 
 	public bool HasEmissionMap( Material material ) => mappedEmission.Contains( material );
 
-	public Material Material( Asset? source, Asset? baked = null )
+	public Material Material( Asset? source, Asset? baked = null, uint renderingLayers = 1 )
 	{
-		if ( materials.TryGetValue( (source, baked), out var existing ) ) return existing;
+		if ( materials.TryGetValue( (source, baked, renderingLayers), out var existing ) ) return existing;
 		var id = source is { } asset ? $"{asset.File.Name}/{asset.Id}" : "default";
 		var name = $"{prefix}/materials/{id}/{baked?.Id ?? 0}";
+		if ( renderingLayers != 1 ) name += $"/layers_{renderingLayers}";
 		Material material = null;
 		if ( source is { } file )
 		{
@@ -45,7 +46,7 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 					: null;
 				material = Sandbox.Material.Create( name, painted is not null ? GroundShader : Shader );
 				if ( painted is { } array ) BindPaintedGround( material, file, input, layers, array );
-				else if ( !TryBindLit( material, file, input ) ) BindSurface( material, file, input );
+				else if ( !TryBindLit( material, file, input, renderingLayers ) ) BindSurface( material, file, input );
 			}
 			catch ( Exception error ) when ( error is IOException or InvalidDataException )
 			{
@@ -58,7 +59,7 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 			material.SetFeature( "F_UNITY_LIGHTMAP", 1 );
 			BindTexture( material, "g_tUnityLightmap", lightmap );
 		}
-		return materials[(source, baked)] = material;
+		return materials[(source, baked, renderingLayers)] = material;
 	}
 
 	Material basinFilm;
