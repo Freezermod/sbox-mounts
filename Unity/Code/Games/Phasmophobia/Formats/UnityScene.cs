@@ -21,7 +21,7 @@ internal sealed class UnityScene
 	public readonly record struct Environment( NVector4 AmbientSky, ObjectRef Sun, float Reflections );
 	public readonly record struct Collider( long Object, bool Trigger, UnityClass Kind, ObjectRef Mesh, NVector3 Size,
 		NVector3 Center, float Radius = 0, float Height = 0, int Axis = 0 );
-	public readonly record struct Light( long Object, bool Enabled, int Kind, NVector4 Color, float Intensity, float Range, float Outer, float Inner, int ShadowMode, float ShadowStrength )
+	public readonly record struct Light( long Object, bool Enabled, int Kind, NVector4 Color, float Intensity, float Range, float Outer, float Inner, int ShadowMode, float ShadowStrength, ObjectRef Cookie )
 	{
 		public bool Shadows => ShadowMode != 0 && ShadowStrength > 0;
 	}
@@ -238,7 +238,7 @@ internal sealed class UnityScene
 					}
 					break;
 				case UnityClass.Light:
-					lights[id] = ReadLight( reader );
+					lights[id] = ReadLight( reader, entry );
 					break;
 				case UnityClass.Cloth:
 					Cloth[reader.Reference().Id] = entry;
@@ -645,7 +645,7 @@ internal sealed class UnityScene
 		}
 	}
 
-	static Light ReadLight( UnityReader reader )
+	static Light ReadLight( UnityReader reader, ObjectEntry entry )
 	{
 		var owner = reader.Reference().Id;
 		var enabled = reader.ReadBoolean();
@@ -660,7 +660,13 @@ internal sealed class UnityScene
 		var shadows = reader.ReadInt32();
 		reader.Skip( 8 ); // Shadow resolution and custom resolution
 		var strength = reader.ReadSingle();
-		return new( owner, enabled, kind, color, intensity, range, outer, inner, shadows, strength );
+		ObjectRef cookie = default;
+		if ( kind == 0 && entry.Size >= 164 )
+		{
+			reader.Skip( 80 ); // Bias, normal bias, near plane, culling matrix and override
+			cookie = reader.Reference();
+		}
+		return new( owner, enabled, kind, color, intensity, range, outer, inner, shadows, strength, cookie );
 	}
 
 	void ReadLods( UnityReader reader )

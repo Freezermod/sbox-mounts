@@ -13,10 +13,14 @@ namespace UnityMount.Phasmophobia;
 
 public sealed partial class PhasmophobiaMount : BaseGameMount
 {
+	[ConVar( "phasmophobia_normal_budget_mb", Help = "Extra compressed normal map budget per map in MiB (0–256, applied on next map load)." )]
+	public static int NormalBudgetMb { get; set; } = 64;
+
 	const int AppId = 739630;
 	const string DataFolder = "Phasmophobia_Data";
 	BaseFileSystem files;
 	readonly ConcurrentDictionary<int, Lazy<Dictionary<Asset, Asset?[]>>> propMaterials = new();
+	readonly HashSet<string> registeredCookies = [];
 	readonly HashSet<Asset> registeredSinkMaterials = [];
 	readonly Dictionary<int, PhasmophobiaProps> movableProps = [];
 
@@ -66,6 +70,7 @@ public sealed partial class PhasmophobiaMount : BaseGameMount
 		ResetPhysicsAudio();
 		registeredVfxTextures.Clear();
 		registeredSinkMaterials.Clear();
+		registeredCookies.Clear();
 		registeredSkyTextures.Clear();
 		skies.Clear();
 		mapParticles.Clear();
@@ -89,6 +94,7 @@ public sealed partial class PhasmophobiaMount : BaseGameMount
 		ResetPhysicsAudio();
 		registeredVfxTextures.Clear();
 		registeredSinkMaterials.Clear();
+		registeredCookies.Clear();
 		registeredSkyTextures.Clear();
 		skies.Clear();
 		mapParticles.Clear();
@@ -106,6 +112,15 @@ public sealed partial class PhasmophobiaMount : BaseGameMount
 			RegisterControls( context, index, scene );
 			RegisterVisualEffects( context, index, scene );
 			RegisterSky( context, index, scene );
+			var objects = new PhasmophobiaObjects( scene );
+			foreach ( var light in scene.Lights.Values )
+			{
+				if ( light.Cookie.Id == 0 || objects.Role( light.Object ) != ObjectRole.World ||
+					Content.Resolve( scene.File, light.Cookie, UnityClass.Texture2D ) is not { } cookie ) continue;
+				var path = SpotCookieLoader.ResourcePath( cookie, light );
+				if ( registeredCookies.Add( path ) )
+					context.Add( ResourceType.Texture, path, new SpotCookieLoader( cookie, light.Inner, light.Outer ) );
+			}
 			foreach ( var (_, _, renderer, _) in scene.SinkPlanes() )
 			{
 				if ( renderer.Materials.Length > 0 && Content.Resolve( scene.File, renderer.Materials[0], UnityClass.Material ) is { } water &&

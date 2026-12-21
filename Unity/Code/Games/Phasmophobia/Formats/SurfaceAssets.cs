@@ -56,6 +56,16 @@ internal sealed class SurfaceAsset
 
 internal sealed record TextureAsset( string Name, int Width, int Height, int Format, int MipCount, int Usage, bool Srgb, byte[] Data )
 {
+	internal static (int Width, int Height, int Format, int Mips) ReadDimensions( UnityReader reader )
+	{
+		var width = reader.ReadInt32();
+		var height = reader.ReadInt32();
+		reader.Skip( 8 ); // Complete image size and stripped mip count
+		var format = reader.ReadInt32();
+		var mips = reader.ReadInt32();
+		return (width, height, format, mips);
+	}
+
 	public static TextureAsset Read( Asset asset, int slice = 0 )
 	{
 		using var reader = asset.Open();
@@ -63,11 +73,7 @@ internal sealed record TextureAsset( string Name, int Width, int Height, int For
 		reader.Skip( 4 ); // Optional alpha
 		if ( asset.Entry.Class == UnityClass.Texture2DArray ) return ReadSlice( asset, reader, name, slice );
 		if ( slice != 0 ) return null;
-		var width = reader.ReadInt32();
-		var height = reader.ReadInt32();
-		reader.Skip( 8 ); // Complete image size and stripped mip count
-		var format = reader.ReadInt32();
-		var mips = reader.ReadInt32();
+		var (width, height, format, mips) = ReadDimensions( reader );
 		reader.Skip( 4 ); // Readable, preprocessed and mip limit flags
 		reader.SkipBlob(); // Mipmap limit group name
 		reader.Skip( 8 ); // Streaming mipmaps and priority

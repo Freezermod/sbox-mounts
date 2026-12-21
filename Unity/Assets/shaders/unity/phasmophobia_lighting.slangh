@@ -1,0 +1,27 @@
+// The engine supplies the clustered lights, attenuation, cookies and filtered
+// shadow visibility. Evaluate URP Lit's metallic workflow once per visible light.
+// See Unity Graphics 6000.0, Universal/ShaderLibrary/BRDF.hlsl, DirectBRDFSpecular.
+#define SURFACE_LIGHT_HOOK
+static float3 unityNormal, unityView;
+static float unityAlpha, unityAlphaSquared;
+static float3 unityDiffuseLight = 0;
+static float3 unitySpecularLight = 0;
+static float unityLightWeight = 1;
+
+void SurfaceLightScale( float weight ) { unityLightWeight = weight; }
+// The separate terms below are combined after the engine's indirect pass.
+float3 SurfaceLightTotal() { return float3( 0, 0, 0 ); }
+
+void SurfaceLightHook( float3 direction, float3 color, float attenuation, float visibility, bool sun )
+{
+	float cosine = saturate( dot( unityNormal, direction ) );
+	float3 incident = color * (cosine * attenuation * visibility * unityLightWeight);
+	float3 sum = direction + unityView;
+	float3 halfway = sum * rsqrt( max( dot( sum, sum ), 1e-8 ) );
+	float nh = saturate( dot( unityNormal, halfway ) );
+	float lh = saturate( dot( direction, halfway ) );
+	float denominator = 1.00001 + (unityAlphaSquared - 1) * nh * nh;
+	float specular = unityAlphaSquared / (denominator * denominator * max( 0.1, lh * lh ) * (4 * unityAlpha + 2));
+	unityDiffuseLight += incident;
+	unitySpecularLight += incident * specular;
+}

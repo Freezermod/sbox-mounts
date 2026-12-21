@@ -68,6 +68,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 		public void Build()
 		{
 			collisionMask = Content.PlayerCollisionMask();
+			Surfaces.SelectNormalDetail( scene, objects, PhasmophobiaMount.NormalBudgetMb );
 			PrepareInteractions();
 			PrepareBreakers();
 			PlaceProps();
@@ -562,13 +563,9 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 				};
 
 				var radius = Math.Clamp( input.Range * UnityCoordinates.UnitsPerMeter, 1f, 4096f );
-				// Sunny Meadows hanging fluorescents have identical inner and
-				// outer angles. Give the wide cone a penumbra in the native renderer.
-				var fluorescent = input.Kind == 0 && input.Outer > 130 && input.Inner >= input.Outer &&
-					scene.Nodes.GetValueOrDefault( scene.Parent( input.Object ) ).Name?.StartsWith( "LampFluoHanging", StringComparison.Ordinal ) == true;
 				Light light = input.Kind switch
 				{
-					0 => Spot( lamp, input, radius, fluorescent ),
+					0 => Spot( lamp, input, radius ),
 					1 => lamp.AddComponent<DirectionalLight>(),
 					_ => Point( lamp, radius )
 				};
@@ -578,13 +575,11 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 				light.Shadows = input.Shadows;
 				// A zero hardness selects the default kernel width. Positive values
 				// below one widen it for fixtures authored with soft shadows.
-				// The very wide fluorescent cones already cover a large area
-				// per shadow texel. Tighten their filter to preserve narrow casters.
 				if ( input.Shadows && input.Kind != 1 )
-					light.ShadowHardness = fluorescent ? 1.25f : input.ShadowMode == 1 ? 1f : 0.45f;
+					light.ShadowHardness = input.ShadowMode == 1 ? 1f : 0.45f;
 				// Unity serializes inspector colours in sRGB. SceneLight consumes linear RGB.
 				light.LightColor = LightTint( input.Color );
-				light.Intensity = input.Intensity * (fluorescent ? 0.72f : controlled && input.Kind != 1 ? 1.25f : 1f);
+				light.Intensity = input.Intensity * (controlled && input.Kind != 1 && input.Cookie.Id == 0 ? 1.25f : 1f);
 				if ( input.Kind != 1 && scene.LightPulses.TryGetValue( id, out var pulse ) )
 				{
 					var flicker = lamp.AddComponent<MountedLightPulse>();
@@ -717,12 +712,18 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 			return light;
 		}
 
-		static SpotLight Spot( GameObject obj, UnityScene.Light input, float radius, bool fluorescent )
+		SpotLight Spot( GameObject obj, UnityScene.Light input, float radius )
 		{
 			var light = obj.AddComponent<SpotLight>();
 			light.Radius = radius;
 			light.ConeOuter = Math.Clamp( input.Outer * 0.5f, 1f, 89f );
-			light.ConeInner = fluorescent ? light.ConeOuter * 0.82f : Math.Clamp( input.Inner * 0.5f, 0f, light.ConeOuter );
+			light.ConeInner = Math.Clamp( input.Inner * 0.5f, 0f, light.ConeOuter );
+			if ( input.Cookie.Id != 0 && Content.Resolve( scene.File, input.Cookie, UnityClass.Texture2D ) is { } cookie )
+			{
+				var path = SpotCookieLoader.ResourcePath( cookie, input );
+				var texture = Texture.Load( $"mount://{host.Host.Ident}/{path}.vtex" );
+				if ( texture.IsValid() && !texture.IsError ) light.Cookie = texture;
+			}
 			return light;
 		}
 

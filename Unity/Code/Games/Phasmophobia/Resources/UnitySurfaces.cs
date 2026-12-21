@@ -147,7 +147,7 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 		var controls = new Vector4();
 		for ( var i = 0; i < Math.Min( terrain.Weights.Length, 4 ); i++ )
 		{
-			if ( terrain.Weights[i] is not { } weight || Upload( weight with { Srgb = false }, $"{name}/control_{i}" ) is not { } texture ) continue;
+			if ( terrain.Weights[i] is not { } weight || Upload( weight with { Srgb = false }, $"{name}/control_{i}", Math.Min( TextureLimit(), 1024 ) ) is not { } texture ) continue;
 			material.Set( $"g_tGroundControl{i}", texture );
 			controls[i] = 1;
 		}
@@ -479,7 +479,8 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 			{
 				var name = $"{prefix}/textures/{asset.File.Name}/{asset.Id}";
 				if ( slice != 0 ) name += $"/slice_{slice}";
-				return textures[key] = (Upload( input, name ), input.Usage, input.Name);
+				var limit = Math.Min( TextureLimit(), detailedNormals.Contains( asset ) ? 2048 : 1024 );
+				return textures[key] = (Upload( input, name, limit ), input.Usage, input.Name);
 			}
 		}
 		catch ( Exception error ) when ( error is IOException or InvalidDataException )
@@ -489,7 +490,7 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 		return textures[key] = default;
 	}
 
-	internal static Texture Upload( TextureAsset texture, string name )
+	internal static Texture Upload( TextureAsset texture, string name, int maxDimension = 1024 )
 	{
 		var format = texture.Format switch
 		{
@@ -533,9 +534,8 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 		if ( mips.Count == 0 ) return null;
 		// Keep authored mip levels and upload from a smaller top level on large textures.
 		// Small props share atlases, so the highest levels otherwise dominate the map's video memory.
-		const int MaxDimension = 1024;
 		var first = 0;
-		while ( first + 1 < mips.Count && Math.Max( mips[first].Width, mips[first].Height ) > MaxDimension ) first++;
+		while ( first + 1 < mips.Count && Math.Max( mips[first].Width, mips[first].Height ) > maxDimension ) first++;
 		var top = mips[first];
 		var usedBytes = offset - top.Offset;
 

@@ -49,6 +49,7 @@ internal sealed partial class UnitySurfaces
 			input.Floats["_Cutoff"] = input.Floats.GetValueOrDefault( "_Alpha_Clip_Threshold" );
 		}
 
+		material.SetFeature( "F_UNITY_LIT", 1 );
 		BindSurface( material, asset, input );
 		if ( !uvSets )
 			material.Set( "g_flUnityMetallicScale", input.Floats.GetValueOrDefault( "_Metallic", 1 ) );

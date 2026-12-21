@@ -7,6 +7,7 @@ Feature( F_ALPHA_TEST, 0..1, "Transparency" );
 Feature( F_TRANSLUCENT, 0..1, "Transparency" );
 Feature( F_DOUBLE_SIDED, 0..1, "Transparency" );
 Feature( F_UNITY_LIGHTMAP, 0..1, "Lighting" );
+Feature( F_UNITY_LIT, 0..1, "Lighting" );
 #define CUSTOM_MATERIAL_INPUTS
 StaticCombo( S_RENDER_BACKFACES, F_DOUBLE_SIDED, Sys( ALL ) );
 #include "sbox/shared.slangh"
@@ -37,6 +38,10 @@ struct PixelInput
 StaticCombo( S_ALPHA_TEST, F_ALPHA_TEST, Sys( ALL ) );
 StaticCombo( S_TRANSLUCENT, F_TRANSLUCENT, Sys( ALL ) );
 StaticCombo( S_UNITY_LIGHTMAP, F_UNITY_LIGHTMAP, Sys( ALL ) );
+StaticCombo( S_UNITY_LIT, F_UNITY_LIT, Sys( ALL ) );
+#if S_UNITY_LIT
+#include "phasmophobia_lighting.slangh"
+#endif
 #include "sbox/pixel.slangh"
 
 BoolAttribute( renderbackfaces, F_DOUBLE_SIDED != 0 );
@@ -98,6 +103,47 @@ float g_flUnityMetallicScale < Default( 1 ); >;
 Texture2D g_tUnityOcclusion < SrgbRead( false ); >;
 float g_flUnityOcclusion < Default( 0 ); >;
 float g_flAlphaCutoff < Default( 0.5 ); >;
+
+#if S_UNITY_LIT
+float4 ShadeUnityLit( PixelInput i, Material m )
+{
+	m.WorldPositionWithOffset = i.vPositionWithOffsetWs;
+	m.WorldPosition = i.vPositionWithOffsetWs + g_vHighPrecisionLightingOffsetWs.xyz;
+	m.ScreenPosition = i.vPositionSs;
+	if ( !i.face ) m.GeometricNormal = -m.GeometricNormal;
+	if ( DepthNormals::WantsDepthNormals() )
+		return DepthNormals::Output( m.Normal, m.Roughness, m.Opacity );
+
+	Decals::Apply( m.WorldPosition, m );
+#ifdef FORWARD_NORMALS_KEEP
+	ForwardNormalsKeep( m.Normal, m.Roughness );
+#endif
+	CombinerInput input = ShadingModelStandard::MaterialToCombinerInput( m );
+	unityNormal = m.Normal;
+	unityView = normalize( g_vCameraPositionWs - m.WorldPosition );
+	// Unity smoothness is perceptual. Square its complement for the GGX width.
+	unityAlpha = max( 0.0078125, m.Roughness * m.Roughness );
+	unityAlphaSquared = unityAlpha * unityAlpha;
+	float3 diffuse = m.Albedo * (0.96 * (1 - m.Metalness));
+	float3 f0 = lerp( float3( 0.04, 0.04, 0.04 ), m.Albedo, m.Metalness );
+	input.vDiffuseColor = diffuse;
+	input.vSpecularColor = f0;
+	LightingTerms_t terms = InitLightingTerms();
+	ComputeDirectLighting( terms, input );
+	CalculateIndirectLighting( terms, input );
+	terms.vDiffuse = unityDiffuseLight;
+	terms.vSpecular = unitySpecularLight * f0;
+	terms.vIndirectDiffuse *= CalculateDiffuseAmbientOcclusion( input, terms );
+	terms.vIndirectSpecular *= CalculateSpecularAmbientOcclusion( input, terms );
+	float3 radiance = diffuse * (terms.vDiffuse + terms.vIndirectDiffuse) +
+		terms.vSpecular + terms.vIndirectSpecular + m.Emission;
+	float4 result = float4( radiance, m.Opacity );
+	if ( g_bWireframeMode ) return g_vWireframeColor;
+	if ( ToolsVis::WantsToolsVis() ) return ShadingModelStandard::DoToolsVis( result, m, terms );
+	if ( g_bFogEnabled ) result.rgb = Fog::Apply( m.WorldPosition, m.ScreenPosition.xy, result.rgb );
+	return result;
+}
+#endif
 
 [shader( "pixel" )] float4 MainPs( PixelInput i ) : SV_Target0
 {
@@ -197,8 +243,10 @@ float g_flAlphaCutoff < Default( 0.5 ); >;
 		if ( any( g_vUnityWaterPan != 0 ) )
 			encoded = (encoded + g_tNormal.Sample( g_sWrap, baseUv + g_flTime * g_vUnityWaterPan.zw )) * 0.5;
 #endif
-		float2 xy = (float2( g_flNormalMode > 1.5 ? encoded.a : encoded.r, encoded.g ) * 2 - 1) * g_flNormalStrength;
+		// Unity's RG-or-AG unpack also accepts red/green maps with opaque alpha.
+		float2 xy = float2( g_flNormalMode > 1.5 ? encoded.r * encoded.a : encoded.r, encoded.g ) * 2 - 1;
 		float3 tangentNormal = float3( xy, sqrt( saturate( 1 - dot( xy, xy ) ) ) );
+		tangentNormal.xy *= g_flNormalStrength;
 		m.Normal = normalize( tangentNormal.x * i.vTangentUWs + tangentNormal.y * i.vTangentVWs + tangentNormal.z * m.Normal );
 	}
 #if S_RENDER_BACKFACES
@@ -285,6 +333,10 @@ float g_flAlphaCutoff < Default( 0.5 ); >;
 		transmitted = lerp( transmitted, float3( 1, 1, 1 ), 0.12 ) * 2.25;
 		m.Emission += transmitted * g_vUnityShadeBulbColor.rgb * fabric * backlight * falloff * g_vUnityShadeBulb.w * emission;
 	}
+#if S_UNITY_LIT
+	return ShadeUnityLit( i, m );
+#else
 	return ShadingModelStandard::Shade( i, m );
+#endif
 }
 #endif

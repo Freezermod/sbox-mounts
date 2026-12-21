@@ -71,22 +71,10 @@ internal static class ProbeCube
 			};
 			multiplier = MathF.Pow( 5f * alpha / 255f, 2.2f );
 		}
-		var first = BinaryPrimitives.ReadUInt16LittleEndian( block[^8..] );
-		var second = BinaryPrimitives.ReadUInt16LittleEndian( block[^6..] );
-		var code = BinaryPrimitives.ReadUInt32LittleEndian( block[^4..] ) >> (pixel * 2) & 3;
 		for ( var channel = 0; channel < 3; channel++ )
 		{
-			var shift = channel == 0 ? 11 : channel == 1 ? 5 : 0;
-			var mask = channel == 1 ? 63 : 31;
-			var a = ((first >> shift) & mask) * 255 / mask;
-			var b = ((second >> shift) & mask) * 255 / mask;
-			var opaque = block.Length == 16 || first > second;
-			var value = code switch
-			{
-				0 => a, 1 => b, 2 => opaque ? (2 * a + b) / 3 : (a + b) / 2,
-				_ => opaque ? (a + 2 * b) / 3 : 0
-			};
-			BinaryPrimitives.WriteHalfLittleEndian( output[(channel * 2)..], (Half)(UnitySurfaces.ToLinear( (byte)value ) * multiplier) );
+			var value = BlockColor.Channel( block, pixel, channel );
+			BinaryPrimitives.WriteHalfLittleEndian( output[(channel * 2)..], (Half)(UnitySurfaces.ToLinear( value ) * multiplier) );
 		}
 		BinaryPrimitives.WriteHalfLittleEndian( output[6..], (Half)1 );
 	}
