@@ -11,6 +11,22 @@ internal sealed class VfxTextureLoader( Lazy<TextureAsset> asset, UnityParticles
 	internal static string ResourcePath( Asset asset, UnityParticles.Sheet sheet, int frame ) =>
 		$"textures/vfx/{PhasmophobiaMount.ResourceName( asset.File.Name )}/{asset.Id}_{sheet.Columns}x{sheet.Rows}_{frame}";
 
+	internal static TextureAsset ReadAtlas( Asset asset, UnityParticles.Sheet sheet )
+	{
+		var texture = TextureAsset.Read( asset );
+		if ( texture is null || (sheet.Columns == 1 && sheet.Rows == 1) || texture.Format is not (10 or 12 or 25 or 26 or 27) ||
+			(texture.Width % (4 * sheet.Columns) == 0 && texture.Height % (4 * sheet.Rows) == 0) ) return texture;
+
+		// Unity's UV grid can cut through compressed blocks, as on the
+		// 5-by-5 splash atlas. Decode the shared atlas once before cropping.
+		using var atlas = UnitySurfaces.Upload( texture with { MipCount = 1 }, $"{ResourcePath( asset, sheet, 0 )}/atlas" );
+		if ( atlas is not { IsError: false } ) return null;
+		var pixels = new byte[checked(texture.Width * texture.Height * 4)];
+		var format = texture.Srgb ? ImageFormat.RGBA8888 : ImageFormat.RGBA8888_LINEAR;
+		atlas.GetPixels<byte>( (0, 0, texture.Width, texture.Height), 0, 0, pixels.AsSpan(), format, (texture.Width, texture.Height) );
+		return texture with { Format = 4, Usage = 0, MipCount = 1, Data = pixels };
+	}
+
 	protected override object Load()
 	{
 		try
@@ -41,8 +57,7 @@ internal sealed class VfxTextureLoader( Lazy<TextureAsset> asset, UnityParticles
 		};
 		var width = texture.Width / sheet.Columns;
 		var height = texture.Height / sheet.Rows;
-		if ( blockSize == 0 || width <= 0 || height <= 0 || width % blockSize != 0 || height % blockSize != 0 ||
-			width * sheet.Columns != texture.Width || height * sheet.Rows != texture.Height ) return null;
+		if ( blockSize == 0 || width <= 0 || height <= 0 ) return null;
 
 		var row = sheet.Rows - 1 - frame / sheet.Columns; // Unity's tile order starts at the top of the texture.
 		var col = frame % sheet.Columns;
@@ -52,7 +67,9 @@ internal sealed class VfxTextureLoader( Lazy<TextureAsset> asset, UnityParticles
 		var atlasStride = texture.Width / blockSize * bytesPerBlock;
 		if ( texture.Data.Length < (long)atlasStride * (texture.Height / blockSize) ) return null;
 		var data = new byte[tileStride * heightBlocks];
-		var start = row * heightBlocks * atlasStride + col * tileStride;
+		var x = col * texture.Width / sheet.Columns / blockSize;
+		var yOffset = row * texture.Height / sheet.Rows / blockSize;
+		var start = yOffset * atlasStride + x * bytesPerBlock;
 		for ( var y = 0; y < heightBlocks; y++ )
 			texture.Data.AsSpan( start + y * atlasStride, tileStride ).CopyTo( data.AsSpan( y * tileStride ) );
 		return texture with { Width = width, Height = height, MipCount = 1, Data = data };

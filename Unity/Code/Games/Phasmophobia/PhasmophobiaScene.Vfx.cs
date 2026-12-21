@@ -27,7 +27,7 @@ public sealed partial class PhasmophobiaMount
 		{
 			if ( visual.Texture is not { } texture ) continue;
 			var sheet = visual.Source.Sheet;
-			var data = new Lazy<TextureAsset>( () => TextureAsset.Read( texture ) );
+			var data = new Lazy<TextureAsset>( () => VfxTextureLoader.ReadAtlas( texture, sheet ) );
 			for ( var frame = sheet.FirstFrame; frame < sheet.FirstFrame + sheet.FrameCount; frame++ )
 			{
 				var path = VfxTextureLoader.ResourcePath( texture, sheet, frame );
