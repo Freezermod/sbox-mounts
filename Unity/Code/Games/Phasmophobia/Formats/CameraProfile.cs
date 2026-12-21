@@ -9,6 +9,7 @@ internal sealed class CameraProfile
 {
 	public bool Aces { get; private set; }
 	public float PostExposure { get; private set; }
+	public float Contrast { get; private set; }
 	public float BloomIntensity { get; private set; }
 	public float BloomThreshold { get; private set; } = 0.9f;
 	public float Scatter { get; private set; } = 0.7f;
@@ -66,6 +67,7 @@ internal sealed class CameraProfile
 				break;
 			case "ColorAdjustments" when length >= 12:
 				PostExposure = Parameter( 0, -8, 8 );
+				if ( length >= 20 ) Contrast = Parameter( 0, -100, 100 ) / 100;
 				break;
 			case "Bloom" when length >= 36:
 				reader.Skip( 8 ); // downscale parameter

@@ -31,14 +31,27 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 		var source = Host.Content.GetFile( $"level{level}" );
 		var scene = new UnityScene( Host.Content, source );
 		var root = new GameObject( true, Title );
+		root.AddComponent<MountedTextureQuality>().ScenePath = Path;
 		surfaces = new( Host.Content, ResourcePrefix, message => Log.Warning( message ) );
 		var builder = new SceneBuilder( this, scene, root, Host.MovableProps( level ), Host.MapParticles( level ) );
 		builder.Build();
 		surfaces.ClearMeshes();
 	}
 
+	internal bool UpdateResolution( int limit )
+	{
+		var pending = surfaces?.UpdateResolution( limit ) == true;
+		return Host.PropSurfaces.GetValueOrDefault( level )?.UpdateResolution( limit ) == true || pending;
+	}
+
 	protected override void OnSceneUnloaded()
 	{
+		// A serialized scene may still be open in the editor. Never dispose
+		// a generated texture while one of its models is in a live scene.
+		var owned = models.ToHashSet();
+		var retained = LiveScenes.Any( scene => scene.GetComponentsInChildren<ModelRenderer>( true )
+			.Any( renderer => renderer.Model is { } model && owned.Contains( model ) ) );
+		if ( !retained ) surfaces?.ReleaseTextures();
 		models.Clear();
 		surfaces = null;
 	}
@@ -700,7 +713,8 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 				light.IncludeStaticShadowCasters = true;
 
 				var exposure = new GameObject( root, MountedPostProcessing.ApplyEffects, "Night exposure" );
-				root.AddComponent<MountedPostProcessing>().Effects = exposure;
+				var controls = root.AddComponent<MountedPostProcessing>();
+				controls.Effects = exposure;
 				var volume = exposure.AddComponent<PostProcessVolume>();
 				volume.SceneVolume = new SceneVolume { Type = SceneVolume.VolumeTypes.Infinite };
 				var occlusion = exposure.AddComponent<AmbientOcclusion>();
@@ -711,10 +725,10 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 				tone.Mode = profile?.Aces == true ? Tonemapping.TonemappingMode.ACES : Tonemapping.TonemappingMode.HableFilmic;
 				tone.AutoExposureEnabled = false;
 				if ( profile is null ) return;
-				// Fixed exposure compensation is ignored when automatic exposure
-				// is off. Use the desktop profile's EV as a linear gain instead.
-				if ( profile.PostExposure != 0 )
-					exposure.AddComponent<ColorAdjustments>().Brightness = MathF.Pow( 2, profile.PostExposure );
+				var grade = exposure.AddComponent<MountedCameraGrade>();
+				grade.ExposureStops = profile.PostExposure;
+				grade.ContrastOffset = profile.Contrast;
+				controls.ProfileBloom = profile.BloomIntensity;
 				if ( profile.BloomIntensity > 0 )
 				{
 					var bloom = exposure.AddComponent<Bloom>();

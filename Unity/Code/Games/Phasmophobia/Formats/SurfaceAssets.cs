@@ -66,7 +66,10 @@ internal sealed record TextureAsset( string Name, int Width, int Height, int For
 		return (width, height, format, mips);
 	}
 
-	public static TextureAsset Read( Asset asset, int slice = 0 )
+	public static TextureAsset Read( Asset asset, int slice = 0 ) =>
+		Source( asset, slice )?.Load();
+
+	internal static TextureSource Source( Asset asset, int slice = 0 )
 	{
 		using var reader = asset.Open();
 		var name = reader.Text();
@@ -85,17 +88,10 @@ internal sealed record TextureAsset( string Name, int Width, int Height, int For
 		reader.SkipBlob(); // Platform-specific texture data
 		if ( imageCount != (asset.Entry.Class == UnityClass.Cubemap ? 6 : 1) || dimension != 2 || width <= 0 || height <= 0 ) return null;
 
-		var data = reader.Blob();
-		if ( data.Length == 0 )
-		{
-			var stream = reader.StreamingData();
-			if ( stream.Size == 0 ) return null;
-			data = asset.File.ReadStream( stream );
-		}
-		return new( name, width, height, format, mips, usage, srgb, data );
+		return Payload( asset, reader, new( name, width, height, format, mips, usage, srgb, [] ), 0, 1 );
 	}
 
-	static TextureAsset ReadSlice( Asset asset, UnityReader reader, string name, int slice )
+	static TextureSource ReadSlice( Asset asset, UnityReader reader, string name, int slice )
 	{
 		var srgb = reader.ReadInt32() == 1;
 		var format = reader.ReadInt32() switch
@@ -115,22 +111,41 @@ internal sealed record TextureAsset( string Name, int Width, int Height, int For
 		reader.SkipBlob(); // Mipmap limit group name
 		if ( format == 0 || slice < 0 || slice >= layers || width <= 0 || height <= 0 ) return null;
 
+		return Payload( asset, reader, new( name, width, height, format, mips, usage, srgb, [] ), slice, layers );
+	}
+
+	static TextureSource Payload( Asset asset, UnityReader reader, TextureAsset header, int slice, int layers )
+	{
 		var inline = reader.Count( 1 );
-		byte[] data;
-		if ( inline > 0 )
+		if ( inline > asset.Entry.Offset + asset.Entry.Size - reader.BaseStream.Position ) return null;
+		var data = inline == 0 ? reader.StreamingData() : new StreamingData( reader.BaseStream.Position, inline, asset.File.Name );
+		if ( data.Offset < 0 || data.Size <= 0 || data.Size % layers != 0 || data.Offset > long.MaxValue - data.Size ) return null;
+		var size = data.Size / layers;
+		return new( asset.File, header, data with { Offset = data.Offset + (long)size * slice, Size = size } );
+	}
+}
+
+internal sealed record TextureSource( SerializedFile File, TextureAsset Header, StreamingData Payload )
+{
+	public TextureAsset Load() => Header with { Data = File.ReadStream( Payload ) };
+
+	// Unity stores BC levels largest first, with independent 4x4 block rounding.
+	// Keep only byte ranges. Worker requests must not retain a reader or pixels.
+	public (int Offset, int Size)[] Levels()
+	{
+		var block = Header.Format switch { 10 or 26 => 8, 12 or 25 or 27 => 16, _ => 0 };
+		if ( block == 0 || Header.MipCount is < 2 or > 16 || Header.Width > 32768 || Header.Height > 32768 ) return null;
+		var levels = new (int, int)[Header.MipCount];
+		var offset = 0;
+		for ( var i = 0; i < levels.Length; i++ )
 		{
-			if ( inline % layers != 0 ) return null;
-			var size = inline / layers;
-			reader.Skip( size * slice );
-			data = reader.Bytes( size );
+			var width = Math.Max( 1, Header.Width >> i );
+			var height = Math.Max( 1, Header.Height >> i );
+			var size = ((width + 3) / 4) * ((height + 3) / 4) * block;
+			if ( size > Payload.Size - offset || (width == 1 && height == 1 && i != levels.Length - 1) ) return null;
+			levels[i] = (offset, size);
+			offset += size;
 		}
-		else
-		{
-			var stream = reader.StreamingData();
-			if ( stream.Size == 0 || stream.Size % layers != 0 ) return null;
-			var size = stream.Size / layers;
-			data = asset.File.ReadStream( stream with { Offset = stream.Offset + (long)size * slice, Size = size } );
-		}
-		return new( name, width, height, format, mips, usage, srgb, data );
+		return levels;
 	}
 }

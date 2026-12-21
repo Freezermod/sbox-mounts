@@ -4,6 +4,7 @@ using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using UnityMount.Formats;
+using UnityMount.Phasmophobia;
 
 namespace UnityMount.Resources;
 
@@ -55,7 +56,7 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 		if ( baked is { } map && Texture( map ).Texture is { IsError: false } lightmap )
 		{
 			material.SetFeature( "F_UNITY_LIGHTMAP", 1 );
-			material.Set( "g_tUnityLightmap", lightmap );
+			BindTexture( material, "g_tUnityLightmap", lightmap );
 		}
 		return materials[(source, baked)] = material;
 	}
@@ -125,7 +126,7 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 		var deepTint = ColorValue( body );
 		deep = new Color( deepTint.x, deepTint.y, deepTint.z );
 		material.Set( "g_vShallow", ColorValue( shallow ) );
-		material.Set( "g_tWaterNormal", bump );
+		BindTexture( material, "g_tWaterNormal", bump );
 		material.Set( "g_vNormalUv", Tiling( input.Textures["_WaterNormal"] ) );
 		material.Set( "g_flNormalAlpha", usage == 3 || normalName == "SmallWaves" ? 1f : 0f );
 		if ( clean )
@@ -143,7 +144,7 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 		if ( content.Resolve( asset.File, foam.Texture, UnityClass.Texture2D ) is { } foamAsset &&
 			Texture( foamAsset ).Texture is { IsError: false } froth )
 		{
-			material.Set( "g_tFoam", froth );
+			BindTexture( material, "g_tFoam", froth );
 			material.Set( "g_vFoamUv", Tiling( foam ) );
 			material.Set( "g_flFoamTexture", 1f );
 		}
@@ -221,7 +222,7 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 			BindGroundLayer( material, i, color, normal, uv, strength, roughness, 0 );
 			if ( packedArray is { } packed && Texture( packed, slice ) is { Texture: { IsError: false } texture, Name: var name } )
 			{
-				material.Set( $"g_tGroundPbr{i}", texture );
+				BindTexture( material, $"g_tGroundPbr{i}", texture );
 				packedModes[i] = IsRoughness( name ) ? 2 : 1;
 			}
 		}
@@ -233,10 +234,10 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 	{
 		if ( color is not { IsError: false } ) return;
 		var normalMode = 0;
-		material.Set( $"g_tGroundColor{index}", color );
+		BindTexture( material, $"g_tGroundColor{index}", color );
 		if ( normal is { } bump && Texture( bump ) is { Texture: { IsError: false } texture, Usage: var usage } )
 		{
-			material.Set( $"g_tGroundNormal{index}", texture );
+			BindTexture( material, $"g_tGroundNormal{index}", texture );
 			normalMode = usage == 3 ? 2 : 1;
 		}
 		material.Set( $"g_vGroundUv{index}", uv );
@@ -297,7 +298,7 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 		var colorTexture = diffuse.Texture;
 		if ( colorTexture is not null )
 		{
-			material.Set( "g_tColor", colorTexture );
+			BindTexture( material, "g_tColor", colorTexture );
 			material.Set( "g_vUnityUv", new Vector4( albedo.Scale.X, albedo.Scale.Y, albedo.Offset.X, albedo.Offset.Y ) );
 			if ( array && input.Floats.GetValueOrDefault( "_Use_World_UVs" ) > 0.5f )
 				material.Set( "g_flUnityWorldTile", Math.Max( 1, input.Floats.GetValueOrDefault( "_Tiling_Amount_TS1", 1 ) ) * UnityCoordinates.UnitsPerMeter );
@@ -307,7 +308,7 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 		if ( content.Resolve( asset.File, normal.Texture, UnityClass.Texture2D ) is { } normalAsset &&
 			Texture( normalAsset ) is { Texture: { } normalTexture, Usage: var normalUsage } )
 		{
-			material.Set( "g_tNormal", normalTexture );
+			BindTexture( material, "g_tNormal", normalTexture );
 			material.Set( "g_flNormalMode", normalUsage == 3 ? 2f : 1f );
 			material.Set( "g_flNormalStrength", input.Floats.GetValueOrDefault( graph ? "_Normal_Strength" : "_BumpScale", 1 ) );
 		}
@@ -323,7 +324,7 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 			if ( content.Resolve( asset.File, FindTexture( "_NoiseTexture" ).Texture, UnityClass.Texture2D ) is { } noise &&
 				Texture( noise ).Texture is { IsError: false } noiseTexture )
 			{
-				material.Set( "g_tUnityFlameNoise", noiseTexture );
+				BindTexture( material, "g_tUnityFlameNoise", noiseTexture );
 				noiseScale = input.Floats.GetValueOrDefault( "_NoiseScale", 1 );
 			}
 			material.Set( "g_vUnityFlame", new Vector4( fire.X, fire.Y, fire.Z, 1 ) );
@@ -353,7 +354,7 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 				material.Set( "g_tColor", Sandbox.Texture.White );
 				tint = new( dye.X, dye.Y, dye.Z, 1 );
 			}
-			material.Set( "g_tUnityTintMask", maskTexture );
+			BindTexture( material, "g_tUnityTintMask", maskTexture );
 			material.Set( "g_vUnityMaskUv", new Vector4( mask.Scale.X, mask.Scale.Y, mask.Offset.X, mask.Offset.Y ) );
 			var multiply = custom || input.Floats.GetValueOrDefault( "_AddMultiply" ) > 0.5f;
 			var invert = input.Floats.GetValueOrDefault( "_Invertmask" ) > 0.5f;
@@ -376,7 +377,7 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 		if ( pbrAsset is { } packed && Texture( packed ) is { Texture: { } pbrTexture, Name: var pbrName } )
 		{
 			var isRoughness = IsRoughness( pbrName );
-			material.Set( "g_tUnityPbr", pbrTexture );
+			BindTexture( material, "g_tUnityPbr", pbrTexture );
 			// Legacy specular slots also hold converted metallic/smoothness
 			// maps. The M/AO/G convention packs metal in red, occlusion
 			// in green and gloss in alpha, including the washroom mirrors.
@@ -438,8 +439,8 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 				content.Resolve( asset.File, off.Texture, UnityClass.Texture2D ) is not { } offAsset ||
 				Texture( onAsset ).Texture is not { IsError: false } onTexture ||
 				Texture( offAsset ).Texture is not { IsError: false } offTexture ) return;
-			material.Set( "g_tUnityPanelOn", onTexture );
-			material.Set( "g_tUnityPanelOff", offTexture );
+			BindTexture( material, "g_tUnityPanelOn", onTexture );
+			BindTexture( material, "g_tUnityPanelOff", offTexture );
 			material.Set( "g_flUnityPanel", 1f );
 			tint = input.Colors.GetValueOrDefault( "_EmissionColour", tint );
 			enabled = true;
@@ -466,7 +467,7 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 				Texture( image ).Texture is not { IsError: false } texture ) return;
 
 			mappedEmission.Add( material );
-			material.Set( "g_tUnityEmission", texture );
+			BindTexture( material, "g_tUnityEmission", texture );
 			material.Set( "g_vUnityEmissionUv", new Vector4( map.Scale.X, map.Scale.Y, map.Offset.X, map.Offset.Y ) );
 		}
 		else
@@ -493,13 +494,18 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 		if ( textures.TryGetValue( key, out var existing ) ) return existing;
 		try
 		{
-			var input = TextureAsset.Read( asset, slice );
+			var source = TextureAsset.Source( asset, slice );
+			var input = source?.Header;
 			if ( input is not null )
 			{
 				var name = $"{prefix}/textures/{asset.File.Name}/{asset.Id}";
 				if ( slice != 0 ) name += $"/slice_{slice}";
-				var limit = Math.Min( TextureLimit(), textureSizes.GetValueOrDefault( asset, 1024 ) );
-				return textures[key] = (Upload( input, name, limit ), input.Usage, input.Name);
+				var limit = TextureLimit();
+				var texture = PhasmophobiaMount.StreamTextures ? StreamTexture( content, source, name, limit ) : null;
+				if ( texture is { IsError: false } )
+					streamed[texture] = new( key, source, name );
+				texture ??= Upload( source.Load(), name, Math.Min( limit, textureSizes.GetValueOrDefault( asset, 1024 ) ) );
+				return textures[key] = (texture, input.Usage, input.Name);
 			}
 		}
 		catch ( Exception error ) when ( error is IOException or InvalidDataException )
@@ -509,21 +515,23 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 		return textures[key] = default;
 	}
 
+	static ImageFormat PixelFormat( TextureAsset texture ) => texture.Format switch
+	{
+		1 => ImageFormat.RGBA8888,
+		3 => ImageFormat.RGBA8888,
+		4 or 5 => texture.Srgb ? ImageFormat.RGBA8888 : ImageFormat.RGBA8888_LINEAR,
+		10 => ImageFormat.DXT1,
+		12 => ImageFormat.DXT5,
+		17 => ImageFormat.RGBA16161616F,
+		25 => ImageFormat.BC7,
+		26 => ImageFormat.ATI1N,
+		27 => ImageFormat.ATI2N,
+		_ => ImageFormat.None
+	};
+
 	internal static Texture Upload( TextureAsset texture, string name, int maxDimension = 1024 )
 	{
-		var format = texture.Format switch
-		{
-			1 => ImageFormat.RGBA8888,
-			3 => ImageFormat.RGBA8888,
-			4 or 5 => texture.Srgb ? ImageFormat.RGBA8888 : ImageFormat.RGBA8888_LINEAR,
-			10 => ImageFormat.DXT1,
-			12 => ImageFormat.DXT5,
-			17 => ImageFormat.RGBA16161616F,
-			25 => ImageFormat.BC7,
-			26 => ImageFormat.ATI1N,
-			27 => ImageFormat.ATI2N,
-			_ => ImageFormat.None
-		};
+		var format = PixelFormat( texture );
 		if ( format == ImageFormat.None ) return null;
 		var bake = texture.Format == 4 && texture.Usage is 1 or 2;
 		if ( bake ) format = ImageFormat.RGBA16161616F;

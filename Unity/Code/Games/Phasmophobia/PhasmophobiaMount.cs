@@ -13,10 +13,16 @@ namespace UnityMount.Phasmophobia;
 
 public sealed partial class PhasmophobiaMount : BaseGameMount
 {
-	[ConVar( "phasmophobia_normal_budget_mb", Help = "Extra compressed normal map budget per map in MiB (0–512, applied on next map load)." )]
+	[ConVar( "phasmophobia_texture_resolution", Help = "Maximum imported texture dimension in pixels (0 follows s&box, 128–8192). Updates streamed surfaces gradually. The renderer controls residency." )]
+	public static int TextureResolution { get; set; }
+
+	[ConVar( "phasmophobia_texture_streaming", Help = "Stream compressed Unity surface textures on demand. Disable for static, budgeted uploads on next load." )]
+	public static bool StreamTextures { get; set; } = true;
+
+	[ConVar( "phasmophobia_normal_budget_mb", Help = "Static mode only. Extra compressed normal map budget per map in MiB (0–512, applied on next map load)." )]
 	public static int NormalBudgetMb { get; set; } = 128;
 
-	[ConVar( "phasmophobia_surface_budget_mb", Help = "Extra compressed colour and gloss texture budget per map in MiB (0–512, applied on next map load)." )]
+	[ConVar( "phasmophobia_surface_budget_mb", Help = "Static mode only. Extra compressed colour and gloss texture budget per map in MiB (0–512, applied on next map load)." )]
 	public static int SurfaceBudgetMb { get; set; } = 192;
 
 	const int AppId = 739630;
@@ -26,6 +32,7 @@ public sealed partial class PhasmophobiaMount : BaseGameMount
 	readonly HashSet<string> registeredCookies = [];
 	readonly HashSet<Asset> registeredSinkMaterials = [];
 	readonly Dictionary<int, PhasmophobiaProps> movableProps = [];
+	internal readonly Dictionary<int, UnitySurfaces> PropSurfaces = [];
 
 	public override string Ident => "phasmophobia";
 	public override string Title => "Phasmophobia";
@@ -45,7 +52,8 @@ public sealed partial class PhasmophobiaMount : BaseGameMount
 		if ( files is null ) return Task.CompletedTask;
 		var paths = files.FindFile( DataFolder, "*", false )
 			.Concat( files.FindFile( $"{DataFolder}/Resources", "*", false ).Select( name => $"Resources/{name}" ) );
-		var content = new Workspace( paths, name => files.OpenRead( $"{DataFolder}/{name}" ) );
+		var sourceFiles = files;
+		var content = new Workspace( paths, name => sourceFiles.OpenRead( $"{DataFolder}/{name}" ) );
 		var maps = new List<(int Index, string Name, string Path)>();
 		try
 		{
@@ -70,6 +78,7 @@ public sealed partial class PhasmophobiaMount : BaseGameMount
 
 		propMaterials.Clear();
 		movableProps.Clear();
+		PropSurfaces.Clear();
 		registeredAudio.Clear();
 		ResetPhysicsAudio();
 		registeredVfxTextures.Clear();
@@ -100,6 +109,7 @@ public sealed partial class PhasmophobiaMount : BaseGameMount
 	{
 		propMaterials.Clear();
 		movableProps.Clear();
+		PropSurfaces.Clear();
 		registeredAudio.Clear();
 		ResetPhysicsAudio();
 		registeredVfxTextures.Clear();
@@ -140,6 +150,7 @@ public sealed partial class PhasmophobiaMount : BaseGameMount
 			}
 			var props = PhasmophobiaProps.Read( Content, scene, map );
 			var surfaces = new UnitySurfaces( Content, $"phasmophobia/{map}/movable", message => Log.Warning( message ) );
+			PropSurfaces[index] = surfaces;
 			foreach ( var model in props.Models )
 				context.Add( ResourceType.Model, model.Path, new MovablePropLoader( model, surfaces, RegisterPropImpact( context, model ) ) );
 			movableProps[index] = props;

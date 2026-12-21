@@ -61,7 +61,7 @@ internal sealed partial class UnitySurfaces
 			if ( strength > 0 && content.Resolve( asset.File, map.Texture, UnityClass.Texture2D ) is { } image &&
 				Texture( image ).Texture is { IsError: false } texture )
 			{
-				material.Set( "g_tUnityOcclusion", texture );
+				BindTexture( material, "g_tUnityOcclusion", texture );
 				material.Set( "g_flUnityOcclusion", Math.Clamp( strength, 0, 1 ) );
 			}
 		}
