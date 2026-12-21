@@ -418,8 +418,9 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 		void BuildCollision()
 		{
 			physics.IndexRenderers();
-			// Some perimeter kits only provide colliders for the moving gate
-			// and frame. Use the actual masonry mesh so openings stay clear.
+			// Perimeter kits provide colliders for the gate and frame but
+			// omit the masonry. Its render mesh lacks rear faces, so use
+			// each piece's local bounds to block travel in both directions.
 			var authored = scene.Colliders.Select( x => x.Object ).ToHashSet();
 			foreach ( var (renderer, reference) in scene.Renderers() )
 			{
@@ -432,7 +433,10 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 
 				var material = physics.ForFootsteps( id );
 				var destination = Destination( id, scene.World( id ).Matrix, out var transform, material );
-				destination.AddMeshCollision( mesh, transform, host.FootstepSurface( material ) );
+				if ( mesh.Positions.Length == 0 ) continue;
+				var min = mesh.Positions.Aggregate( NVector3.Min );
+				var max = mesh.Positions.Aggregate( NVector3.Max );
+				destination.AddBoxCollision( (min + max) * 0.5f, max - min, transform, host.FootstepSurface( material ), primitive: true );
 			}
 
 			foreach ( var shape in scene.Colliders )
