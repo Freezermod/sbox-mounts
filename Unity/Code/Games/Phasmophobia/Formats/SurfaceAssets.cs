@@ -9,6 +9,10 @@ internal readonly record struct TextureBinding( ObjectRef Texture, NVector2 Scal
 
 internal sealed class SurfaceAsset
 {
+	public string Name { get; private set; }
+	public ObjectRef Shader { get; private set; }
+	public int RenderQueue { get; private set; }
+	public HashSet<string> DisabledPasses { get; } = new( StringComparer.Ordinal );
 	public HashSet<string> Keywords { get; } = new( StringComparer.Ordinal );
 	public Dictionary<string, TextureBinding> Textures { get; } = new( StringComparer.Ordinal );
 	public Dictionary<string, float> Floats { get; } = new( StringComparer.Ordinal );
@@ -19,15 +23,17 @@ internal sealed class SurfaceAsset
 	{
 		using var reader = asset.Open();
 		var result = new SurfaceAsset();
-		reader.SkipBlob(); // Name
-		reader.Reference(); // Unity shader
+		result.Name = reader.Text();
+		result.Shader = reader.Reference();
 		var valid = reader.Count( 4 );
 		for ( var i = 0; i < valid; i++ ) result.Keywords.Add( reader.Text() );
 		SkipStrings( reader ); // Invalid keywords
-		reader.Skip( 12 ); // Lightmap flags, instancing, double-sided GI and render queue
+		reader.Skip( 8 ); // Lightmap flags, instancing and double-sided GI
+		result.RenderQueue = reader.ReadInt32();
 		var tags = reader.Count( 8 );
 		for ( var i = 0; i < tags; i++ ) result.Tags[reader.Text()] = reader.Text();
-		SkipStrings( reader ); // Disabled passes
+		var disabled = reader.Count( 4 );
+		for ( var i = 0; i < disabled; i++ ) result.DisabledPasses.Add( reader.Text() );
 		var textures = reader.Count( 32 );
 		for ( var i = 0; i < textures; i++ )
 			result.Textures[reader.Text()] = new( reader.Reference(), reader.Vector2(), reader.Vector2() );

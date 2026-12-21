@@ -203,6 +203,9 @@ public sealed class MountedMovementSound : Component
 	[Property] public float Pitch { get; set; } = 1;
 	[Property] public float Distance { get; set; }
 	[Property] public float MinimumDistance { get; set; }
+	[Property] public float Blend { get; set; } = 1;
+	[Property] public bool UseCurve { get; set; }
+	[Property] public Curve Falloff { get; set; }
 
 	SoundHandle playing;
 
@@ -221,9 +224,10 @@ public sealed class MountedMovementSound : Component
 		var pitch = Pitch * (0.8f + amount * 0.2f);
 		if ( playing is null )
 		{
-			playing = MountedAudio.Play( Sample, position, volume, pitch, 1, Distance );
+			playing = MountedAudio.Play( Sample, position, volume, pitch, Blend, Distance );
 			if ( playing is null ) return;
 			playing.MinDistance = MinimumDistance;
+			if ( UseCurve ) playing.Falloff = Falloff;
 		}
 
 		playing.Volume = MountedAudio.MixVolume( volume, playing.SoundFile );

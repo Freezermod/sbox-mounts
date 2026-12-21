@@ -1,0 +1,69 @@
+using Sandbox;
+using System;
+using System.Collections.Generic;
+using System.IO;
+using UnityMount.Formats;
+using NVector2 = System.Numerics.Vector2;
+
+namespace UnityMount.Resources;
+
+internal sealed partial class UnitySurfaces
+{
+	readonly Dictionary<Asset, ShaderProperties> declarations = [];
+
+	bool TryBindLit( Material material, Asset asset, SurfaceAsset saved )
+	{
+		if ( content.Resolve( asset.File, saved.Shader, UnityClass.Shader ) is not { } shader ) return false;
+		var family = content.ShaderName( shader );
+		if ( family is not ("Shader Graphs/Lit - Opaque No Clipping" or "Shader Graphs/Lit - Opaque with Clipping"
+			or "Shader Graphs/Lit - Transparency" or "Shader Graphs/Lit With UV Sets") ) return false;
+
+		if ( !declarations.TryGetValue( shader, out var properties ) )
+		{
+			try
+			{
+				properties = ShaderProperties.Read( shader );
+			}
+			catch ( Exception error ) when ( error is IOException or InvalidDataException )
+			{
+				warn( $"Using generic surface for {family}. {error.Message}" );
+			}
+			declarations[shader] = properties;
+		}
+		if ( properties is null ) return false;
+
+		var input = properties.Resolve( saved );
+		var uvSets = family == "Shader Graphs/Lit With UV Sets";
+		var albedo = uvSets ? "_Base_Map" : "_BaseMap";
+		var binding = input.Textures.GetValueOrDefault( albedo, new( default, NVector2.One, default ) );
+		if ( !uvSets && input.Colors.TryGetValue( "_Tiling", out var tile ) )
+			binding = binding with { Scale = new( tile.X, tile.Y ) };
+		input.Textures[albedo] = binding;
+
+		// The transparency graph has a separate alpha multiplier and clip threshold.
+		if ( family == "Shader Graphs/Lit - Transparency" )
+		{
+			var tint = input.Colors["_BaseColor"];
+			tint.W *= input.Floats.GetValueOrDefault( "_Alpha_mult", 1 );
+			input.Colors["_BaseColor"] = tint;
+			input.Floats["_Cutoff"] = input.Floats.GetValueOrDefault( "_Alpha_Clip_Threshold" );
+		}
+
+		BindSurface( material, asset, input );
+		if ( !uvSets )
+			material.Set( "g_flUnityMetallicScale", input.Floats.GetValueOrDefault( "_Metallic", 1 ) );
+
+		if ( uvSets || input.Keywords.Contains( "_AO_ADJUSTMENTS" ) )
+		{
+			var map = input.Textures.GetValueOrDefault( uvSets ? "_Occlusion_Map" : "_AO_Map" );
+			var strength = input.Floats.GetValueOrDefault( uvSets ? "_AO_Intensity" : "_AO_Multiplier", 1 );
+			if ( strength > 0 && content.Resolve( asset.File, map.Texture, UnityClass.Texture2D ) is { } image &&
+				Texture( image ).Texture is { IsError: false } texture )
+			{
+				material.Set( "g_tUnityOcclusion", texture );
+				material.Set( "g_flUnityOcclusion", Math.Clamp( strength, 0, 1 ) );
+			}
+		}
+		return true;
+	}
+}

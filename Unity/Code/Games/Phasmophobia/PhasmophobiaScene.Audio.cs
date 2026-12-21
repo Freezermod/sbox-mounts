@@ -129,6 +129,12 @@ internal sealed partial class PhasmophobiaScene
 			movement.Pitch = input.Pitch;
 			movement.Distance = Math.Max( 1, input.MaxDistance * UnityCoordinates.UnitsPerMeter );
 			movement.MinimumDistance = Math.Clamp( input.MinDistance * UnityCoordinates.UnitsPerMeter, 0, movement.Distance );
+			movement.Blend = input.Blend;
+			if ( SourceCurve( input ) is { } curve )
+			{
+				movement.Falloff = curve;
+				movement.UseCurve = true;
+			}
 			return movement;
 		}
 

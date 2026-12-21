@@ -23,11 +23,13 @@ internal sealed class Workspace
 	readonly Func<string, Stream> open;
 	readonly Dictionary<string, string> files;
 	readonly ConcurrentDictionary<string, Lazy<SerializedFile>> serialized = new( StringComparer.OrdinalIgnoreCase );
+	readonly Lazy<Dictionary<Asset, string>> shaderNames;
 	readonly ConcurrentDictionary<Asset, string> scriptNames = new();
 
 	public Workspace( IEnumerable<string> files, Func<string, Stream> open )
 	{
 		this.open = open;
+		shaderNames = new( ReadShaderNames );
 		this.files = files.ToDictionary( FileName, name => name, StringComparer.OrdinalIgnoreCase );
 	}
 
@@ -45,6 +47,31 @@ internal sealed class Workspace
 		var file = reference.File == 0 ? origin : GetFile( FileName( origin.Externals[reference.File - 1] ) );
 		if ( file is null || !file.Objects.TryGetValue( reference.Id, out var entry ) || entry.Class != expected ) return null;
 		return new( file, reference.Id );
+	}
+
+	// File indices are local to each serialized file. Resolve both sides before matching.
+	public string ShaderName( Asset shader ) => shaderNames.Value.GetValueOrDefault( shader, "" );
+
+	Dictionary<Asset, string> ReadShaderNames()
+	{
+		var names = new Dictionary<Asset, string>();
+		var settings = GetFile( "globalgamemanagers" );
+		if ( settings is null ) return names;
+		foreach ( var entry in settings.Objects.Values )
+		{
+			if ( entry.Class != UnityClass.ScriptMapper ) continue;
+			using var reader = settings.Open();
+			reader.At( entry );
+			var count = reader.Count( 16 );
+			for ( var i = 0; i < count; i++ )
+			{
+				var reference = reader.Reference();
+				var name = reader.Text();
+				if ( Resolve( settings, reference, UnityClass.Shader ) is { } shader )
+					names[shader] = name;
+			}
+		}
+		return names;
 	}
 
 	public IEnumerable<(int Index, string Path)> Scenes()

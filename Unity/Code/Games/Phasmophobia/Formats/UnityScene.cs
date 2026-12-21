@@ -29,7 +29,7 @@ internal sealed class UnityScene
 	{
 		public UnityReader Open() => new( new MemoryStream( Data, writable: false ) );
 	}
-	public readonly record struct Probe( long Object, NVector3 Size, NVector3 Offset, float Intensity, float Blend, int Priority, ObjectRef Cube );
+	public readonly record struct Probe( long Object, NVector3 Size, NVector3 Offset, float Intensity, float Blend, bool BoxProjection, int Priority, ObjectRef Cube );
 	public List<Probe> Probes { get; } = [];
 	public Dictionary<long, float> SlideLimits { get; } = [];
 	public readonly record struct Hinge( NVector3 Anchor, NVector3 Axis, float MinimumAngle, float MaximumAngle );
@@ -313,12 +313,15 @@ internal sealed class UnityScene
 					reader.Skip( 36 ); // Clip planes, clear flags, background and culling mask
 					var intensity = reader.ReadSingle();
 					var blend = reader.ReadSingle();
-					reader.Skip( 4 ); // HDR, box projection and culling flags
-					var priority = reader.ReadInt32();
+					reader.Skip( 1 ); // HDR
+					var boxProjection = reader.ReadBoolean();
+					reader.Skip( 2 ); // Culling flags and alignment
+					var priority = reader.ReadInt16();
+					reader.Align();
 					var custom = reader.Reference();
 					var baked = reader.Reference();
 					if ( intensity > 0 && float.IsFinite( intensity + blend + boxSize.LengthSquared() + offset.LengthSquared() ) )
-						Probes.Add( new( probeOwner, boxSize, offset, intensity, blend, priority, custom.Id != 0 ? custom : baked ) );
+						Probes.Add( new( probeOwner, boxSize, offset, intensity, blend, boxProjection, priority, custom.Id != 0 ? custom : baked ) );
 					break;
 				case UnityClass.LODGroup:
 					ReadLods( reader );

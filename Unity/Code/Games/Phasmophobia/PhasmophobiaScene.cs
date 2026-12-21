@@ -132,7 +132,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 				var probe = obj.AddComponent<EnvmapProbe>();
 				probe.Mode = EnvmapProbe.EnvmapProbeMode.CustomTexture;
 				probe.Texture = texture;
-				probe.Projection = SceneCubemap.ProjectionMode.Box;
+				probe.Projection = input.BoxProjection ? SceneCubemap.ProjectionMode.Box : SceneCubemap.ProjectionMode.Sphere;
 				var center = UnityCoordinates.Position( input.Offset );
 				var half = UnityCoordinates.Size( input.Size ) * 0.5f;
 				probe.Bounds = new BBox( center - half, center + half );
@@ -697,7 +697,8 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 				light.ContactShadows = true;
 				light.IncludeStaticShadowCasters = true;
 
-				var exposure = new GameObject( root, true, "Night exposure" );
+				var exposure = new GameObject( root, MountedPostProcessing.ApplyEffects, "Night exposure" );
+				root.AddComponent<MountedPostProcessing>().Effects = exposure;
 				var volume = exposure.AddComponent<PostProcessVolume>();
 				volume.SceneVolume = new SceneVolume { Type = SceneVolume.VolumeTypes.Infinite };
 				var occlusion = exposure.AddComponent<AmbientOcclusion>();

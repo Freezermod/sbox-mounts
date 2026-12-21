@@ -152,6 +152,8 @@ internal sealed partial class PhasmophobiaScene
 				var flow = taps.Values.FirstOrDefault( x => x.Control == control ) ?? control.GameObject.AddComponent<MountedTapStream>();
 				flow.Control = control;
 				flow.Surface = surface;
+				if ( renderer.Materials.Length > 0 && Content.Resolve( scene.File, renderer.Materials[0], UnityClass.Material ) is { } water )
+					flow.DirtyWaterPath = $"mount://{host.Host.Ident}/{SinkWaterLoader.ResourcePath( water )}.vmat";
 				flow.Travel = UnityCoordinates.Position( travel );
 				flow.Rest = plane.LocalPosition;
 			}
@@ -186,6 +188,19 @@ public sealed class MountedTapStream : Component
 	[Property] public float Speed { get; set; }
 	[Property] public Vector3 Rest { get; set; }
 	[Property] public Vector3 Travel { get; set; }
+
+	[Property] public string DirtyWaterPath { get; set; }
+
+	// Gameplay owns this state. Changing the water appearance never starts a tap
+	// or changes its fill level, audio, or other sinks sharing the same material.
+	public bool SetDirtyWater( bool dirty )
+	{
+		if ( !Surface.IsValid() || (dirty && string.IsNullOrEmpty( DirtyWaterPath )) ) return false;
+		var material = dirty ? Material.Load( DirtyWaterPath ) : null;
+		if ( dirty && material is not { IsError: false } ) return false;
+		Surface.MaterialOverride = material;
+		return true;
+	}
 
 	float fill;
 	bool flowing;

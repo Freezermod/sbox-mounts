@@ -7,7 +7,7 @@ using UnityMount.Formats;
 
 namespace UnityMount.Resources;
 
-internal sealed class UnitySurfaces( Workspace content, string prefix, Action<string> warn )
+internal sealed partial class UnitySurfaces( Workspace content, string prefix, Action<string> warn )
 {
 	const string Shader = "shaders/unity/phasmophobia_surface.shader";
 	const string GroundShader = "shaders/unity/phasmophobia_ground.shader";
@@ -44,7 +44,7 @@ internal sealed class UnitySurfaces( Workspace content, string prefix, Action<st
 					: null;
 				material = Sandbox.Material.Create( name, painted is not null ? GroundShader : Shader );
 				if ( painted is { } array ) BindPaintedGround( material, file, input, layers, array );
-				else BindSurface( material, file, input );
+				else if ( !TryBindLit( material, file, input ) ) BindSurface( material, file, input );
 			}
 			catch ( Exception error ) when ( error is IOException or InvalidDataException )
 			{
@@ -71,6 +71,24 @@ internal sealed class UnitySurfaces( Workspace content, string prefix, Action<st
 		return basinFilm;
 	}
 
+	// The scene serializes the event material on the moving plane even for clean taps.
+	public Material SinkEventMaterial( Asset asset, string path )
+	{
+		try
+		{
+			var saved = SurfaceAsset.Read( asset );
+			if ( content.Resolve( asset.File, saved.Shader, UnityClass.Shader ) is not { } shader ||
+				content.ShaderName( shader ) != "Water for Sinks" ) return null;
+			var input = ShaderProperties.Read( shader ).Resolve( saved );
+			return CreateWater( asset, input, true, path, out _ );
+		}
+		catch ( Exception error ) when ( error is IOException or InvalidDataException )
+		{
+			warn( $"Skipping sink event material {asset.Id}. {error.Message}" );
+			return null;
+		}
+	}
+
 	public Material Water( Asset asset, out Color deep )
 	{
 		if ( waters.TryGetValue( asset, out var existing ) )
@@ -78,14 +96,18 @@ internal sealed class UnitySurfaces( Workspace content, string prefix, Action<st
 			deep = existing.Deep;
 			return existing.Material;
 		}
+		return CreateWater( asset, SurfaceAsset.Read( asset ), false, $"{prefix}/water/{asset.File.Name}/{asset.Id}", out deep );
+	}
+
+	Material CreateWater( Asset asset, SurfaceAsset input, bool basin, string path, out Color deep )
+	{
 		deep = default;
-		var input = SurfaceAsset.Read( asset );
 		if ( !input.Colors.TryGetValue( "_ShalowColor", out var shallow ) ||
 			!input.Colors.TryGetValue( "_DeepColor", out var body ) ||
 			content.Resolve( asset.File, input.Textures.GetValueOrDefault( "_WaterNormal" ).Texture, UnityClass.Texture2D ) is not { } normal ||
 			Texture( normal ) is not { Texture: { IsError: false } bump, Usage: var usage, Name: var normalName } ) return null;
 
-		var material = Sandbox.Material.Create( $"{prefix}/water/{asset.File.Name}/{asset.Id}", "shaders/unity/phasmophobia_water.shader" );
+		var material = Sandbox.Material.Create( path, "shaders/unity/phasmophobia_water.shader" );
 		if ( material is not { IsError: false } ) return null;
 		float Value( string key, float fallback ) => input.Floats.GetValueOrDefault( key, fallback );
 		static Vector4 ColorValue( System.Numerics.Vector4 c ) =>
@@ -108,11 +130,11 @@ internal sealed class UnitySurfaces( Workspace content, string prefix, Action<st
 		material.Set( "g_flNormalAlpha", usage == 3 || normalName == "SmallWaves" ? 1f : 0f );
 		material.Set( "g_flUnitsPerMeter", UnityCoordinates.UnitsPerMeter );
 		material.Set( "g_vOptics", new Vector4( Value( "_NormalScale", 1 ), Value( "_Distortion", 0 ),
-			Value( "_WaterSpecular", 0.04f ), Value( "_WaterSmoothness", 1 ) ) );
+			Value( basin ? "_WaterMetallic" : "_WaterSpecular", 0.04f ), Value( "_WaterSmoothness", 1 ) ) );
 		material.Set( "g_vDepthFalloff", new Vector4( Value( "_WaterDepth", 1.6f ), Value( "_WaterFalloff", -1.8f ),
 			Value( "_FoamDepth", 1.4f ), Value( "_FoamFalloff", -4 ) ) );
-		material.Set( "g_vAppearance", new Vector4( 1, Value( "_FoamSpecular", 0 ),
-			Value( "_FoamSmoothness", 0 ), 0 ) );
+		material.Set( "g_vAppearance", new Vector4( basin ? Value( "_Opacity", 1 ) : 1, Value( "_FoamSpecular", 0 ),
+			Value( "_FoamSmoothness", 0 ), basin ? 1 : 0 ) );
 		waters[asset] = (material, deep);
 		return material;
 	}

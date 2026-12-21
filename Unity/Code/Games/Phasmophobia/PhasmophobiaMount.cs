@@ -17,6 +17,7 @@ public sealed partial class PhasmophobiaMount : BaseGameMount
 	const string DataFolder = "Phasmophobia_Data";
 	BaseFileSystem files;
 	readonly ConcurrentDictionary<int, Lazy<Dictionary<Asset, Asset?[]>>> propMaterials = new();
+	readonly HashSet<Asset> registeredSinkMaterials = [];
 	readonly Dictionary<int, PhasmophobiaProps> movableProps = [];
 
 	public override string Ident => "phasmophobia";
@@ -64,6 +65,7 @@ public sealed partial class PhasmophobiaMount : BaseGameMount
 		registeredAudio.Clear();
 		ResetPhysicsAudio();
 		registeredVfxTextures.Clear();
+		registeredSinkMaterials.Clear();
 		registeredSkyTextures.Clear();
 		skies.Clear();
 		mapParticles.Clear();
@@ -86,6 +88,7 @@ public sealed partial class PhasmophobiaMount : BaseGameMount
 		registeredAudio.Clear();
 		ResetPhysicsAudio();
 		registeredVfxTextures.Clear();
+		registeredSinkMaterials.Clear();
 		registeredSkyTextures.Clear();
 		skies.Clear();
 		mapParticles.Clear();
@@ -103,6 +106,12 @@ public sealed partial class PhasmophobiaMount : BaseGameMount
 			RegisterControls( context, index, scene );
 			RegisterVisualEffects( context, index, scene );
 			RegisterSky( context, index, scene );
+			foreach ( var (_, _, renderer, _) in scene.SinkPlanes() )
+			{
+				if ( renderer.Materials.Length > 0 && Content.Resolve( scene.File, renderer.Materials[0], UnityClass.Material ) is { } water &&
+					registeredSinkMaterials.Add( water ) )
+					context.Add( ResourceType.Material, SinkWaterLoader.ResourcePath( water ), new SinkWaterLoader( water ) );
+			}
 			var props = PhasmophobiaProps.Read( Content, scene, map );
 			var surfaces = new UnitySurfaces( Content, $"phasmophobia/{map}/movable", message => Log.Warning( message ) );
 			foreach ( var model in props.Models )

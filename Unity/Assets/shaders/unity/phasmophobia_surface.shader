@@ -94,6 +94,9 @@ float g_flNormalMode < Default( 0 ); >;
 float g_flNormalStrength < Default( 1 ); >;
 float g_flUnityRoughness < Default( 0.8 ); >;
 float g_flUnityMetalness < Default( 0 ); >;
+float g_flUnityMetallicScale < Default( 1 ); >;
+Texture2D g_tUnityOcclusion < SrgbRead( false ); >;
+float g_flUnityOcclusion < Default( 0 ); >;
 float g_flAlphaCutoff < Default( 0.5 ); >;
 
 [shader( "pixel" )] float4 MainPs( PixelInput i ) : SV_Target0
@@ -217,11 +220,13 @@ float g_flAlphaCutoff < Default( 0.5 ); >;
 			m.Roughness = packed.r;
 		else
 		{
-			m.Metalness = packed.r;
+			m.Metalness = saturate( packed.r * g_flUnityMetallicScale );
 			m.Roughness = 1 - packed.a * (1 - g_flUnityRoughness);
 		}
 	}
 	m.Roughness = max( 0.08, m.Roughness );
+	if ( g_flUnityOcclusion > 0 )
+		m.AmbientOcclusion = lerp( 1.0, g_tUnityOcclusion.Sample( g_sWrap, uv ).r, g_flUnityOcclusion );
 #if S_TRANSLUCENT
 	m.Opacity = color.a;
 #endif

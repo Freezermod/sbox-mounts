@@ -16,6 +16,8 @@ internal enum UnityClass
 	Transform = 4,
 	Camera = 20,
 	Material = 21,
+	Shader = 48,
+	ScriptMapper = 94,
 	MeshRenderer = 23,
 	Texture2D = 28,
 	MeshFilter = 33,
