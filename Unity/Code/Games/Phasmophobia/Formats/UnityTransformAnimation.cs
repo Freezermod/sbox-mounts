@@ -23,6 +23,7 @@ internal sealed class UnityTransformAnimation
 	readonly float sampleRate, begin;
 	public Binding[] Bindings { get; }
 	public float Duration { get; }
+	public bool Loop { get; }
 	public int Intervals { get; }
 
 	UnityTransformAnimation( UnityReader reader, long end )
@@ -50,14 +51,16 @@ internal sealed class UnityTransformAnimation
 			throw new InvalidDataException( "Invalid dense animation curves." );
 		var start = reader.ReadSingle();
 		Duration = reader.ReadSingle() - start;
-		if ( Duration is <= 0 or > 60 || !float.IsFinite( Duration ) || !float.IsFinite( clipRate ) )
+		if ( Duration is <= 0 or > 120 || !float.IsFinite( Duration ) || !float.IsFinite( clipRate ) )
 			throw new InvalidDataException( "Unsupported animation duration." );
 		Intervals = Math.Max( 1, (int)MathF.Round( Duration * Math.Clamp( clipRate, 1, 60 ) ) );
 		reader.Skip( 16 ); // Orientation, level, cycle offset and angular speed
 		reader.SkipArray( 4 ); // Track indices
 		reader.SkipArray( 8 ); // Value deltas
 		reader.SkipArray( 4 ); // Reference pose
-		reader.Skip( 11 ); // Muscle-clip flags
+		reader.Skip( 1 ); // Mirror
+		Loop = reader.ReadBoolean();
+		reader.Skip( 9 ); // Remaining muscle-clip flags
 		reader.Align();
 
 		var bindings = new List<Binding>();

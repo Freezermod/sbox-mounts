@@ -29,13 +29,14 @@ internal sealed partial class PhasmophobiaScene
 		{
 			foreach ( var (id, reference) in scene.Animators )
 			{
-				if ( !scene.World( id ).Active || !scene.Nodes.TryGetValue( id, out var node ) ) continue;
+				var group = WeatherModelGroup( id );
+				if ( (!group.IsValid() && !scene.World( id ).Active) || !scene.Nodes.TryGetValue( id, out var node ) ) continue;
 
 				var train = node.Name == "Train Set And Table Track A";
 				var vise = node.Name.StartsWith( "Lighthouse-Maintenance-Room-Vice", StringComparison.Ordinal );
 				var controlId = train ? FindTrainControl( id ) : id;
 				var control = controls.GetValueOrDefault( controlId );
-				if ( !control.IsValid() || Content.Resolve( scene.File, reference, UnityClass.AnimatorController ) is not { } controller ) continue;
+				if ( (!group.IsValid() && !control.IsValid()) || Content.Resolve( scene.File, reference, UnityClass.AnimatorController ) is not { } controller ) continue;
 
 				var clipName = train ? "TRAIN_EXPORT_ARMATURE|Action" : vise ? "Vice TGL" : node.Name;
 				UnityTransformAnimation closing = null;
@@ -43,7 +44,18 @@ internal sealed partial class PhasmophobiaScene
 				try
 				{
 					using var reader = controller.File.Open();
-					if ( !train && !vise )
+					if ( group.IsValid() )
+					{
+						// Ambient weather controllers have one looping transform clip.
+						var entry = controller.Entry;
+						if ( entry.Size < 32 ) continue;
+						reader.BaseStream.Position = entry.Offset + entry.Size - 32;
+						if ( reader.ReadInt32() != 1 ||
+							Content.Resolve( controller.File, reader.Reference(), UnityClass.AnimationClip ) is not { } motion ) continue;
+						clip = UnityTransformAnimation.Read( motion );
+						if ( !clip.Loop ) continue;
+					}
+					else if ( !train && !vise )
 					{
 						// Unity 6 stores the clip reference array before the controller's
 						// final 16 bytes. Only bind unambiguous two-state interactables.
@@ -93,11 +105,12 @@ internal sealed partial class PhasmophobiaScene
 
 				var reverse = closing is null ? null : Bind( closing );
 				if ( reverse != null && !bindings.Keys.ToHashSet().SetEquals( reverse.Keys ) ) continue;
-				var animation = new GameObject( root, false, $"{node.Name} animation" );
+				var animation = new GameObject( group ?? root, false, $"{node.Name} animation" );
 				var player = animation.AddComponent<MountedFixtureAnimation>();
 				player.Control = control;
 				player.Duration = train ? clip.Duration * (clip.Intervals + 1) / clip.Intervals : clip.Duration;
-				player.Loop = train;
+				player.Autoplay = group.IsValid();
+				player.Loop = train || player.Autoplay;
 				player.CloseDuration = closing?.Duration ?? 0;
 				var rig = new Rig( player, clip, bindings, reverse is null ? null : new Rig( player, closing, reverse ) );
 				foreach ( var animated in bindings.Keys ) rigs[animated] = rig;
@@ -172,10 +185,10 @@ internal sealed partial class PhasmophobiaScene
 				? objectId : FixtureBoneOwner( scene.Parent( objectId ) );
 		}
 
-		FixtureBone AnimatedBone( long objectId )
+		FixtureBone AnimatedBone( long objectId, bool interactiveOnly = false )
 		{
 			var id = FixtureBoneOwner( objectId );
-			if ( id == 0 ) return null;
+			if ( id == 0 || (interactiveOnly && rigs[id].Player.Autoplay) ) return null;
 			if ( fixtureBones.TryGetValue( id, out var existing ) ) return existing;
 
 			var rig = rigs[id];
@@ -184,7 +197,7 @@ internal sealed partial class PhasmophobiaScene
 			var pose = NMatrix.CreateFromQuaternion( orientation ) * NMatrix.CreateTranslation( world.Translation );
 			NMatrix.Invert( pose, out var inverse );
 
-			var target = new GameObject( root, false, scene.Nodes[id].Name )
+			var target = new GameObject( rig.Player.Autoplay ? rig.Player.GameObject : root, false, scene.Nodes[id].Name )
 			{
 				LocalPosition = UnityCoordinates.Position( world.Translation ),
 				LocalRotation = UnityCoordinates.Orientation( orientation )
@@ -269,12 +282,19 @@ public sealed class MountedFixtureAnimation : Component
 	[Property] public float Duration { get; set; }
 	[Property] public float CloseDuration { get; set; }
 	internal bool Closing => CloseDuration > 0 && Control.IsValid() && Control.Running;
+	[Property] public bool Autoplay { get; set; }
 	[Property] public bool Loop { get; set; }
 	internal float Progress { get; private set; }
 
 	protected override void OnUpdate()
 	{
-		if ( Duration <= 0 || !Control.IsValid() ) return;
+		if ( Duration <= 0 ) return;
+		if ( Autoplay )
+		{
+			Progress = (Progress + Time.Delta / Duration) % 1;
+			return;
+		}
+		if ( !Control.IsValid() ) return;
 		var step = Time.Delta / (Closing ? CloseDuration : Duration);
 		// The vise clip opens the jaw. Idle uses the open endpoint, and the
 		// tightening control traverses the same motion in reverse.

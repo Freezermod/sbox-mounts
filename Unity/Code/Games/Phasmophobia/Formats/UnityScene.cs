@@ -105,7 +105,7 @@ internal sealed class UnityScene
 		Nodes[child.Object].Name is "LOD1" or "LOD2" or "LOD3" &&
 		Placements[child.Object].Local.IsIdentity && child.Materials.SequenceEqual( parent.Materials );
 
-	// Weather-controlled panes typically start inactive. Keep the same LOD
+	// Weather-controlled renderers typically start inactive. Keep the same LOD
 	// selection as the main pass and leave unrelated inactive meshes alone.
 	public IEnumerable<(Renderer Data, ObjectRef Mesh, int Mask)> WeatherRenderers( Func<long, bool> include )
 	{
@@ -114,8 +114,8 @@ internal sealed class UnityScene
 		{
 			if ( !data.Enabled || data.ShadowsOnly || lowerLods.Contains( data.Id ) || hiddenRenderers.Contains( data.Id ) ||
 				!filters.TryGetValue( data.Object, out var mesh ) || mesh.Id == 0 || !include( data.Object ) ) continue;
-			var mask = WeatherEvents.Hierarchy( data.Object ) & ~UnityWeather.DefaultMask;
-			if ( mask != 0 && mask != UnityWeather.DefaultMask - 1 ) candidates[data.Object] = (data, mesh, mask);
+			var mask = WeatherEvents.Hierarchy( data.Object );
+			if ( mask != 0 && mask != UnityWeatherEvents.All ) candidates[data.Object] = (data, mesh, mask);
 		}
 		foreach ( var (id, candidate) in candidates )
 		{
@@ -350,7 +350,7 @@ internal sealed class UnityScene
 						ReadFingerprintRenderer( reader, entry );
 						break;
 					}
-					if ( !enabled || script is not ("Candlebra" or "HingeDoor" or "SlideDoor" or "Drawer" or "InteractEffects" or "Toilet" or "FuseBox" or "GarageDoorAnimator" or
+					if ( !enabled || script is not ("DOTweenAnimation" or "Candlebra" or "HingeDoor" or "SlideDoor" or "Drawer" or "InteractEffects" or "Toilet" or "FuseBox" or "GarageDoorAnimator" or
 						"ClothDoor" or "LightSwitch" or "LightSource" or "Noise" or "InteractEffects2" or "HouseAmbientSoundController" or
 						"RandomAudioClip" or "InteractEffectsAudioController" or "PlayOneshotAudioByTime" or "EnvironmentEffects" or
 						"VolumetricFog" or "FogVoid" or "FogPointLight" or "AzureSkyRenderController" or "AzureEnvironmentController" or "AzureWeatherController" or "AzureTimeController" or "AudioGroupOverride" or "LevelRoom" or "RandomWeather" or "WeatherObject" or "FogManager" or "AzureEffectsController") ) break;

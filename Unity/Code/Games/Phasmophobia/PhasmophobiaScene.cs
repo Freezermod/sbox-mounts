@@ -147,6 +147,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 			BuildLights();
 			ConnectSwitches();
 			ConnectControls();
+			PrepareWeatherModels();
 			PrepareFixtureAnimations();
 			foreach ( var id in scene.Variants.Keys ) layouts[id] = new();
 			BuildVisuals();
@@ -406,7 +407,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 				if ( !geometry.HasGeometry ) continue;
 				var obj = new GameObject( root, false, "Window rain" );
 				Attach( obj, geometry, $"rain_glass_{index++}", true, ModelRenderer.ShadowRenderType.Off );
-				weather.Targets.Add( new() { Object = obj, Mask = mask, RainGlass = true } );
+				weather.Targets.Add( new() { Object = obj, Mask = mask & ~UnityWeather.DefaultMask, RainGlass = true } );
 			}
 		}
 
@@ -414,6 +415,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 		{
 			foreach ( var (renderer, reference) in scene.Renderers( includeShadowCasters: true, includeVariants: true ) )
 			{
+				if ( weatherModels.ContainsKey( renderer.Object ) ) continue;
 				var role = objects.Role( renderer.Object );
 				if ( role == ObjectRole.World && (objects.IsOcclusionProxy( renderer.Object ) ||
 					objects.IsWindowRain( renderer.Object )) ) continue;
@@ -442,6 +444,8 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 					PlaceRenderer( renderer, reference, world, fixedVisual ? Cell( nonCastingCells, world ) : null );
 				}
 			}
+
+			BuildWeatherModels();
 
 			var switchGeometry = new Dictionary<long, UnityGeometry>();
 			foreach ( var skin in scene.SkinnedRenderers() )
@@ -592,7 +596,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 					destination = layout;
 					transform = world;
 				}
-				else if ( AnimatedBone( shape.Object ) is { } bone )
+				else if ( AnimatedBone( shape.Object, interactiveOnly: true ) is { } bone )
 				{
 					destination = bone.Geometry;
 					transform = world * bone.Inverse;
@@ -686,12 +690,18 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 				var controlled = switched || direct;
 				var independent = !controlled && input.Kind is 0 or 2 &&
 					(glowing.Contains( input.Object ) || glowing.Contains( scene.Parent( input.Object ) ));
+				// A disabled ancestor may be enabled by the weather controller.
+				// Weather gates the object while switches control its light component.
+				var mask = weather.IsValid() && input.Kind is 0 or 2
+					? scene.WeatherEvents.Hierarchy( input.Object ) : UnityWeatherEvents.All;
+				var weatherLight = mask != 0 && mask != UnityWeatherEvents.All;
+				if ( weatherLight ) active = true;
 				if ( objects.Role( input.Object ) != ObjectRole.World || (useMoon && input.Kind == 1) || (!controlled && (!active || (!input.Enabled && !independent))) ) continue;
 				if ( input.Kind is < 0 or > 2 || input.Intensity <= 0 || !float.IsFinite( input.Intensity ) ) continue;
 
 				NMatrix.Decompose( world, out _, out var rotation, out var position );
 				var name = scene.Nodes.TryGetValue( input.Object, out var node ) ? node.Name : "Light";
-				var lamp = new GameObject( root, true, name )
+				var lamp = new GameObject( root, !weatherLight, name )
 				{
 					LocalPosition = UnityCoordinates.Position( position ),
 					LocalRotation = UnityCoordinates.Orientation( rotation )
@@ -705,6 +715,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 					_ => Point( lamp, radius )
 				};
 				light.Enabled = active && (direct || independent || input.Enabled);
+				if ( weatherLight ) BindWeather( lamp, mask );
 				// Keep the authored shadow flag as the camera moves. The renderer
 				// budgets and caches local maps based on their size in each view.
 				light.Shadows = input.Shadows;
