@@ -82,6 +82,10 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 				f.GetValueOrDefault( "_NormalStrength" ), f.GetValueOrDefault( "_DistortionStrength" ) * f.GetValueOrDefault( "_Distortion" ) ) );
 			material.Set( "g_vFilm", new Vector4( f.GetValueOrDefault( "_RainAlpha" ), f.GetValueOrDefault( "_RainMetallic" ),
 				f.GetValueOrDefault( "_RainSmoothness" ), 0 ) );
+			// Both window graphs use the first spots layer. The other two have zero amount.
+			material.Set( "g_vSpots", new Vector4( f.GetValueOrDefault( "_Spotssize" ), f.GetValueOrDefault( "_Spotsamount" ),
+				f.GetValueOrDefault( "_SpotsStrength" ), f.GetValueOrDefault( "_SpotsSpeed" ) ) );
+			material.Set( "g_flSpotLife", f.GetValueOrDefault( "_SpotsLife" ) );
 			return rainGlass[source] = material;
 		}
 		catch ( Exception error ) when ( error is IOException or InvalidDataException )

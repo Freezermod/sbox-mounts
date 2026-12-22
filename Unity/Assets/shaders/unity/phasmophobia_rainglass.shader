@@ -41,6 +41,30 @@ Texture2D g_tScene < Attribute( "FrameBufferCopyTexture" ); SrgbRead( false ); >
 float4 g_vCopy < Attribute( "FrameBufferCopyRectangle" ); Default4( 0, 0, 1, 1 ); >;
 float4 g_vDrips < Default4( 1, 1, 0, 0 ); >;
 float4 g_vFilm < Default4( 0, 0, 0, 0 ); >;
+float4 g_vSpots < Default4( 0, 0, 0, 0 ); >;
+float g_flSpotLife < Default( 0 ); >;
+
+// Approximate the procedural spots separately from the scrolling trail texture.
+// Keep each bead fixed on the pane until it fades, then reseed its position.
+float3 WindowBead( float2 pane )
+{
+	float2 grid = pane * g_vSpots.x;
+	float footprint = max( fwidth( grid.x ), fwidth( grid.y ) );
+	if ( g_vSpots.y <= 0 || g_flSpotLife <= 0 || footprint >= 0.5 ) return 0;
+	float2 cell = floor( grid );
+	float clock = g_flTime * g_vSpots.w / g_flSpotLife + frac( dot( cell, float2( 0.75488, 0.56984 ) ) );
+	float3 seed = frac( float3( cell, floor( clock ) ) * float3( 0.1031, 0.1030, 0.0973 ) );
+	seed += dot( seed, seed.yzx + 33.33 );
+	float3 random = frac( (seed.xxy + seed.yxx) * seed.zyx );
+	// Interpret amount as the fraction of glass covered by circular beads.
+	float radius = min( 0.45, sqrt( g_vSpots.y / 3.141593 ) * (0.5 + random.z) );
+	float2 offset = (frac( grid ) - lerp( radius.xx, 1 - radius.xx, random.xy )) / radius;
+	float phase = frac( clock );
+	float fade = smoothstep( 0, 0.1, phase ) * (1 - smoothstep( 0.7, 1, phase ));
+	float weight = fade * g_vSpots.z * (1 - smoothstep( radius, 0.5, footprint ));
+	float cap = saturate( 1 - dot( offset, offset ) );
+	return float3( -offset * cap, cap * cap ) * weight;
+}
 
 float Trail( float2 uv )
 {
@@ -59,6 +83,9 @@ float Trail( float2 uv )
 	uv.y += g_flTime * g_vDrips.y + frac( floor( uv.x ) * 0.618034 );
 	float height = Trail( uv );
 	float2 slope = float2( Trail( uv + float2( 0.004, 0 ) ), Trail( uv + float2( 0, 0.004 ) ) ) - height;
+	float3 bead = WindowBead( i.vTextureCoords.xy );
+	slope += bead.xy * sign( g_vSpots.x );
+	height = max( height, bead.z );
 	float cover = saturate( height + length( slope ) );
 	if ( cover < 0.002 ) discard;
 
