@@ -3,6 +3,7 @@ using Sandbox.Mounting;
 using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.IO;
 using UnityMount.Formats;
 using UnityMount.Resources;
 
@@ -10,7 +11,7 @@ namespace UnityMount.Phasmophobia;
 
 public sealed partial class PhasmophobiaMount
 {
-	internal sealed record SkyAssets( string Moon, string Stars, string Clouds );
+	internal sealed record SkyAssets( string Moon, string Stars, string Clouds, string Sun, Dictionary<string, UnityWeather> Profiles );
 	readonly Dictionary<int, SkyAssets> skies = [];
 	readonly HashSet<string> registeredSkyTextures = [];
 
@@ -36,12 +37,24 @@ public sealed partial class PhasmophobiaMount
 				!scene.World( controller.Object ).Active ) continue;
 
 			using var reader = controller.Open();
-			reader.Skip( 96 ); // Two transforms, two materials, three shaders and the sun disk
+			reader.Skip( 84 ); // Two transforms, two materials and three shaders
+			var sun = Content.Resolve( scene.File, reader.Reference(), UnityClass.Texture2D );
 			if ( Content.Resolve( scene.File, reader.Reference(), UnityClass.Texture2D ) is not { } moon ||
 				Content.Resolve( scene.File, reader.Reference(), UnityClass.Cubemap ) is not { } stars ||
 				Content.Resolve( scene.File, reader.Reference(), UnityClass.Texture2D ) is not { } clouds ) continue;
 
-			skies[index] = new( Register( context, moon ), Register( context, stars ), Register( context, clouds ) );
+			Dictionary<string, UnityWeather> profiles = null;
+			try
+			{
+				profiles = UnityWeather.Read( Content, scene );
+				UnityWeather.ReadLighting( Content, index, profiles );
+			}
+			catch ( Exception error ) when ( error is IOException or InvalidDataException or ArgumentException )
+			{
+				Log.Warning( $"Incomplete weather data for {scene.File.Name}. {error.Message}" );
+			}
+			skies[index] = new( Register( context, moon ), Register( context, stars ), Register( context, clouds ),
+				sun is { } disk ? Register( context, disk ) : null, profiles );
 			return;
 		}
 	}
@@ -51,6 +64,7 @@ public sealed class PhasmophobiaSky : Component, Component.ExecuteInEditor
 {
 	[Property] public string ResourcePrefix { get; set; }
 	[Property] public Vector3 Moon { get; set; }
+	[Property] public string SunPath { get; set; }
 	[Property] public string MoonPath { get; set; }
 	[Property] public string StarsPath { get; set; }
 	[Property] public string CloudsPath { get; set; }
@@ -61,11 +75,13 @@ public sealed class PhasmophobiaSky : Component, Component.ExecuteInEditor
 
 	GameObject sky;
 	Texture texture;
+	internal Material SkyMaterial { get; private set; }
 
 	protected override void OnEnabled()
 	{
 		if ( string.IsNullOrEmpty( ResourcePrefix ) ) return;
 		var material = Night && !string.IsNullOrEmpty( StarsPath ) ? CreateNightSky() : null;
+		SkyMaterial = material;
 		if ( material is null )
 		{
 			texture = CreateCube( ResourcePrefix, Moon, Night );
@@ -104,6 +120,9 @@ public sealed class PhasmophobiaSky : Component, Component.ExecuteInEditor
 		}
 		material.Set( "g_tSkyTexture", stars );
 		material.Set( "g_tMoon", moon );
+		if ( !string.IsNullOrEmpty( SunPath ) && Texture.Load( SunPath ) is { IsError: false } sun )
+			material.Set( "g_tSun", sun );
+		material.Set( "g_vWeather", Vector4.Zero );
 		material.Set( "g_tClouds", clouds );
 		material.Set( "g_vMoonDirection", new Vector4( Moon.x, Moon.y, Moon.z, 0 ) );
 		material.Set( "g_vSkyAmbient", new Vector4( Ambient.x, Ambient.y, Ambient.z, 1 ) );
@@ -115,6 +134,7 @@ public sealed class PhasmophobiaSky : Component, Component.ExecuteInEditor
 		sky?.Destroy();
 		sky = null;
 		texture = null;
+		SkyMaterial = null;
 	}
 
 	static Texture CreateCube( string path, Vector3 moon, bool night )

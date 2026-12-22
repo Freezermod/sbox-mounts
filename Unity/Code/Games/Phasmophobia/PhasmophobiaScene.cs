@@ -19,6 +19,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 {
 	readonly List<Model> models = [];
 	UnitySurfaces surfaces;
+	int MapIndex => level;
 	PhasmophobiaMount.SkyAssets Sky => Host.SkyFor( level );
 	Dictionary<long, PhasmophobiaEffect> Effects => Host.Controls( level );
 	string FootstepSurface( string material ) => Host.FootstepSurface( level, material );
@@ -725,15 +726,17 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 					Math.Clamp( skyTint.Y, 0.04f, 0.25f ),
 					Math.Clamp( skyTint.Z, 0.05f, 0.30f ) );
 
+			PhasmophobiaSky visual = null;
 			if ( moon.LengthSquared > 0 )
 			{
 				var sky = new GameObject( root, false, "Phasmophobia sky" );
-				var visual = sky.AddComponent<PhasmophobiaSky>();
+				visual = sky.AddComponent<PhasmophobiaSky>();
 				visual.ResourcePrefix = host.ResourcePrefix;
 				visual.Moon = moon;
 				visual.Ambient = new Vector3( skyTint.X, skyTint.Y, skyTint.Z );
 				if ( host.Sky is { } assets )
 				{
+					visual.SunPath = assets.Sun;
 					visual.MoonPath = assets.Moon;
 					visual.StarsPath = assets.Stars;
 					visual.CloudsPath = assets.Clouds;
@@ -754,6 +757,15 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 				light.ShadowCascadeCount = 3;
 				light.ContactShadows = true;
 				light.IncludeStaticShadowCasters = true;
+
+				if ( host.Sky?.Profiles is { Count: > 0 } )
+				{
+					var weather = root.AddComponent<MountedWeather>();
+					weather.Map = host.MapIndex;
+					weather.Sky = visual;
+					weather.Ambient = ambient;
+					weather.KeyLight = light;
+				}
 
 				var exposure = new GameObject( root, MountedPostProcessing.ApplyEffects, "Night exposure" );
 				var controls = root.AddComponent<MountedPostProcessing>();

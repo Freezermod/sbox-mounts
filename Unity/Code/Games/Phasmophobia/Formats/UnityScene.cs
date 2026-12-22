@@ -299,7 +299,7 @@ internal sealed class UnityScene
 					if ( !enabled || script is not ("Candlebra" or "HingeDoor" or "SlideDoor" or "Drawer" or "InteractEffects" or "Toilet" or "FuseBox" or "GarageDoorAnimator" or
 						"ClothDoor" or "LightSwitch" or "LightSource" or "Noise" or "InteractEffects2" or "HouseAmbientSoundController" or
 						"RandomAudioClip" or "InteractEffectsAudioController" or "PlayOneshotAudioByTime" or "EnvironmentEffects" or
-						"VolumetricFog" or "FogVoid" or "FogPointLight" or "AzureSkyRenderController" or "AzureEnvironmentController") ) break;
+						"VolumetricFog" or "FogVoid" or "FogPointLight" or "AzureSkyRenderController" or "AzureEnvironmentController" or "AzureWeatherController" or "RandomWeather") ) break;
 					reader.SkipBlob(); // Component name
 					var size = checked((int)(entry.Offset + entry.Size - reader.BaseStream.Position));
 					behaviours[id] = new( obj, script, reader.Bytes( size ) );

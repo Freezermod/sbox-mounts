@@ -169,7 +169,7 @@ internal static class UnityParticles
 		};
 	}
 
-	static ColorKey[] ReadGradient( UnityReader reader )
+	internal static ColorKey[] ReadGradient( UnityReader reader )
 	{
 		var values = new NVector4[8];
 		var rgb = new float[8];
@@ -221,7 +221,7 @@ internal static class UnityParticles
 		return mode == 3 ? new( Math.Min( min, max ), Math.Max( min, max ) ) : new( max, max );
 	}
 
-	static Key[] ReadKeys( UnityReader reader, float multiplier )
+	internal static Key[] ReadKeys( UnityReader reader, float multiplier )
 	{
 		var keys = new Key[reader.Count( 28 )];
 		for ( var i = 0; i < keys.Length; i++ )
@@ -233,7 +233,7 @@ internal static class UnityParticles
 		return keys;
 	}
 
-	static void SkipKeys( UnityReader reader )
+	internal static void SkipKeys( UnityReader reader )
 	{
 		reader.SkipArray( 28 );
 		reader.Skip( 12 );
