@@ -16,6 +16,7 @@ internal sealed class UnityWeather( string name, float hour, NVector4 fog, float
 	public readonly NVector4 Fog = fog;
 	public readonly float Density = density;
 	public float ProbeScale { get; private set; } = 1;
+	public NVector3? ClockDirection { get; private set; }
 	public NVector3? LightAngles { get; private set; }
 	readonly Dictionary<string, float> numbers = [];
 	readonly Dictionary<string, NVector4> colors = [];
@@ -51,6 +52,8 @@ internal sealed class UnityWeather( string name, float hour, NVector4 fog, float
 			fields[i] = new( bindings.Text(), min, max );
 		}
 
+		var clock = scene.Behaviours.Values.FirstOrDefault( x => x.Type == "AzureTimeController" && scene.World( x.Object ).Active );
+		var east = ClockAxis( scene, clock );
 		using var list = selector.Open();
 		list.Skip( 160 ); // Effect objects and overrides
 		foreach ( var reference in list.References() )
@@ -70,10 +73,34 @@ internal sealed class UnityWeather( string name, float hour, NVector4 fog, float
 				data.ReadInt32() != fields.Length ) continue;
 			var weather = new UnityWeather( Names[kind], time, tint, strength );
 			foreach ( var field in fields ) weather.ReadValue( data, field );
+			if ( east is { } axis )
+			{
+				var rise = weather.Scalar( "sunTextureIntensity" ) > weather.Scalar( "moonTextureIntensity" ) ? 6 : 18;
+				var angle = (time - rise) * MathF.PI / 12;
+				weather.ClockDirection = axis * MathF.Cos( angle ) + NVector3.UnitY * MathF.Sin( angle );
+			}
 			if ( weather.numbers.ContainsKey( "intensity" ) && weather.colors.ContainsKey( "color" ) &&
 				weather.colors.ContainsKey( "environmentAmbientColor" ) ) profiles[weather.Name] = weather;
 		}
 		return profiles;
+	}
+
+	// Azure's simple clock rotates the celestial axis by 15 degrees per hour.
+	// The moon's saved translation is a prefab offset shared across maps.
+	static NVector3? ClockAxis( UnityScene scene, UnityScene.Behaviour clock )
+	{
+		if ( clock.Data is not { Length: >= 64 } ) return null;
+		using var reader = clock.Open();
+		reader.Reference(); // Sun
+		var moon = scene.TransformOwner( reader.Reference() );
+		if ( moon == 0 ) return null;
+		reader.Skip( 36 );
+		var angle = (reader.ReadSingle() - 18) * MathF.PI / 12;
+		var direction = -NVector3.Transform( NVector3.UnitZ, scene.WorldRotation( moon ) );
+		var horizontal = new NVector3( direction.X, 0, direction.Z );
+		if ( !float.IsFinite( angle ) || Math.Abs( direction.Y - MathF.Sin( angle ) ) > 0.001f ||
+			horizontal.LengthSquared() < 0.0001f ) return null;
+		return NVector3.Normalize( horizontal ) * MathF.Sign( MathF.Cos( angle ) );
 	}
 
 	// APV overrides live with the probe bake. Only use the base scene or

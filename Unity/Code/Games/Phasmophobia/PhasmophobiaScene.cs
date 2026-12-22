@@ -30,10 +30,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 	protected override void BuildScene()
 	{
 		var source = Host.Content.GetFile( $"level{level}" );
-		var variant = PhasmophobiaMount.Restricted;
-		var scene = new UnityScene( Host.Content, source, variant );
-		if ( variant > 0 )
-			Log.Info( $"{Title} layout: {scene.SelectedVariant ?? "full map (requested variant unavailable)"}" );
+		var scene = new UnityScene( Host.Content, source );
 		var root = new GameObject( true, Title );
 		var quality = root.AddComponent<MountedTextureQuality>();
 		quality.ScenePath = Path;
@@ -109,6 +106,23 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 		readonly HashSet<Asset> invalid = [];
 		uint collisionMask;
 		bool usesMoonlight;
+		readonly Dictionary<long, UnityGeometry> layouts = [];
+
+		void BuildLayouts()
+		{
+			foreach ( var (id, geometry) in layouts )
+			{
+				if ( !geometry.HasGeometry ) continue;
+				var obj = new GameObject( root, false, scene.Nodes[id].Name );
+				obj.Tags.Add( "world" );
+				Attach( obj, geometry, $"layout_{id}", true );
+				// Keep the controller on the active root so it can restore a disabled layout.
+				var layout = root.AddComponent<MountedLayout>();
+				layout.Barriers = obj;
+				layout.Number = scene.Variants[id];
+				obj.Enabled = layout.Number == PhasmophobiaMount.Restricted;
+			}
+		}
 		MountedWeather weather;
 
 		void BindWeather( GameObject obj, int mask )
@@ -132,10 +146,12 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 			ConnectSwitches();
 			ConnectControls();
 			PrepareFixtureAnimations();
+			foreach ( var id in scene.Variants.Keys ) layouts[id] = new();
 			BuildVisuals();
 			foreach ( var (id, geometry) in ornaments )
 				if ( geometry.HasGeometry ) Attach( controls[id].GameObject, geometry, $"ornament_{id}", false );
 			BuildCollision();
+			BuildLayouts();
 			BuildTerrain();
 			BuildSpawnPoints();
 			BuildAudio();
@@ -356,13 +372,19 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 
 		void BuildVisuals()
 		{
-			foreach ( var (renderer, reference) in scene.Renderers( includeShadowCasters: true ) )
+			foreach ( var (renderer, reference) in scene.Renderers( includeShadowCasters: true, includeVariants: true ) )
 			{
 				var role = objects.Role( renderer.Object );
 				if ( role == ObjectRole.World && (objects.IsOcclusionProxy( renderer.Object ) ||
 					objects.IsWindowRain( renderer.Object )) ) continue;
 
 				var world = scene.World( renderer.Object ).Matrix;
+				if ( layouts.TryGetValue( scene.VariantOwner( renderer.Object ), out var layout ) )
+				{
+					if ( role == ObjectRole.World && !renderer.ShadowsOnly )
+						PlaceRenderer( renderer, reference, world, layout );
+					continue;
+				}
 				if ( role == ObjectRole.World && !renderer.ShadowsOnly && ClothOwner( renderer.Object ) is { } flap )
 				{
 					var transform = renderer.PartCount > 0 ? NMatrix.Identity : world;
@@ -508,7 +530,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 				destination.AddBoxCollision( (min + max) * 0.5f, max - min, transform, host.FootstepSurface( material ), primitive: true );
 			}
 
-			foreach ( var shape in scene.Colliders )
+			foreach ( var shape in scene.LayoutColliders )
 			{
 				if ( shape.Trigger || clothGrabObjects.Contains( shape.Object ) || objects.IsTruckExitBlocker( shape.Object ) ||
 					objects.Role( shape.Object ) != ObjectRole.World || waterSurfaces.Contains( shape.Object ) ||
@@ -525,7 +547,12 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 				var material = physics.ForFootsteps( shape.Object );
 				UnityGeometry destination;
 				NMatrix transform;
-				if ( AnimatedBone( shape.Object ) is { } bone )
+				if ( layouts.TryGetValue( scene.VariantOwner( shape.Object ), out var layout ) )
+				{
+					destination = layout;
+					transform = world;
+				}
+				else if ( AnimatedBone( shape.Object ) is { } bone )
 				{
 					destination = bone.Geometry;
 					transform = world * bone.Inverse;

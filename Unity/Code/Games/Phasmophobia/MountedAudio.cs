@@ -73,6 +73,8 @@ public sealed class MountedAmbientLoop : Component
 	[Property] public ModelRenderer Fountain { get; set; }
 	[ConVar( "phasmophobia_weather_audio", Help = "Volume multiplier for weather-controlled loops (0 muted, 1 authored, 2 maximum)." )]
 	public static float WeatherVolume { get; set; } = 1;
+	[Property] public MountedAmbience Ambience { get; set; }
+	[Property] public int Channel { get; set; } = -1;
 	[Property] public bool WeatherControlled { get; set; }
 	float flow = 1;
 	[Property] public string Sample { get; set; }
@@ -119,6 +121,7 @@ public sealed class MountedAmbientLoop : Component
 		retryAt = Time.Now + 2;
 		playing = MountedAudio.Play( Sample, WorldPosition, level, Pitch, Blend, Distance, PreserveVolume );
 		if ( playing is null ) return;
+		if ( Ambience.IsValid() && Ambience.Route( Channel ) is { } mixer ) playing.TargetMixer = mixer;
 		playing.MinDistance = MinimumDistance;
 		if ( UseCurve ) playing.Falloff = Falloff;
 	}

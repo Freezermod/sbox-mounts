@@ -13,7 +13,7 @@ namespace UnityMount.Phasmophobia;
 
 public sealed partial class PhasmophobiaMount : BaseGameMount
 {
-	[ConVar( "phasmophobia_restricted", Help = "Layout on next map load. 0 full map, 1–5 authored small map number. Unsupported numbers use the full map." )]
+	[ConVar( "phasmophobia_restricted", Help = "Live barrier layout. 0 full map, 1–5 authored small map number. Unsupported numbers use the full map." )]
 	public static int Restricted { get; set; }
 
 	[ConVar( "phasmophobia_texture_resolution", Help = "Maximum imported texture dimension in pixels (0 follows s&box, 128–8192). Updates streamed surfaces gradually. The renderer controls residency." )]

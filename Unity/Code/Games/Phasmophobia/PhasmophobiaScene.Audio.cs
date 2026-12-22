@@ -164,8 +164,53 @@ internal sealed partial class PhasmophobiaScene
 				fixtureAudio[audio.Id] = (clip, power, volume);
 		}
 
+		readonly Dictionary<ObjectRef, int> channels = [];
+		MountedAmbience ambience;
+
+		void BuildMixer()
+		{
+			if ( Application.IsHeadless ) return;
+			try
+			{
+				if ( UnityMixer.Read( Content, scene ) is not { } mixer ) return;
+				ambience = root.AddComponent<MountedAmbience>();
+				ambience.Outside = mixer.Outside;
+				ambience.Snapshots = mixer.Snapshots;
+				foreach ( var (box, snapshot, priority) in mixer.Zones )
+				{
+					var world = scene.World( box.Object ).Matrix;
+					if ( !System.Numerics.Matrix4x4.Decompose( world, out var scale, out _, out _ ) ) continue;
+					ambience.Zones.Add( new()
+					{
+						Center = UnityCoordinates.Position( NVector3.Transform( box.Center, world ) ),
+						HalfSize = UnityCoordinates.Size( box.Size * NVector3.Abs( scale ) ) * 0.5f,
+						Rotation = UnityCoordinates.Orientation( scene.WorldRotation( box.Object ) ),
+						Snapshot = snapshot,
+						Priority = priority
+					} );
+				}
+				foreach ( var (reference, bus) in mixer.Channels )
+				{
+					channels[reference] = ambience.Buses.Count;
+					ambience.Buses.Add( new() { Name = bus.Name, Gain = bus.Gain, Cutoff = bus.Cutoff } );
+				}
+			}
+			catch ( Exception error ) when ( error is IOException or InvalidDataException )
+			{
+				Log.Warning( $"Could not import Phasmophobia ambience mixer. {error.Message}" );
+			}
+		}
+
+		void Route( MountedAmbientLoop loop, UnityAudio.Source input )
+		{
+			if ( !channels.TryGetValue( input.Mixer, out var channel ) ) return;
+			loop.Ambience = ambience;
+			loop.Channel = channel;
+		}
+
 		void BuildAudio()
 		{
+			BuildMixer();
 			if ( weather.IsValid() )
 			{
 				foreach ( var (channel, source) in scene.WeatherEvents.Loops )
@@ -174,6 +219,7 @@ internal sealed partial class PhasmophobiaScene
 					var obj = new GameObject( root, false, scene.Nodes[source.Object].Name );
 					var loop = obj.AddComponent<MountedAmbientLoop>();
 					loop.Sample = sample;
+					Route( loop, source );
 					loop.Pitch = source.Pitch;
 					loop.WeatherControlled = true;
 					weather.Loops[channel] = loop;
@@ -194,6 +240,7 @@ internal sealed partial class PhasmophobiaScene
 				};
 				var ambient = obj.AddComponent<MountedAmbientLoop>();
 				ambient.Sample = sample;
+				if ( !controlled ) Route( ambient, input );
 				ambient.WeatherControlled = mask != UnityWeatherEvents.All;
 				ambient.Power = fixture.Power;
 				ambient.Volume = controlled ? fixture.Volume : input.Volume;

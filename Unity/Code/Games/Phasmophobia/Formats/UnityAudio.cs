@@ -9,7 +9,7 @@ internal static class UnityAudio
 	internal readonly record struct Clip( string Name, int Channels, int Rate, StreamingData Stream );
 	internal readonly record struct AttenuationKey( float Time, float Value, float InSlope, float OutSlope );
 	internal readonly record struct Source( long Object, ObjectRef Clip, float Volume, float Pitch, float Blend, float MinDistance,
-		float MaxDistance, int Rolloff, AttenuationKey[] Attenuation, bool Autoplay, bool Loop );
+		float MaxDistance, int Rolloff, AttenuationKey[] Attenuation, bool Autoplay, bool Loop, ObjectRef Mixer );
 	internal readonly record struct Switch( ObjectRef[] Toggle, ObjectRef[] On, ObjectRef[] Off );
 	internal readonly record struct Door( ObjectRef[] Close, ObjectRef[] Open, float CloseVolume, ObjectRef LoopSource );
 	internal readonly record struct Region( ObjectRef Box, ObjectRef[] Clips, bool RandomHeight, float MinInterval, float MaxInterval );
@@ -84,7 +84,7 @@ internal static class UnityAudio
 		var owner = reader.Reference().Id;
 		var enabled = reader.ReadBoolean();
 		reader.Align();
-		reader.Skip( 12 ); // Output mixer
+		var mixer = reader.Reference();
 		var legacy = reader.Reference();
 		var clip = reader.Reference();
 		if ( clip.Id == 0 ) clip = legacy;
@@ -110,7 +110,7 @@ internal static class UnityAudio
 		var pan = ReadCurve( reader, end );
 		var blend = pan.Length == 0 ? 0 : pan[0].Value;
 		if ( !float.IsFinite( blend ) || !float.IsFinite( minimum ) || !float.IsFinite( maximum ) ) return null;
-		return new( owner, clip, volume, pitch, Math.Clamp( blend, 0, 1 ), minimum, maximum, rolloff, curve, playOnAwake, loop );
+		return new( owner, clip, volume, pitch, Math.Clamp( blend, 0, 1 ), minimum, maximum, rolloff, curve, playOnAwake, loop, mixer );
 	}
 
 	static AttenuationKey[] ReadCurve( UnityReader reader, long end )

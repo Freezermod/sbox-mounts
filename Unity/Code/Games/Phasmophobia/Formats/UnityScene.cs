@@ -79,6 +79,7 @@ internal sealed class UnityScene
 	public Dictionary<long, ObjectEntry> Cloth { get; } = [];
 	public Dictionary<long, Sink> Sinks { get; } = [];
 	public HashSet<long> CameraFacing { get; } = [];
+	public IEnumerable<Collider> LayoutColliders => colliders.Where( x => World( x.Object ).Active || VariantOwner( x.Object ) != 0 );
 	public IEnumerable<Collider> Colliders => colliders.Where( x => World( x.Object ).Active );
 
 	public Dictionary<long, UnityAudio.Switch> NeonClicks { get; } = [];
@@ -92,10 +93,10 @@ internal sealed class UnityScene
 
 	public bool IsPickupEquipment( long obj ) => equipmentComponents.Contains( obj );
 
-	public IEnumerable<(Renderer Data, ObjectRef Mesh)> Renderers( bool includeShadowCasters = false )
+	public IEnumerable<(Renderer Data, ObjectRef Mesh)> Renderers( bool includeShadowCasters = false, bool includeVariants = false )
 	{
 		foreach ( var data in renderers )
-			if ( Visible( data, includeShadowCasters ) &&
+			if ( Visible( data, includeShadowCasters, includeVariants ) &&
 				filters.TryGetValue( data.Object, out var mesh ) && mesh.Id != 0 )
 				yield return (data, mesh);
 	}
@@ -123,30 +124,40 @@ internal sealed class UnityScene
 				yield return skin;
 	}
 
-	bool Visible( Renderer renderer, bool includeShadowCasters = false ) => renderer.Enabled && (includeShadowCasters || !renderer.ShadowsOnly) &&
-		!lowerLods.Contains( renderer.Id ) && !hiddenRenderers.Contains( renderer.Id ) && (World( renderer.Object ).Active || litFlames.Contains( renderer.Id ));
+	bool Visible( Renderer renderer, bool includeShadowCasters = false, bool includeVariants = false ) => renderer.Enabled && (includeShadowCasters || !renderer.ShadowsOnly) &&
+		!lowerLods.Contains( renderer.Id ) && !hiddenRenderers.Contains( renderer.Id ) && (World( renderer.Object ).Active || (includeVariants && VariantOwner( renderer.Object ) != 0) || litFlames.Contains( renderer.Id ));
 
 	public long TransformOwner( ObjectRef reference ) => reference.File == 0 ? transformObjects.GetValueOrDefault( reference.Id ) : 0;
 
-	public string SelectedVariant { get; private set; }
+	public Dictionary<long, int> Variants { get; } = [];
+	readonly Dictionary<long, long> variantOwners = [];
 
-	void SelectVariant( int number )
+	void IndexVariants()
 	{
-		// Apply the authored group before any visibility or collision queries
-		// populate the world transform cache. Some shipped layouts are unused.
-		var prefix = $"Small Map {number} (";
+		const string prefix = "Small Map ";
 		foreach ( var (id, node) in Nodes )
 		{
 			if ( !node.Name.StartsWith( prefix, StringComparison.Ordinal ) ||
 				node.Name.Contains( "NOTINUSE", StringComparison.OrdinalIgnoreCase ) ||
 				Nodes.GetValueOrDefault( Parent( id ) ).Name != "Small Map Variants" ) continue;
-			Nodes[id] = node with { Active = true };
-			SelectedVariant = node.Name;
-			return;
+			var end = node.Name.IndexOf( " (", StringComparison.Ordinal );
+			if ( end > prefix.Length && int.TryParse( node.Name[prefix.Length..end], out var number ) && number > 0 )
+				Variants[id] = number;
 		}
 	}
 
-	public UnityScene( Workspace workspace, SerializedFile file, int variant = 0 )
+	// Only the layout root is switched. Keep disabled children dormant, and
+	// leave the ordinary active hierarchy alone for prop and interaction import.
+	public long VariantOwner( long id )
+	{
+		if ( id == 0 || Variants.Count == 0 ) return 0;
+		if ( variantOwners.TryGetValue( id, out var owner ) ) return owner;
+		variantOwners[id] = 0;
+		if ( Variants.ContainsKey( id ) ) return variantOwners[id] = World( Parent( id ) ).Active ? id : 0;
+		return variantOwners[id] = Nodes.GetValueOrDefault( id ).Active ? VariantOwner( Parent( id ) ) : 0;
+	}
+
+	public UnityScene( Workspace workspace, SerializedFile file )
 	{
 		File = file;
 		var tags = workspace.GameObjectTags();
@@ -318,7 +329,7 @@ internal sealed class UnityScene
 					if ( !enabled || script is not ("Candlebra" or "HingeDoor" or "SlideDoor" or "Drawer" or "InteractEffects" or "Toilet" or "FuseBox" or "GarageDoorAnimator" or
 						"ClothDoor" or "LightSwitch" or "LightSource" or "Noise" or "InteractEffects2" or "HouseAmbientSoundController" or
 						"RandomAudioClip" or "InteractEffectsAudioController" or "PlayOneshotAudioByTime" or "EnvironmentEffects" or
-						"VolumetricFog" or "FogVoid" or "FogPointLight" or "AzureSkyRenderController" or "AzureEnvironmentController" or "AzureWeatherController" or "RandomWeather" or "WeatherObject" or "FogManager" or "AzureEffectsController") ) break;
+						"VolumetricFog" or "FogVoid" or "FogPointLight" or "AzureSkyRenderController" or "AzureEnvironmentController" or "AzureWeatherController" or "AzureTimeController" or "AudioGroupOverride" or "LevelRoom" or "RandomWeather" or "WeatherObject" or "FogManager" or "AzureEffectsController") ) break;
 					reader.SkipBlob(); // Component name
 					var size = checked((int)(entry.Offset + entry.Size - reader.BaseStream.Position));
 					behaviours[id] = new( obj, script, reader.Bytes( size ) );
@@ -367,7 +378,7 @@ internal sealed class UnityScene
 					break;
 			}
 		}
-		if ( variant > 0 ) SelectVariant( variant );
+		IndexVariants();
 		WeatherEvents = new( this );
 		// The stand powers a group of wicks with one shared light. Restore
 		// only the referenced sprites, leaving individual lights and audio dormant.

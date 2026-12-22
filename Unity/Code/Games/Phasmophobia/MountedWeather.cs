@@ -22,6 +22,9 @@ public sealed class MountedWeather : Component, Component.ExecuteInEditor
 	[ConVar( "phasmophobia_weather_probes", Help = "Apply relative baked probe intensity changes from map weather settings." )]
 	public static bool WeatherProbes { get; set; } = true;
 
+	[ConVar( "phasmophobia_weather_light", Help = "Directional weather light multiplier (0–6). Does not change sky or ambient exposure." )]
+	public static float LightScale { get; set; } = 1;
+
 	internal float ProbeScale { get; private set; } = 1;
 	[Property] public int Map { get; set; }
 	[Property] public PhasmophobiaSky Sky { get; set; }
@@ -55,6 +58,7 @@ public sealed class MountedWeather : Component, Component.ExecuteInEditor
 	}
 
 	string applied;
+	float appliedScale;
 	Material lastSky;
 	Color originalAmbient, originalLight;
 	float originalIntensity;
@@ -64,7 +68,7 @@ public sealed class MountedWeather : Component, Component.ExecuteInEditor
 	protected override void OnUpdate()
 	{
 		if ( Application.IsHeadless || !Sky.IsValid() || !Ambient.IsValid() || !KeyLight.IsValid() ||
-			Sky.SkyMaterial is not { IsError: false } material || (applied == Weather && lastSky == material) ) return;
+			Sky.SkyMaterial is not { IsError: false } material || (applied == Weather && appliedScale.Equals( LightScale ) && lastSky == material) ) return;
 		if ( Sandbox.Mounting.Directory.Get( "phasmophobia" ) is not PhasmophobiaMount mount ||
 			mount.SkyFor( Map )?.Profiles is not { } profiles ) return;
 
@@ -84,9 +88,10 @@ public sealed class MountedWeather : Component, Component.ExecuteInEditor
 
 		lastSky = material;
 		applied = Weather;
+		appliedScale = LightScale;
 		var name = Weather?.Trim() ?? "default";
 		if ( profiles.TryGetValue( name, out var profile ) )
-			Apply( material, profile, profiles.GetValueOrDefault( "dark_night" ) );
+			Apply( material, profile );
 		else
 		{
 			if ( !name.Equals( "default", StringComparison.OrdinalIgnoreCase ) )
@@ -130,7 +135,7 @@ public sealed class MountedWeather : Component, Component.ExecuteInEditor
 	static Vector3 Rgb( NVector4 c ) => new( c.X, c.Y, c.Z );
 	static Color Tint( Vector3 c ) => new( c.x, c.y, c.z );
 
-	void Apply( Material material, UnityWeather profile, UnityWeather baseline )
+	void Apply( Material material, UnityWeather profile )
 	{
 		var sun = profile.Scalar( "sunTextureIntensity" );
 		var moon = profile.Scalar( "moonTextureIntensity" );
@@ -142,6 +147,8 @@ public sealed class MountedWeather : Component, Component.ExecuteInEditor
 			var forward = System.Numerics.Vector3.Transform( System.Numerics.Vector3.UnitZ, rotation );
 			source = -UnityCoordinates.Direction( forward );
 		}
+		else if ( profile.ClockDirection is { } directionFromClock )
+			source = UnityCoordinates.Direction( directionFromClock );
 		else if ( sun > moon )
 		{
 			// Approximate the solar arc from the profile clock and the scene's
@@ -152,16 +159,12 @@ public sealed class MountedWeather : Component, Component.ExecuteInEditor
 		}
 		var light = Rgb( profile.Color( "color" ) );
 		var peak = Math.Max( 0.001f, Math.Max( light.x, Math.Max( light.y, light.z ) ) );
-		// Match the existing directional light units while retaining the
-		// relative RGB energy of the Unity light across profiles.
+		// Keep the profile's RGB energy instead of scaling every map against
+		// the placeholder directional light in the default environment.
 		KeyLight.LocalRotation = Rotation.LookAt( -source );
 		KeyLight.LightColor = Tint( light / peak );
-		var reference = baseline?.Color( "color" ) ?? NVector4.One;
-		var referencePeak = Math.Max( reference.X, Math.Max( reference.Y, reference.Z ) );
-		var referenceEnergy = (baseline?.Scalar( "intensity" ) ?? 1) * referencePeak;
-		KeyLight.Intensity = referenceEnergy > 0
-			? originalIntensity * profile.Scalar( "intensity" ) * peak / referenceEnergy
-			: originalIntensity;
+		var gain = float.IsFinite( LightScale ) ? Math.Clamp( LightScale, 0, 6 ) : 1;
+		KeyLight.Intensity = profile.Scalar( "intensity" ) * peak * gain;
 
 		var scatter = Rgb( profile.Color( "rayleighColor" ) ) * profile.Scalar( "rayleigh" );
 		var haze = Rgb( profile.Color( "mieColor" ) ) * profile.Scalar( "mie" );
