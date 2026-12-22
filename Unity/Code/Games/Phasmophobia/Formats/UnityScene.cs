@@ -101,6 +101,30 @@ internal sealed class UnityScene
 				yield return (data, mesh);
 	}
 
+	bool IsDetailChild( Renderer child, Renderer parent ) =>
+		Nodes[child.Object].Name is "LOD1" or "LOD2" or "LOD3" &&
+		Placements[child.Object].Local.IsIdentity && child.Materials.SequenceEqual( parent.Materials );
+
+	// Weather-controlled panes typically start inactive. Keep the same LOD
+	// selection as the main pass and leave unrelated inactive meshes alone.
+	public IEnumerable<(Renderer Data, ObjectRef Mesh, int Mask)> WeatherRenderers( Func<long, bool> include )
+	{
+		var candidates = new Dictionary<long, (Renderer Data, ObjectRef Mesh, int Mask)>();
+		foreach ( var data in renderers )
+		{
+			if ( !data.Enabled || data.ShadowsOnly || lowerLods.Contains( data.Id ) || hiddenRenderers.Contains( data.Id ) ||
+				!filters.TryGetValue( data.Object, out var mesh ) || mesh.Id == 0 || !include( data.Object ) ) continue;
+			var mask = WeatherEvents.Hierarchy( data.Object ) & ~UnityWeather.DefaultMask;
+			if ( mask != 0 && mask != UnityWeather.DefaultMask - 1 ) candidates[data.Object] = (data, mesh, mask);
+		}
+		foreach ( var (id, candidate) in candidates )
+		{
+			if ( candidates.TryGetValue( Parent( id ), out var parent ) && parent.Mask == candidate.Mask &&
+				IsDetailChild( candidate.Data, parent.Data ) ) continue;
+			yield return candidate;
+		}
+	}
+
 	// The water plane starts inactive and is raised by the sink controller.
 	public IEnumerable<(long Control, long Target, Renderer Data, ObjectRef Mesh)> SinkPlanes()
 	{
@@ -437,10 +461,7 @@ internal sealed class UnityScene
 				hiddenRenderers.Add( child.Id );
 				continue;
 			}
-			if ( name is not ("LOD1" or "LOD2" or "LOD3") ||
-				!Placements[child.Object].Local.IsIdentity ||
-				!visibleMeshes.TryGetValue( Parent( child.Object ), out var parent ) ||
-				!child.Materials.SequenceEqual( parent.Materials ) ) continue;
+			if ( !visibleMeshes.TryGetValue( Parent( child.Object ), out var parent ) || !IsDetailChild( child, parent ) ) continue;
 			lowerLods.Add( child.Id );
 		}
 

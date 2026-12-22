@@ -12,6 +12,7 @@ public sealed class MountedWeatherTarget
 {
 	[Property] public GameObject Object { get; set; }
 	[Property] public int Mask { get; set; }
+	[Property] public bool RainGlass { get; set; }
 }
 
 public sealed class MountedWeather : Component, Component.ExecuteInEditor
@@ -24,6 +25,9 @@ public sealed class MountedWeather : Component, Component.ExecuteInEditor
 
 	[ConVar( "phasmophobia_weather_light", Help = "Directional weather light multiplier (0–6). Does not change sky or ambient exposure." )]
 	public static float LightScale { get; set; } = 1;
+
+	[ConVar( "phasmophobia_window_rain", Help = "Show weather-controlled rain streaks on windows." )]
+	public static bool WindowRain { get; set; } = true;
 
 	internal float ProbeScale { get; private set; } = 1;
 	[Property] public int Map { get; set; }
@@ -51,12 +55,14 @@ public sealed class MountedWeather : Component, Component.ExecuteInEditor
 		if ( profile is not null && Sandbox.Mounting.Directory.Get( "phasmophobia" ) is PhasmophobiaMount mount &&
 			mount.PrecipitationFor( Map ) is { } precipitation )
 		{
+			var scene = Components.TryGet<MountedTextureQuality>( out var quality )
+				? mount.GetByPath( quality.ScenePath ) as PhasmophobiaScene : null;
 			foreach ( var layer in precipitation.Layers )
 			{
 				var intensity = profile.Scalar( layer.Intensity );
 				if ( !float.IsFinite( intensity ) || intensity <= 0 || active >= Precipitation.Count ) continue;
 				var emitter = Precipitation[active++];
-				if ( emitter.IsValid() ) emitter.Select( layer, profile, intensity );
+				if ( emitter.IsValid() ) emitter.Select( layer, profile, intensity, scene?.Cover );
 			}
 		}
 		for ( int i = active; i < Precipitation.Count; i++ )
@@ -68,8 +74,22 @@ public sealed class MountedWeather : Component, Component.ExecuteInEditor
 			loop.Volume = Math.Clamp( profile?.Scalar( channel ) ?? 0, 0, 1 );
 			SetActive( loop.GameObject, loop.Volume > 0 );
 		}
+		activeMask = mask;
+		UpdateTargets( false );
+	}
+
+	int activeMask = UnityWeather.DefaultMask;
+	bool appliedWindowRain;
+
+	void UpdateTargets( bool windowsOnly )
+	{
+		appliedWindowRain = WindowRain;
 		foreach ( var target in Targets )
-			if ( target.Object.IsValid() ) SetActive( target.Object, (target.Mask & mask) != 0 );
+		{
+			if ( windowsOnly && !target.RainGlass ) continue;
+			if ( target.Object.IsValid() )
+				SetActive( target.Object, (target.Mask & activeMask) != 0 && (!target.RainGlass || WindowRain) );
+		}
 	}
 
 	string applied;
@@ -82,6 +102,7 @@ public sealed class MountedWeather : Component, Component.ExecuteInEditor
 
 	protected override void OnUpdate()
 	{
+		if ( captured && WindowRain != appliedWindowRain ) UpdateTargets( true );
 		if ( Application.IsHeadless || !Sky.IsValid() || !Ambient.IsValid() || !KeyLight.IsValid() ||
 			Sky.SkyMaterial is not { IsError: false } material || (applied == Weather && appliedScale.Equals( LightScale ) && lastSky == material) ) return;
 		if ( Sandbox.Mounting.Directory.Get( "phasmophobia" ) is not PhasmophobiaMount mount ||

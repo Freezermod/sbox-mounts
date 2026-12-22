@@ -79,6 +79,18 @@ internal sealed class UnityGeometry
 
 	static readonly int[] boxIndices = [0, 2, 1, 1, 2, 3, 4, 5, 6, 5, 7, 6, 0, 1, 4, 1, 5, 4, 2, 6, 3, 3, 6, 7, 0, 4, 2, 2, 4, 6, 1, 3, 5, 3, 7, 5];
 
+	public void AddCover( PrecipitationCover cover )
+	{
+		foreach ( var surface in surfaces.Values )
+		{
+			if ( surface.Material.GetFeature( "F_ALPHA_TEST" ) != 0 || surface.Material.GetFeature( "F_TRANSLUCENT" ) != 0 ) continue;
+			var indices = surface.Indices;
+			var vertices = surface.Vertices;
+			for ( int i = 0; i + 2 < indices.Count; i += 3 )
+				cover.Add( vertices[indices[i]].Position, vertices[indices[i + 1]].Position, vertices[indices[i + 2]].Position );
+		}
+	}
+
 	public bool HasGeometry => surfaces.Count > 0 || collisionIndices.Count > 0 || roundColliders.Count > 0 || boxColliders.Count > 0;
 
 	public void AddVisual( UnityMesh mesh, UnityMesh.Part part, Material material, NMatrix transform, NVector4 lightmapUv, NVector2 offset = default )

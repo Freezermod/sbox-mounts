@@ -22,6 +22,7 @@ public sealed class MountedPrecipitation : Component, Component.ExecuteInEditor
 
 	UnityPrecipitation.Layer layer;
 	UnityPrecipitation.Roof roof;
+	PrecipitationCover cover;
 	Asset? currentField;
 	Vector3 center, half, truck, truckHalf, fieldCenter, fieldSize, first, second;
 	Vector3 eye;
@@ -36,11 +37,12 @@ public sealed class MountedPrecipitation : Component, Component.ExecuteInEditor
 		if ( Effect.IsValid() ) Effect.Clear();
 	}
 
-	internal void Select( UnityPrecipitation.Layer candidate, UnityWeather profile, float intensity )
+	internal void Select( UnityPrecipitation.Layer candidate, UnityWeather profile, float intensity, PrecipitationCover geometry )
 	{
 		StopEmission();
 		if ( !Effect.IsValid() || !Renderer.IsValid() || Application.IsHeadless ) return;
 		layer = candidate;
+		cover = geometry;
 		try
 		{
 			if ( currentField != layer.Field )
@@ -116,13 +118,13 @@ public sealed class MountedPrecipitation : Component, Component.ExecuteInEditor
 
 	float Surface( Vector3 p )
 	{
-		var h = ground;
+		var h = Math.Max( ground, cover?.Height( p ) ?? ground );
 		var uv = (p - fieldCenter) / fieldSize;
 		var top = roof.Height( 0.5f - uv.y, 0.5f + uv.x );
 		if ( top >= 0 ) h = Math.Max( h, fieldCenter.z + (top - 0.5f) * fieldSize.z );
 		if ( Math.Abs( p.x - truck.x ) <= truckHalf.x && Math.Abs( p.y - truck.y ) <= truckHalf.y )
 			h = Math.Max( h, truck.z + truckHalf.z );
-		return h;
+		return h + layer.Maximum * Unit * 0.5f;
 	}
 
 	void Emit( float elapsed )

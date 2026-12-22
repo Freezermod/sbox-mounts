@@ -63,6 +63,34 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 		return materials[(source, baked, renderingLayers)] = material;
 	}
 
+	readonly Dictionary<Asset, Material> rainGlass = [];
+	public Material RainGlass( Asset source )
+	{
+		if ( rainGlass.TryGetValue( source, out var existing ) ) return existing;
+		rainGlass[source] = null;
+		try
+		{
+			var input = SurfaceAsset.Read( source );
+			if ( !input.Textures.TryGetValue( "_RaindripsTexture", out var binding ) ||
+				content.Resolve( source.File, binding.Texture, UnityClass.Texture2D ) is not { } asset ||
+				Texture( asset ).Texture is not { IsError: false } texture ) return null;
+			var material = Sandbox.Material.Create( $"{prefix}/rain/{source.File.Name}/{source.Id}", "shaders/unity/phasmophobia_rainglass.shader" );
+			material.SetFeature( "F_TRANSLUCENT", 1 );
+			BindTexture( material, "g_tDrips", texture );
+			var f = input.Floats;
+			material.Set( "g_vDrips", new Vector4( f.GetValueOrDefault( "_RaindripsTiling", 1 ), f.GetValueOrDefault( "_Raindripsspeed" ),
+				f.GetValueOrDefault( "_NormalStrength" ), f.GetValueOrDefault( "_DistortionStrength" ) * f.GetValueOrDefault( "_Distortion" ) ) );
+			material.Set( "g_vFilm", new Vector4( f.GetValueOrDefault( "_RainAlpha" ), f.GetValueOrDefault( "_RainMetallic" ),
+				f.GetValueOrDefault( "_RainSmoothness" ), 0 ) );
+			return rainGlass[source] = material;
+		}
+		catch ( Exception error ) when ( error is IOException or InvalidDataException )
+		{
+			warn( $"Could not load rain glass {source.File.Name}:{source.Id}. {error.Message}" );
+			return null;
+		}
+	}
+
 	Material basinFilm;
 	readonly Dictionary<Asset, Material> cleanBasins = [];
 	public Material BasinFilm( Asset? source )

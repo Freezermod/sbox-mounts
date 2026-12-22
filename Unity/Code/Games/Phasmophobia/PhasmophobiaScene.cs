@@ -19,6 +19,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 {
 	readonly List<Model> models = [];
 	UnitySurfaces surfaces;
+	internal PrecipitationCover Cover { get; private set; }
 	int MapIndex => level;
 	PhasmophobiaMount.SkyAssets Sky => Host.SkyFor( level );
 	Dictionary<long, PhasmophobiaEffect> Effects => Host.Controls( level );
@@ -86,6 +87,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 		placements.Clear();
 		models.Clear();
 		surfaces = null;
+		Cover = null;
 	}
 
 	sealed partial class SceneBuilder( PhasmophobiaScene host, UnityScene scene, GameObject root, PhasmophobiaProps props, PhasmophobiaParticles[] particles )
@@ -148,6 +150,15 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 			PrepareFixtureAnimations();
 			foreach ( var id in scene.Variants.Keys ) layouts[id] = new();
 			BuildVisuals();
+			if ( !Application.IsHeadless && weather.IsValid() && host.Host.PrecipitationFor( host.MapIndex ) is { Layers.Count: > 0 } rain )
+			{
+				var cover = new PrecipitationCover( rain.Layers[0] );
+				foreach ( var geometry in cells.Values ) geometry.AddCover( cover );
+				foreach ( var geometry in nonCastingCells.Values ) geometry.AddCover( cover );
+				cover.Seal();
+				host.Cover = cover;
+				BuildRainGlass();
+			}
 			foreach ( var (id, geometry) in ornaments )
 				if ( geometry.HasGeometry ) Attach( controls[id].GameObject, geometry, $"ornament_{id}", false );
 			BuildCollision();
@@ -368,6 +379,35 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 			control.Door.Speed = Math.Clamp( control.Door.SlideOffset.Length * 2.5f, 1, 60 );
 			NMatrix.Invert( NMatrix.CreateFromQuaternion( rotation ) * NMatrix.CreateTranslation( matrix.Translation ), out var inverse );
 			doors[id] = (door, control, new(), inverse);
+		}
+
+		void BuildRainGlass()
+		{
+			var groups = new Dictionary<int, Dictionary<(int, int, int), UnityGeometry>>();
+			foreach ( var (renderer, reference, mask) in scene.WeatherRenderers( objects.IsWindowRain ) )
+			{
+				if ( objects.Role( renderer.Object ) != ObjectRole.World ||
+					renderer.Materials.Length != 1 || Content.Resolve( scene.File, renderer.Materials[0], UnityClass.Material ) is not { } source ||
+					Surfaces.RainGlass( source ) is not { } material ||
+					Content.Resolve( scene.File, reference, UnityClass.Mesh ) is not { } asset || ReadMesh( asset ) is not { } mesh ) continue;
+				if ( !groups.TryGetValue( mask, out var cells ) ) groups[mask] = cells = new();
+				var world = scene.World( renderer.Object ).Matrix;
+				var geometry = Cell( cells, world );
+				var batched = renderer.PartCount > 0;
+				var first = batched ? renderer.FirstPart : 0;
+				var end = batched ? Math.Min( first + renderer.PartCount, mesh.Parts.Length ) : mesh.Parts.Length;
+				for ( int part = first; part < end; part++ )
+					geometry.AddVisual( mesh, mesh.Parts[part], material, batched ? NMatrix.Identity : world, renderer.LightmapUv );
+			}
+			int index = 0;
+			foreach ( var (mask, cells) in groups )
+			foreach ( var geometry in cells.Values )
+			{
+				if ( !geometry.HasGeometry ) continue;
+				var obj = new GameObject( root, false, "Window rain" );
+				Attach( obj, geometry, $"rain_glass_{index++}", true, ModelRenderer.ShadowRenderType.Off );
+				weather.Targets.Add( new() { Object = obj, Mask = mask, RainGlass = true } );
+			}
 		}
 
 		void BuildVisuals()
