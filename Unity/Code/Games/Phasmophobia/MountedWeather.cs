@@ -35,6 +35,10 @@ public sealed class MountedWeather : Component, Component.ExecuteInEditor
 	[Property] public AmbientLight Ambient { get; set; }
 	[Property] public DirectionalLight KeyLight { get; set; }
 
+	[ConVar( "phasmophobia_weather_wind", Help = "Vegetation motion multiplier (0–2). Does not affect weather audio or fixtures." )]
+	public static float WindScale { get; set; } = 1;
+
+	[Property] public List<ModelRenderer> Vegetation { get; set; } = [];
 	[Property] public List<MountedWeatherTarget> Targets { get; set; } = [];
 	[Property] public Dictionary<string, MountedAmbientLoop> Loops { get; set; } = [];
 	[Property] public List<MountedPrecipitation> Precipitation { get; set; } = [];
@@ -49,8 +53,25 @@ public sealed class MountedWeather : Component, Component.ExecuteInEditor
 		obj.Enabled = enabled;
 	}
 
+	Vector4 wind;
+	float appliedWind;
+
+	void UpdateWind()
+	{
+		appliedWind = WindScale;
+		var value = wind;
+		value.z *= float.IsFinite( WindScale ) ? Math.Clamp( WindScale, 0, 2 ) : 1;
+		foreach ( var renderer in Vegetation )
+			if ( renderer.IsValid() ) renderer.Attributes.Set( "UnityWind", value );
+	}
+
 	void SelectTargets( UnityWeather profile )
 	{
+		// Azure stores heading in turns. Unity forward maps to +X and right to -Y.
+		var angle = (profile?.Scalar( "windDirection" ) ?? 0) * MathF.Tau;
+		wind = new Vector4( MathF.Cos( angle ), -MathF.Sin( angle ),
+			Math.Clamp( profile?.Scalar( "windSpeed" ) ?? 0, 0, 1 ), 1 / UnityCoordinates.UnitsPerMeter );
+		UpdateWind();
 		var active = 0;
 		if ( profile is not null && Sandbox.Mounting.Directory.Get( "phasmophobia" ) is PhasmophobiaMount mount &&
 			mount.PrecipitationFor( Map ) is { } precipitation )
@@ -102,6 +123,7 @@ public sealed class MountedWeather : Component, Component.ExecuteInEditor
 
 	protected override void OnUpdate()
 	{
+		if ( captured && !appliedWind.Equals( WindScale ) ) UpdateWind();
 		if ( captured && WindowRain != appliedWindowRain ) UpdateTargets( true );
 		if ( Application.IsHeadless || !Sky.IsValid() || !Ambient.IsValid() || !KeyLight.IsValid() ||
 			Sky.SkyMaterial is not { IsError: false } material || (applied == Weather && appliedScale.Equals( LightScale ) && lastSky == material) ) return;

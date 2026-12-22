@@ -91,18 +91,41 @@ internal sealed class UnityGeometry
 		}
 	}
 
+	internal const float MaxBend = 0.22f * UnityCoordinates.UnitsPerMeter;
+	public bool HasWind { get; private set; }
+
 	public bool HasGeometry => surfaces.Count > 0 || collisionIndices.Count > 0 || roundColliders.Count > 0 || boxColliders.Count > 0;
 
-	public void AddVisual( UnityMesh mesh, UnityMesh.Part part, Material material, NMatrix transform, NVector4 lightmapUv, NVector2 offset = default )
-		=> AddVisual( mesh, mesh.Triangles( part ), material, transform, lightmapUv, offset );
+	public void AddVisual( UnityMesh mesh, UnityMesh.Part part, Material material, NMatrix transform, NVector4 lightmapUv, NVector2 offset = default, bool batched = false )
+		=> AddVisual( mesh, mesh.Triangles( part ), material, transform, lightmapUv, offset, batched );
 
-	public void AddVisual( UnityMesh mesh, ReadOnlySpan<int> indices, Material material, NMatrix transform, NVector4 lightmapUv, NVector2 offset = default )
+	public void AddVisual( UnityMesh mesh, ReadOnlySpan<int> indices, Material material, NMatrix transform, NVector4 lightmapUv, NVector2 offset = default, bool batched = false )
 	{
 		if ( indices.Length == 0 || !NMatrix.Invert( transform, out var inverse ) ) return;
 		var normalMatrix = NMatrix.Transpose( inverse );
 		var mirrored = transform.GetDeterminant() < 0;
 		if ( !surfaces.TryGetValue( material, out var surface ) ) surfaces.Add( material, surface = new( material ) );
 
+		// Bake a root-to-tip weight before geometry is merged into world cells.
+		// The surface shader leaves vertex colour unused except for wind.
+		var wind = material.GetFeature( "F_UNITY_WIND" ) != 0;
+		float bottom = float.MaxValue, top = float.MinValue;
+		if ( wind )
+		{
+			HasWind = true;
+			// Branches and leaves in separate submeshes share the same root.
+			// Static batches instead use only the current renderer's triangles.
+			var shared = mesh.Parts.Length > 1 && !batched;
+			var count = shared ? mesh.Positions.Length : indices.Length;
+			for ( var i = 0; i < count; i++ )
+			{
+				var y = NVector3.Transform( mesh.Positions[shared ? i : indices[i]], transform ).Y;
+				bottom = Math.Min( bottom, y );
+				top = Math.Max( top, y );
+			}
+		}
+		var height = wind ? Math.Max( top - bottom, 0.001f ) : 1;
+		var flexibility = wind ? Math.Min( 1, 0.4f * MathF.Sqrt( height ) ) : 0;
 		var uvs = mesh.TextureUvs( (int)material.GetVector4( "g_flUnityUvSet" ).x );
 		var remap = new Dictionary<int, int>();
 		foreach ( var index in indices )
@@ -116,9 +139,15 @@ internal sealed class UnityGeometry
 				var uv = uvs[index] + offset;
 				var baked = mesh.LightmapUvs[index];
 				var paint = mesh.Paint?[index] ?? NVector4.Zero;
+				var position = NVector3.Transform( mesh.Positions[index], transform );
+				if ( wind )
+				{
+					var fraction = (position.Y - bottom) / height;
+					paint.X = flexibility * fraction * fraction;
+				}
 				surface.Vertices.Add( new MapVertex
 				{
-					Position = UnityCoordinates.Position( NVector3.Transform( mesh.Positions[index], transform ) ),
+					Position = UnityCoordinates.Position( position ),
 					Normal = normal.LengthSquared > 0.0001f ? normal.Normal : Vector3.Up,
 					Tangent = new( tangentDirection.LengthSquared > 0.0001f ? tangentDirection.Normal : Vector3.Forward,
 						(tangent.W < 0 ? 1 : -1) * (mirrored ? -1 : 1) ),
@@ -316,6 +345,8 @@ internal sealed class UnityGeometry
 			var limits = new BBox( vertices[0].Position, vertices[0].Position );
 			foreach ( var vertex in vertices ) limits = limits.AddPoint( vertex.Position );
 			bounds = bounds?.AddBBox( limits ) ?? limits;
+			if ( HasWind && surface.Material.GetFeature( "F_UNITY_WIND" ) != 0 )
+				limits = limits.Grow( MaxBend * 2.1f );
 			var mesh = new Mesh( surface.Material ) { Bounds = limits };
 			mesh.CreateVertexBuffer( vertices.Count, vertices );
 			mesh.CreateIndexBuffer( surface.Indices.Count, surface.Indices );
@@ -323,7 +354,7 @@ internal sealed class UnityGeometry
 		}
 		if ( bounds is { } box )
 		{
-			builder.WithViewBounds( box );
+			builder.WithViewBounds( HasWind ? box.Grow( MaxBend * 2.1f ) : box );
 			if ( collisionBox ) builder.AddCollisionBox( Vector3.Max( box.Size * 0.5f, Vector3.One ), box.Center );
 			else if ( useFallback ) builder.AddCollisionBox( Vector3.Max( box.Size * 0.5f, new Vector3( 0.25f ) ), box.Center );
 		}

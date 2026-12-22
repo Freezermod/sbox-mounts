@@ -47,7 +47,11 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 					: null;
 				material = Sandbox.Material.Create( name, painted is not null ? GroundShader : Shader );
 				if ( painted is { } array ) BindPaintedGround( material, file, input, layers, array );
-				else if ( !TryBindLit( material, file, input, baked is null ? renderingLayers : null ) ) BindSurface( material, file, input );
+				else
+				{
+					if ( !TryBindLit( material, file, input, baked is null ? renderingLayers : null ) ) BindSurface( material, file, input );
+					BindVegetation( material, input );
+				}
 			}
 			catch ( Exception error ) when ( error is IOException or InvalidDataException )
 			{
@@ -276,6 +280,35 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 		}
 		material.Set( $"g_vGroundUv{index}", uv );
 		material.Set( $"g_vGroundSurface{index}", new Vector4( normalMode, strength, roughness, metalness ) );
+	}
+
+	static void BindVegetation( Material material, SurfaceAsset input )
+	{
+		var values = input.Floats;
+		if ( !values.ContainsKey( "_EnableWind" ) && !values.ContainsKey( "_WindQuality" ) &&
+			!values.ContainsKey( "_WindStrength" ) && !values.ContainsKey( "_WindEnable" ) &&
+			!values.ContainsKey( "_WindColorThreshold" ) && !values.ContainsKey( "_WindEnableType" ) ) return;
+
+		// HDRP vegetation can retain a different legacy _Cutoff on the same material.
+		if ( values.GetValueOrDefault( "_AlphaCutoffEnable" ) > 0 && values.TryGetValue( "_AlphaCutoff", out var cutoff ) )
+		{
+			material.SetFeature( "F_ALPHA_TEST", 1 );
+			material.Set( "g_flAlphaCutoff", Math.Clamp( cutoff, 0, 1 ) );
+		}
+		if ( values.GetValueOrDefault( "_DoubleSidedEnable" ) > 0 ) material.SetFeature( "F_DOUBLE_SIDED", 1 );
+
+		// Different vegetation shaders serialize a mode, a quality tier or
+		// just a strength. Newer shaders store a separate wind type.
+		var mode = values.GetValueOrDefault( "_EnableWind", values.GetValueOrDefault( "_WindEnable",
+			values.GetValueOrDefault( "_WindQuality", values.GetValueOrDefault( "_WindStrength" ) ) ) );
+		if ( mode <= 0 && values.GetValueOrDefault( "_WindEnableType" ) <= 0 ) return;
+		var strength = values.GetValueOrDefault( "_LocalWindStrength", values.GetValueOrDefault( "_WindStrength", values.GetValueOrDefault( "_WindLocalIntensity", 1 ) ) ) *
+			values.GetValueOrDefault( "_GlobalWindInfluenceOther", 1 );
+		if ( !float.IsFinite( strength ) || strength <= 0 ) return;
+		var flutter = values.GetValueOrDefault( "_WindFlutterScale", values.GetValueOrDefault( "_WindVariation", 0.3f ) * 0.35f );
+		material.SetFeature( "F_UNITY_WIND", 1 );
+		material.Set( "g_vUnityVegetation", new Vector4( UnityGeometry.MaxBend * Math.Min( strength, 1 ),
+			material.GetFeature( "F_ALPHA_TEST" ) != 0 ? Math.Clamp( flutter, 0, 0.25f ) : 0, 0, 0 ) );
 	}
 
 	void BindSurface( Material material, Asset asset, SurfaceAsset input )

@@ -8,13 +8,21 @@ Feature( F_TRANSLUCENT, 0..1, "Transparency" );
 Feature( F_DOUBLE_SIDED, 0..1, "Transparency" );
 Feature( F_UNITY_LIGHTMAP, 0..1, "Lighting" );
 Feature( F_UNITY_LIT, 0..1, "Lighting" );
+Feature( F_UNITY_WIND, 0..1, "Vegetation" );
 #define CUSTOM_MATERIAL_INPUTS
 StaticCombo( S_RENDER_BACKFACES, F_DOUBLE_SIDED, Sys( ALL ) );
 #include "sbox/shared.slangh"
 
+#if PROGRAM == VFX_PROGRAM_VS
+StaticCombo( S_UNITY_WIND, F_UNITY_WIND, Sys( ALL ) );
+#endif
+
 struct VertexInput
 {
 	#include "sbox/common_vertex_input.slangh"
+#if S_UNITY_WIND
+	float4 vBend : COLOR0 < Semantic( Color ); >;
+#endif
 };
 
 struct PixelInput
@@ -26,10 +34,27 @@ struct PixelInput
 #if PROGRAM == VFX_PROGRAM_VS
 #include "sbox/vertex.slangh"
 
+#if S_UNITY_WIND
+float4 g_vUnityWind < Attribute( "UnityWind" ); Default4( 0, 0, 0, 0 ); >;
+float4 g_vUnityVegetation < Default4( 0, 0, 0, 0 ); >;
+#endif
+
 [shader( "vertex" )] PixelInput MainVs( VertexInput v )
 {
 	PixelInput i = ProcessVertex( v );
 	i.vUnityLightmapUv = v.vTexCoord2.xy;
+#if S_UNITY_WIND
+	// Sample the same gust field in forward, depth and shadow passes.
+	float2 direction = g_vUnityWind.xy;
+	float2 metres = i.vPositionWs.xy * g_vUnityWind.w;
+	float t = g_flTime * (0.6 + g_vUnityWind.z);
+	float phase = dot( metres, direction ) - t;
+	float gust = 0.52 + 0.32 * sin( phase * 1.7 ) + 0.16 * sin( phase * 3.1 + metres.y );
+	float flutter = sin( dot( metres, float2( 8, 11 ) ) - t * 7 ) * g_vUnityVegetation.y;
+	float bend = v.vBend.r * g_vUnityVegetation.x * g_vUnityWind.z;
+	i.vPositionWs.xy += bend * (direction * gust + float2( -direction.y, direction.x ) * flutter);
+	i.vPositionPs = Position3WsToPs( i.vPositionWs );
+#endif
 	return FinalizeVertex( i );
 }
 #endif

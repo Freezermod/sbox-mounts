@@ -527,7 +527,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 			for ( var i = 0; i < count; i++ )
 			{
 				var material = RendererMaterial( renderer, i );
-				destination.AddVisual( mesh, mesh.Parts[first + i], material, transform, renderer.LightmapUv, offset );
+				destination.AddVisual( mesh, mesh.Parts[first + i], material, transform, renderer.LightmapUv, offset, batched );
 				if ( !renderer.ShadowsOnly && Surfaces.HasStreamedMaps( material ) ) host.placements.Add( (position, material) );
 			}
 		}
@@ -1005,6 +1005,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 				var renderer = obj.AddComponent<ModelRenderer>();
 				renderer.Model = model;
 				renderer.RenderType = shadows;
+				if ( geometry.HasWind && weather.IsValid() ) weather.Vegetation.Add( renderer );
 			}
 			if ( model.Physics is not null )
 			{
