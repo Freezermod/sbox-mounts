@@ -13,6 +13,8 @@ internal sealed partial class PhasmophobiaScene
 	readonly List<(float Distance, Material Material)> nearby = [];
 	readonly HashSet<Texture> requested = [];
 
+	internal UnitySurfaces MovableSurfaces => Host.PropSurfaces.GetValueOrDefault( level );
+
 	internal void CollectMipRequests( Scene scene, CameraComponent camera, float radius, int budget,
 		List<(Texture Texture, int Size)> result )
 	{
@@ -31,7 +33,7 @@ internal sealed partial class PhasmophobiaScene
 
 		distances.Clear();
 		foreach ( var (position, material) in placements ) Consider( material, position - origin );
-		var props = Host.PropSurfaces.GetValueOrDefault( level );
+		var props = MovableSurfaces;
 		if ( props is not null )
 		{
 			foreach ( var prop in scene.GetAllComponents<Prop>() )

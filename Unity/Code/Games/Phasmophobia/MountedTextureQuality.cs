@@ -16,6 +16,10 @@ public sealed class MountedTextureQuality : Component, Component.ExecuteInEditor
 	[ConVar( "phasmophobia_texture_prefetch_mb", Help = "Approximate budget for nearby mip requests in MiB (0–512). The renderer manages actual residency." )]
 	public static int PrefetchMb { get; set; } = 128;
 
+	[ConVar( "phasmophobia_prop_resident_mb", Help = "Active map budget in MiB for small movable prop textures (0 streams all, maximum 128)." )]
+	public static int PropResidentMb { get; set; } = 64;
+
+	UnitySurfaces propSurfaces;
 	readonly List<(Texture Texture, int Size)> requests = [];
 	TimeUntil nextCheck;
 	int appliedLimit;
@@ -30,12 +34,18 @@ public sealed class MountedTextureQuality : Component, Component.ExecuteInEditor
 		nextCheck = 0;
 	}
 
-	protected override void OnDisabled() => requests.Clear();
+	protected override void OnDisabled()
+	{
+		requests.Clear();
+		propSurfaces?.ReleasePropMaps( this );
+		propSurfaces = null;
+	}
 
 	protected override void OnUpdate()
 	{
 		if ( string.IsNullOrEmpty( ScenePath ) ) return;
 		if ( nextCheck <= 0 || resizing ) Refresh();
+		if ( !resizing ) propSurfaces?.UploadPropMap( this );
 		foreach ( var (texture, size) in requests )
 			if ( texture.IsValid() ) texture.MarkUsed( size );
 	}
@@ -47,6 +57,8 @@ public sealed class MountedTextureQuality : Component, Component.ExecuteInEditor
 		if ( Sandbox.Mounting.Directory.Get( "phasmophobia" )?.GetByPath( ScenePath ) is not PhasmophobiaScene scene )
 		{
 			requests.Clear();
+			propSurfaces?.ReleasePropMaps( this );
+			propSurfaces = null;
 			resizing = false;
 			return;
 		}
@@ -60,6 +72,12 @@ public sealed class MountedTextureQuality : Component, Component.ExecuteInEditor
 			probeScale = scale;
 		}
 		var limit = UnitySurfaces.TextureLimit();
+		var props = Application.IsHeadless ? null : scene.MovableSurfaces;
+		if ( props != propSurfaces || appliedLimit != limit )
+		{
+			propSurfaces?.ReleasePropMaps( this );
+			propSurfaces = props;
+		}
 		if ( appliedLimit != limit || resizing )
 		{
 			resizing = scene.UpdateResolution( limit );
@@ -69,6 +87,7 @@ public sealed class MountedTextureQuality : Component, Component.ExecuteInEditor
 			refresh = true;
 		}
 		if ( !refresh ) return;
+		propSurfaces?.PreparePropMaps( this, Math.Clamp( PropResidentMb, 0, 128 ) * 1024 * 1024 );
 		requests.Clear();
 		if ( Application.IsHeadless || PrefetchMb <= 0 || !(Prefetch > 0) || Scene.Camera is not { } camera || !camera.IsValid() ) return;
 		scene.CollectMipRequests( Scene, camera, Math.Min( Prefetch, 20 ) * UnityCoordinates.UnitsPerMeter,

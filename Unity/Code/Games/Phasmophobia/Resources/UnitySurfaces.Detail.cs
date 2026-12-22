@@ -46,6 +46,7 @@ internal sealed partial class UnitySurfaces
 		if ( !materialMaps.TryGetValue( material, out var maps ) ) return;
 		foreach ( var map in maps )
 		{
+			if ( resident.ContainsKey( map ) ) continue;
 			var texture = textures[map.Key].Texture;
 			if ( texture is null || !seen.Add( texture ) ) continue;
 			var width = texture.Width;
@@ -98,8 +99,7 @@ internal sealed partial class UnitySurfaces
 			{
 				var next = StreamTexture( content, map.Source, map.Name, limit );
 				if ( next is not { IsError: false } || next == previous ) continue;
-				foreach ( var (material, slot) in map.Bindings )
-					if ( material.IsValid() && material.GetTexture( slot ) == previous ) material.Set( slot, next );
+				ReplaceBindings( map, previous, next );
 				streamed.Remove( previous );
 				streamed[next] = map;
 				textures[map.Key] = (next, map.Source.Header.Usage, map.Source.Header.Name);
