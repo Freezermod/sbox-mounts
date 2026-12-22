@@ -1,4 +1,5 @@
 using Sandbox;
+using Sandbox.Rendering;
 using System;
 using System.Collections.Generic;
 using UnityMount.Formats;
@@ -7,10 +8,15 @@ using NVector4 = System.Numerics.Vector4;
 
 namespace UnityMount.Phasmophobia;
 
-// Presentation only. Leave event scripts, precipitation emitters and audio alone.
+public sealed class MountedWeatherTarget
+{
+	[Property] public GameObject Object { get; set; }
+	[Property] public int Mask { get; set; }
+}
+
 public sealed class MountedWeather : Component, Component.ExecuteInEditor
 {
-	[ConVar( "phasmophobia_weather", Help = "Sky and lighting profile: default, dark_night, foggy, rain, heavy_rain, snow, wind, sunrise, blood_moon." )]
+	[ConVar( "phasmophobia_weather", Help = "Weather profile: default, dark_night, foggy, rain, heavy_rain, snow, wind, sunrise, blood_moon." )]
 	public static string Weather { get; set; } = "default";
 
 	[ConVar( "phasmophobia_weather_probes", Help = "Apply relative baked probe intensity changes from map weather settings." )]
@@ -22,7 +28,32 @@ public sealed class MountedWeather : Component, Component.ExecuteInEditor
 	[Property] public AmbientLight Ambient { get; set; }
 	[Property] public DirectionalLight KeyLight { get; set; }
 
-	readonly List<(VolumetricFogVolume Fog, Color Tint, float Strength)> volumes = [];
+	[Property] public List<MountedWeatherTarget> Targets { get; set; } = [];
+	[Property] public Dictionary<string, MountedAmbientLoop> Loops { get; set; } = [];
+	[Property] public Fog DistanceFog { get; set; }
+	Color originalFog;
+	float originalDistance;
+
+	static void SetActive( GameObject obj, bool enabled )
+	{
+		if ( !enabled && obj.Components.TryGet<MountedAmbientLoop>( out var loop ) )
+			loop.StopLoop();
+		obj.Enabled = enabled;
+	}
+
+	void SelectTargets( UnityWeather profile )
+	{
+		var mask = profile is null ? UnityWeather.DefaultMask : UnityWeather.Mask( profile.Name );
+		foreach ( var (channel, loop) in Loops )
+		{
+			if ( !loop.IsValid() ) continue;
+			loop.Volume = Math.Clamp( profile?.Scalar( channel ) ?? 0, 0, 1 );
+			SetActive( loop.GameObject, loop.Volume > 0 );
+		}
+		foreach ( var target in Targets )
+			if ( target.Object.IsValid() ) SetActive( target.Object, (target.Mask & mask) != 0 );
+	}
+
 	string applied;
 	Material lastSky;
 	Color originalAmbient, originalLight;
@@ -43,8 +74,11 @@ public sealed class MountedWeather : Component, Component.ExecuteInEditor
 			originalLight = KeyLight.LightColor;
 			originalIntensity = KeyLight.Intensity;
 			originalRotation = KeyLight.LocalRotation;
-			foreach ( var fog in GameObject.GetComponentsInChildren<VolumetricFogVolume>( true ) )
-				volumes.Add( (fog, fog.Color, fog.Strength) );
+			if ( DistanceFog.IsValid() )
+			{
+				originalFog = DistanceFog.Color;
+				originalDistance = DistanceFog.AttenuationDistance;
+			}
 			captured = true;
 		}
 
@@ -64,7 +98,6 @@ public sealed class MountedWeather : Component, Component.ExecuteInEditor
 	protected override void OnDisabled()
 	{
 		if ( captured ) Restore();
-		volumes.Clear();
 		captured = false;
 		lastSky = null;
 		applied = null;
@@ -86,11 +119,11 @@ public sealed class MountedWeather : Component, Component.ExecuteInEditor
 			lastSky.Set( "g_vMoonDirection", new Vector4( Sky.Moon, 0 ) );
 			lastSky.Set( "g_vSkyAmbient", new Vector4( Sky.Ambient, 1 ) );
 		}
-		foreach ( var (fog, tint, strength) in volumes )
+		SelectTargets( null );
+		if ( DistanceFog.IsValid() )
 		{
-			if ( !fog.IsValid() ) continue;
-			fog.Color = tint;
-			fog.Strength = strength;
+			DistanceFog.Color = originalFog;
+			DistanceFog.AttenuationDistance = originalDistance;
 		}
 	}
 
@@ -134,7 +167,8 @@ public sealed class MountedWeather : Component, Component.ExecuteInEditor
 		var haze = Rgb( profile.Color( "mieColor" ) ) * profile.Scalar( "mie" );
 		var ambient = Rgb( profile.Color( "environmentAmbientColor" ) );
 		var horizon = Rgb( profile.Fog ) + Rgb( profile.Color( "environmentEquatorColor" ) ) * 2 + haze * 0.03f;
-		var zenith = ambient * 0.5f + scatter * 0.035f;
+		// Ambient irradiance lights surfaces. Only atmospheric scattering lights the sky.
+		var zenith = scatter * 0.035f;
 		Ambient.Color = Tint( ambient + zenith * (0.15f * profile.Scalar( "environmentIntensity" )) );
 
 		material.Set( "g_vWeather", new Vector4( 1, sun, moon, profile.Scalar( "starsIntensity" ) ) );
@@ -150,15 +184,14 @@ public sealed class MountedWeather : Component, Component.ExecuteInEditor
 		material.Set( "g_vCloudShade", new Vector4( Rgb( profile.Color( "dynamicCloudsColor1" ) ) * cloudLight, 1 ) );
 		material.Set( "g_vCloudLight", new Vector4( Rgb( profile.Color( "dynamicCloudsColor2" ) ) * cloudLight, 1 ) );
 
-		// Keep the map's authored fog cutouts. Map Unity extinction onto the
-		// native volume strength without filling rooms with global fog.
-		var fogColor = Rgb( profile.Fog );
-		var maximum = Math.Max( fogColor.x, Math.Max( fogColor.y, fogColor.z ) );
-		foreach ( var (fog, tint, strength) in volumes )
+		SelectTargets( profile );
+		// Azure distance fog is independent of FogManager's local volume.
+		// Black is a valid extinction color, including on clear nights.
+		if ( DistanceFog.IsValid() )
 		{
-			if ( !fog.IsValid() ) continue;
-			fog.Color = maximum > 0 ? Tint( fogColor / maximum ) : tint;
-			fog.Strength = Math.Clamp( strength * MathF.Sqrt( profile.Density / 0.001f ), 0, 1 );
+			DistanceFog.Color = Tint( Rgb( profile.Fog ) );
+			if ( DistanceFog.Mode == FogMode.Exponential )
+				DistanceFog.AttenuationDistance = UnityCoordinates.UnitsPerMeter / Math.Max( profile.Density, 0.000001f );
 		}
 	}
 }

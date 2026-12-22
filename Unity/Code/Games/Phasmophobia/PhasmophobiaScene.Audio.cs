@@ -21,8 +21,10 @@ public sealed partial class PhasmophobiaMount
 		foreach ( var clip in clips ) RegisterClip( context, scene.File, clip, false );
 		foreach ( var clips in scene.NeonClicks.Values )
 		foreach ( var clip in clips.On.Concat( clips.Off ) ) RegisterClip( context, scene.File, clip, false );
-		foreach ( var audio in scene.AudioSources.Values )
-			if ( audio is { Autoplay: true, Loop: true } && audio.Clip.Id != 0 && PhasmophobiaScene.IsAmbientLoop( scene, objects, audio.Object ) )
+		foreach ( var loop in scene.WeatherEvents.Loops.Values )
+			RegisterClip( context, scene.File, loop.Clip, true );
+		foreach ( var (id, audio) in scene.AudioSources )
+			if ( PhasmophobiaScene.AmbientMask( scene, objects, id, audio ) != 0 )
 				RegisterClip( context, scene.File, audio.Clip, true );
 
 		foreach ( var behaviour in scene.Behaviours.Values )
@@ -34,7 +36,7 @@ public sealed partial class PhasmophobiaMount
 				if ( clip.Id != 0 ) RegisterClip( context, scene.File, clip, true );
 				continue;
 			}
-			if ( !scene.World( behaviour.Object ).Active || objects.Role( behaviour.Object ) != ObjectRole.World ) continue;
+			if ( scene.WeatherEvents.Hierarchy( behaviour.Object ) == 0 || objects.Role( behaviour.Object ) != ObjectRole.World ) continue;
 			try
 			{
 				switch ( behaviour.Type )
@@ -88,10 +90,12 @@ public sealed partial class PhasmophobiaMount
 
 internal sealed partial class PhasmophobiaScene
 {
-	internal static bool IsAmbientLoop( UnityScene scene, PhasmophobiaObjects objects, long owner )
+	internal static int AmbientMask( UnityScene scene, PhasmophobiaObjects objects, long id, UnityAudio.Source audio )
 	{
-		// Window rain emitters are controlled by the game's weather state.
-		return scene.World( owner ).Active && objects.Role( owner ) == ObjectRole.World && !objects.IsWindowRain( owner );
+		if ( !audio.Loop || audio.Clip.Id == 0 || objects.Role( audio.Object ) != ObjectRole.World ) return 0;
+		var mask = scene.WeatherEvents.Mask( id, audio.Autoplay ) & scene.WeatherEvents.Hierarchy( audio.Object );
+		if ( !objects.IsWindowRain( audio.Object ) ) return mask;
+		return mask == UnityWeatherEvents.All ? 0 : mask & ~UnityWeather.DefaultMask;
 	}
 
 	sealed partial class SceneBuilder
@@ -162,12 +166,26 @@ internal sealed partial class PhasmophobiaScene
 
 		void BuildAudio()
 		{
+			if ( weather.IsValid() )
+			{
+				foreach ( var (channel, source) in scene.WeatherEvents.Loops )
+				{
+					if ( AudioPath( source.Clip, loop: true ) is not { } sample ) continue;
+					var obj = new GameObject( root, false, scene.Nodes[source.Object].Name );
+					var loop = obj.AddComponent<MountedAmbientLoop>();
+					loop.Sample = sample;
+					loop.Pitch = source.Pitch;
+					loop.WeatherControlled = true;
+					weather.Loops[channel] = loop;
+				}
+			}
+
 			var interactionLoops = controls.Keys.Select( id => host.Effects[id].LoopSource ).ToHashSet();
 			foreach ( var (id, input) in scene.AudioSources )
 			{
 				var controlled = fixtureAudio.TryGetValue( id, out var fixture );
-				if ( !controlled && (input.Clip.Id == 0 || !input.Autoplay || !input.Loop || doorLoopSources.Contains( id ) ||
-					interactionLoops.Contains( id ) || !IsAmbientLoop( scene, objects, input.Object )) ) continue;
+				var mask = controlled ? UnityWeatherEvents.All : AmbientMask( scene, objects, id, input );
+				if ( mask == 0 || (!controlled && (doorLoopSources.Contains( id ) || interactionLoops.Contains( id ))) ) continue;
 				if ( AudioPath( controlled ? fixture.Clip : input.Clip, loop: true ) is not { } sample ) continue;
 
 				var obj = new GameObject( root, false, scene.Nodes[input.Object].Name )
@@ -176,6 +194,7 @@ internal sealed partial class PhasmophobiaScene
 				};
 				var ambient = obj.AddComponent<MountedAmbientLoop>();
 				ambient.Sample = sample;
+				ambient.WeatherControlled = mask != UnityWeatherEvents.All;
 				ambient.Power = fixture.Power;
 				ambient.Volume = controlled ? fixture.Volume : input.Volume;
 				ambient.Pitch = input.Pitch;
@@ -203,12 +222,12 @@ internal sealed partial class PhasmophobiaScene
 					ambient.Falloff = curve;
 					ambient.UseCurve = true;
 				}
-				obj.Enabled = true;
+				BindWeather( obj, mask );
 			}
 
 			foreach ( var behaviour in scene.Behaviours.Values )
 			{
-				if ( behaviour.Type is not ("HouseAmbientSoundController" or "PlayOneshotAudioByTime") || !scene.World( behaviour.Object ).Active ||
+				if ( behaviour.Type is not ("HouseAmbientSoundController" or "PlayOneshotAudioByTime") || scene.WeatherEvents.Hierarchy( behaviour.Object ) == 0 ||
 					objects.Role( behaviour.Object ) != ObjectRole.World ) continue;
 				try
 				{
@@ -267,7 +286,7 @@ internal sealed partial class PhasmophobiaScene
 				spot.Falloff = curve;
 				spot.UseCurve = true;
 			}
-			obj.Enabled = true;
+			BindWeather( obj, scene.WeatherEvents.Hierarchy( owner ) );
 		}
 
 		static void ConfigureSurf( GameObject obj, MountedAmbientLoop ambient, float sourceVolume, float seaLevel )
@@ -304,7 +323,7 @@ internal sealed partial class PhasmophobiaScene
 		{
 			var samples = AudioPaths( input.Clips );
 			if ( samples.Length == 0 || !scene.BoxColliders.TryGetValue( input.Box.Id, out var box ) ||
-				!scene.World( box.Object ).Active ) return;
+				scene.WeatherEvents.Hierarchy( box.Object ) == 0 ) return;
 
 			var world = scene.World( box.Object ).Matrix;
 			if ( !System.Numerics.Matrix4x4.Decompose( world, out var scale, out var rotation, out _ ) ) return;
@@ -320,7 +339,7 @@ internal sealed partial class PhasmophobiaScene
 			region.RandomHeight = input.RandomHeight;
 			region.MinimumInterval = input.MinInterval;
 			region.MaximumInterval = input.MaxInterval;
-			obj.Enabled = true;
+			BindWeather( obj, scene.WeatherEvents.Hierarchy( owner ) & scene.WeatherEvents.Hierarchy( box.Object ) );
 		}
 	}
 }

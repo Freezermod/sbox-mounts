@@ -13,7 +13,7 @@ internal sealed partial class PhasmophobiaScene
 {
 	sealed partial class SceneBuilder
 	{
-		void BuildLocalFog( long owner, UnityFog.Profile profile )
+		void BuildLocalFog( long owner, UnityFog.Profile profile, int mask )
 		{
 			if ( profile.Density <= 0 ) return;
 
@@ -45,7 +45,7 @@ internal sealed partial class PhasmophobiaScene
 				fog.Color = tint;
 				fog.FalloffExponent = 0;
 			}
-			group.Enabled = true;
+			BindWeather( group, mask );
 			if ( usesMoonlight && !root.Components.TryGet<MountedFogAmbient>( out _ ) )
 				root.AddComponent<MountedFogAmbient>();
 		}

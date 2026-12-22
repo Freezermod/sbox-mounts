@@ -43,27 +43,32 @@ public sealed partial class PhasmophobiaMount
 internal sealed record PhasmophobiaParticles( UnityParticles.Source Source, UnityScene.ParticleRenderer Draw,
 	Asset? Texture, NVector4 Tint, bool Additive, bool Lit, float DepthFeather )
 {
+	public int WeatherMask { get; init; }
+
 	internal static IEnumerable<PhasmophobiaParticles> Read( Workspace content, UnityScene scene, IEnumerable<PhasmophobiaEffect> controls, Action<string> warn )
 	{
 		var objects = new PhasmophobiaObjects( scene );
 		var targets = controls.SelectMany( x => x.Visuals ).ToHashSet();
 		using var reader = scene.File.Open();
-		foreach ( var entry in scene.ParticleSystems )
+		foreach ( var (component, entry) in scene.ParticleSystems )
 		{
 			reader.At( entry );
 			var owner = reader.Reference().Id;
 			var controlled = false;
 			for ( var id = owner; id != 0; id = scene.Parent( id ) )
 				if ( targets.Contains( id ) ) { controlled = true; break; }
-			if ( (!controlled && !scene.World( owner ).Active) || objects.Role( owner ) != ObjectRole.World ||
+			var mask = controlled ? UnityWeatherEvents.All : scene.WeatherEvents.Hierarchy( owner );
+			if ( mask == 0 || objects.Role( owner ) != ObjectRole.World ||
 				!scene.ParticleRenderers.TryGetValue( owner, out var draw ) || !draw.Renderer.Enabled ) continue;
 
 			PhasmophobiaParticles effect;
 			try
 			{
 				reader.At( entry );
-				var source = UnityParticles.Read( reader.Bytes( entry.Size ), controlled );
+				var source = UnityParticles.Read( reader.Bytes( entry.Size ), controlled || scene.WeatherEvents.Controls( component ) );
 				if ( source is null ) continue;
+				if ( !controlled ) mask &= scene.WeatherEvents.Mask( component, source.Autoplay );
+				if ( mask == 0 ) continue;
 				var tap = controlled && scene.Nodes[owner].Name.StartsWith( "SinkParticles", StringComparison.Ordinal );
 				if ( tap ) source = source with { Shape = source.Shape with { Type = -1 }, WorldVelocity = true };
 				if ( source.StartSize.Max <= 0 && draw.Mode != 4 && !tap ) continue;
@@ -79,7 +84,7 @@ internal sealed record PhasmophobiaParticles( UnityParticles.Source Source, Unit
 				warn( $"Could not read Phasmophobia particles at {scene.Nodes[owner].Name}. {error.Message}" );
 				continue;
 			}
-			yield return effect;
+			yield return effect with { WeatherMask = mask };
 		}
 	}
 
@@ -335,7 +340,7 @@ internal sealed partial class PhasmophobiaScene
 					}
 					if ( obj.Name == "Shower splashes" ) emitter.Radius = 8;
 				}
-				obj.Enabled = true;
+				BindWeather( obj, instance.WeatherMask );
 			}
 			BuildBasins();
 		}
@@ -371,13 +376,13 @@ internal sealed partial class PhasmophobiaScene
 		void BuildFog()
 		{
 			UnityFog.Profile? horizon = null;
-			foreach ( var volume in scene.Behaviours.Values )
+			foreach ( var (id, volume) in scene.Behaviours )
 			{
 				if ( volume.Type != "VolumetricFog" || !scene.World( volume.Object ).Active ) continue;
 				try
 				{
 					if ( UnityFog.ReadProfile( Content, scene, volume ) is not { } profile ) continue;
-					BuildLocalFog( volume.Object, profile );
+					BuildLocalFog( volume.Object, profile, scene.WeatherEvents.Mask( id, true ) );
 					if ( profile.HasDistantFog && profile.DistantDensity > 0 ) horizon ??= profile;
 				}
 				catch ( Exception error ) when ( error is IOException or InvalidDataException )
@@ -424,6 +429,7 @@ internal sealed partial class PhasmophobiaScene
 			// At sky depth the default distance fog completely hides the celestial
 			// layer. Keep the full attenuation on geometry and a light haze on the sky.
 			fog.SkyAffect = 0.1f;
+			if ( weather.IsValid() ) weather.DistanceFog = fog;
 			return fog;
 		}
 

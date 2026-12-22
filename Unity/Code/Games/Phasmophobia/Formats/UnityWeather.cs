@@ -23,6 +23,12 @@ internal sealed class UnityWeather( string name, float hour, NVector4 fog, float
 	public NVector4 Color( string field ) => colors.GetValueOrDefault( field );
 
 	static readonly string[] Names = ["dark_night", "foggy", "rain", "heavy_rain", "snow", "wind", "sunrise", "blood_moon"];
+	public static int DefaultMask => 1 << Names.Length;
+	public static int Mask( string name )
+	{
+		var index = Array.FindIndex( Names, x => x.Equals( name, StringComparison.OrdinalIgnoreCase ) );
+		return index < 0 ? DefaultMask : 1 << index;
+	}
 	readonly record struct Field( string Name, float Min, float Max );
 
 	public static Dictionary<string, UnityWeather> Read( Workspace content, UnityScene scene )

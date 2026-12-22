@@ -85,7 +85,7 @@ float4 g_vCloudLight < Default4( 0, 0, 0, 0 ); >;
 	float2 discUv = 0.5 + float2( dot( ray, right ), dot( ray, up ) ) * 9.0;
 	float4 disc = g_tMoon.Sample( g_sDisc, discUv );
 	float moonGain = weather ? g_vWeather.z : 1.0;
-	color = lerp( color, light * (0.15 + disc.rgb * 4.0) * moonGain, disc.a * step( 0.99, facing ) * saturate( moonGain ) );
+	color = lerp( color, light * (0.15 + disc.rgb * 4.0) * moonGain, disc.a * step( 0.99, facing ) * step( 0.0001, moonGain ) );
 	float3 sun = g_tSun.Sample( g_sDisc, discUv ).rgb;
 	color += sun * light * g_vWeather.y * 4.0 * step( 0.99, facing );
 

@@ -68,12 +68,13 @@ internal sealed class UnityScene
 	public HashSet<long> TerrainColliders { get; } = [];
 	public Environment Lighting { get; private set; }
 	public UnityFog.RenderSettings DistanceFog { get; private set; }
-	public List<ObjectEntry> ParticleSystems { get; } = [];
+	public Dictionary<long, ObjectEntry> ParticleSystems { get; } = [];
 	public Dictionary<long, ParticleRenderer> ParticleRenderers { get; } = [];
 	public ObjectRef[] Lightmaps { get; private set; } = [];
 	public IReadOnlyDictionary<long, Light> Lights => lights;
 	public float ViewDistance => sceneCameras.Where( camera => World( camera.Object ).Active )
 		.Select( camera => camera.Far ).DefaultIfEmpty().Max();
+	public UnityWeatherEvents WeatherEvents { get; }
 	public IReadOnlyDictionary<long, Behaviour> Behaviours => behaviours;
 	public Dictionary<long, ObjectEntry> Cloth { get; } = [];
 	public Dictionary<long, Sink> Sinks { get; } = [];
@@ -127,7 +128,25 @@ internal sealed class UnityScene
 
 	public long TransformOwner( ObjectRef reference ) => reference.File == 0 ? transformObjects.GetValueOrDefault( reference.Id ) : 0;
 
-	public UnityScene( Workspace workspace, SerializedFile file )
+	public string SelectedVariant { get; private set; }
+
+	void SelectVariant( int number )
+	{
+		// Apply the authored group before any visibility or collision queries
+		// populate the world transform cache. Some shipped layouts are unused.
+		var prefix = $"Small Map {number} (";
+		foreach ( var (id, node) in Nodes )
+		{
+			if ( !node.Name.StartsWith( prefix, StringComparison.Ordinal ) ||
+				node.Name.Contains( "NOTINUSE", StringComparison.OrdinalIgnoreCase ) ||
+				Nodes.GetValueOrDefault( Parent( id ) ).Name != "Small Map Variants" ) continue;
+			Nodes[id] = node with { Active = true };
+			SelectedVariant = node.Name;
+			return;
+		}
+	}
+
+	public UnityScene( Workspace workspace, SerializedFile file, int variant = 0 )
 	{
 		File = file;
 		var tags = workspace.GameObjectTags();
@@ -201,7 +220,7 @@ internal sealed class UnityScene
 					Lighting = ReadEnvironment( reader );
 					break;
 				case UnityClass.ParticleSystem:
-					ParticleSystems.Add( entry );
+					ParticleSystems.Add( id, entry );
 					break;
 				case UnityClass.ParticleSystemRenderer:
 					try
@@ -299,7 +318,7 @@ internal sealed class UnityScene
 					if ( !enabled || script is not ("Candlebra" or "HingeDoor" or "SlideDoor" or "Drawer" or "InteractEffects" or "Toilet" or "FuseBox" or "GarageDoorAnimator" or
 						"ClothDoor" or "LightSwitch" or "LightSource" or "Noise" or "InteractEffects2" or "HouseAmbientSoundController" or
 						"RandomAudioClip" or "InteractEffectsAudioController" or "PlayOneshotAudioByTime" or "EnvironmentEffects" or
-						"VolumetricFog" or "FogVoid" or "FogPointLight" or "AzureSkyRenderController" or "AzureEnvironmentController" or "AzureWeatherController" or "RandomWeather") ) break;
+						"VolumetricFog" or "FogVoid" or "FogPointLight" or "AzureSkyRenderController" or "AzureEnvironmentController" or "AzureWeatherController" or "RandomWeather" or "WeatherObject" or "FogManager" or "AzureEffectsController") ) break;
 					reader.SkipBlob(); // Component name
 					var size = checked((int)(entry.Offset + entry.Size - reader.BaseStream.Position));
 					behaviours[id] = new( obj, script, reader.Bytes( size ) );
@@ -348,6 +367,8 @@ internal sealed class UnityScene
 					break;
 			}
 		}
+		if ( variant > 0 ) SelectVariant( variant );
+		WeatherEvents = new( this );
 		// The stand powers a group of wicks with one shared light. Restore
 		// only the referenced sprites, leaving individual lights and audio dormant.
 		var burning = new HashSet<long>();

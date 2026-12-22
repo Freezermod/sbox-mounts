@@ -71,6 +71,9 @@ public sealed class MountedAmbientLoop : Component
 	[Property] public MountedLight Power { get; set; }
 	[Property] public MountedInteraction Breaker { get; set; }
 	[Property] public ModelRenderer Fountain { get; set; }
+	[ConVar( "phasmophobia_weather_audio", Help = "Volume multiplier for weather-controlled loops (0 muted, 1 authored, 2 maximum)." )]
+	public static float WeatherVolume { get; set; } = 1;
+	[Property] public bool WeatherControlled { get; set; }
 	float flow = 1;
 	[Property] public string Sample { get; set; }
 	[Property] public float Volume { get; set; }
@@ -87,7 +90,9 @@ public sealed class MountedAmbientLoop : Component
 
 	protected override void OnUpdate()
 	{
+		if ( !Active ) return;
 		var level = Volume;
+		if ( WeatherControlled && float.IsFinite( WeatherVolume ) ) level *= Math.Clamp( WeatherVolume, 0, 2 );
 		if ( Fountain.IsValid() )
 		{
 			// The fountain's two-second power transition drives both water and audio.
@@ -97,7 +102,10 @@ public sealed class MountedAmbientLoop : Component
 			if ( previous != flow ) Fountain.Attributes.Set( "UnityFlow", amount );
 			level *= amount;
 		}
-		if ( flow <= 0 || (Power.IsValid() && !Power.Powered) )
+		// Large scenes can contain hundreds of window emitters.
+		var distant = WeatherControlled && Blend >= 1 && Scene.Camera is { } camera &&
+			camera.WorldPosition.Distance( WorldPosition ) > Distance;
+		if ( distant || level <= 0 || flow <= 0 || (Power.IsValid() && !Power.Powered) )
 		{
 			if ( playing is not null ) StopLoop();
 			return;
@@ -117,7 +125,7 @@ public sealed class MountedAmbientLoop : Component
 
 	protected override void OnDisabled() => StopLoop();
 
-	void StopLoop()
+	internal void StopLoop()
 	{
 		playing?.Stop( 0.05f );
 		playing = null;

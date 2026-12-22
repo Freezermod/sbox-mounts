@@ -18,7 +18,7 @@ internal static class UnityParticles
 		float Radius, float Thickness, float Angle, float Length );
 	internal readonly record struct Burst( float Time, Range Count, int Cycles, float Interval, float Chance );
 	internal readonly record struct Sheet( int Columns, int Rows, float FramesPerSecond, int FirstFrame, int FrameCount );
-	internal sealed record Source( long Object, float Duration, float Speed, float Delay, bool Prewarm, int Limit,
+	internal sealed record Source( long Object, float Duration, float Speed, float Delay, bool Prewarm, bool Autoplay, int Limit,
 		Range Lifetime, Range StartSpeed, Range StartSize, Range StartRoll, NVector4 Tint, float Gravity,
 		Shape Shape, Range Rate, Burst[] Bursts, Range? Size, Range? Spin, ColorKey[] Color, Sheet Sheet,
 		NVector3 Velocity, bool WorldVelocity, NVector3 Turbulence, float Frequency );
@@ -98,7 +98,7 @@ internal static class UnityParticles
 		var turbulence = ReadVectorRange( reader );
 		if ( !Flag( reader ) ) turbulence = new NVector3( turbulence.X );
 		var frequency = reader.ReadSingle();
-		return new( owner, duration, speed, delay, prewarm, limit, lifetime, startSpeed, startSize, startRoll, tint, gravity,
+		return new( owner, duration, speed, delay, prewarm, awake && loop, limit, lifetime, startSpeed, startSize, startRoll, tint, gravity,
 			shape, rate, bursts.Take( Math.Clamp( burstCount, 0, bursts.Length ) ).ToArray(), useSize ? size : null,
 			useSpin ? spin : null, useColor ? colors : [], sheet, useVelocity ? drift : NVector3.Zero, worldVelocity,
 			useNoise ? turbulence : NVector3.Zero, frequency );

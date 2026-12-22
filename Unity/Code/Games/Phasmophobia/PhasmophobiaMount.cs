@@ -13,6 +13,9 @@ namespace UnityMount.Phasmophobia;
 
 public sealed partial class PhasmophobiaMount : BaseGameMount
 {
+	[ConVar( "phasmophobia_restricted", Help = "Layout on next map load. 0 full map, 1–5 authored small map number. Unsupported numbers use the full map." )]
+	public static int Restricted { get; set; }
+
 	[ConVar( "phasmophobia_texture_resolution", Help = "Maximum imported texture dimension in pixels (0 follows s&box, 128–8192). Updates streamed surfaces gradually. The renderer controls residency." )]
 	public static int TextureResolution { get; set; }
 
@@ -85,7 +88,7 @@ public sealed partial class PhasmophobiaMount : BaseGameMount
 				// Base scenes carry the location. Seasonal and default additive scenes have a suffix.
 				if ( !scenePath.StartsWith( "Assets/Scenes/", StringComparison.OrdinalIgnoreCase ) || name.Contains( ' ' ) ||
 					name.StartsWith( "SplashScreen_", StringComparison.OrdinalIgnoreCase ) ||
-					name is "Main_Menu" or "Training" or "Test_Level" || !found.Add( name ) )
+					name == "Test_Level" || !found.Add( name ) )
 					continue;
 
 				maps.Add( (index, name, ResourceName( name )) );

@@ -30,7 +30,10 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 	protected override void BuildScene()
 	{
 		var source = Host.Content.GetFile( $"level{level}" );
-		var scene = new UnityScene( Host.Content, source );
+		var variant = PhasmophobiaMount.Restricted;
+		var scene = new UnityScene( Host.Content, source, variant );
+		if ( variant > 0 )
+			Log.Info( $"{Title} layout: {scene.SelectedVariant ?? "full map (requested variant unavailable)"}" );
 		var root = new GameObject( true, Title );
 		var quality = root.AddComponent<MountedTextureQuality>();
 		quality.ScenePath = Path;
@@ -106,6 +109,14 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 		readonly HashSet<Asset> invalid = [];
 		uint collisionMask;
 		bool usesMoonlight;
+		MountedWeather weather;
+
+		void BindWeather( GameObject obj, int mask )
+		{
+			if ( weather.IsValid() && mask != UnityWeatherEvents.All )
+				weather.Targets.Add( new() { Object = obj, Mask = mask } );
+			obj.Enabled = (mask & UnityWeather.DefaultMask) != 0;
+		}
 
 		Workspace Content => host.Host.Content;
 		UnitySurfaces Surfaces => host.surfaces;
@@ -760,7 +771,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 
 				if ( host.Sky?.Profiles is { Count: > 0 } )
 				{
-					var weather = root.AddComponent<MountedWeather>();
+					weather = root.AddComponent<MountedWeather>();
 					weather.Map = host.MapIndex;
 					weather.Sky = visual;
 					weather.Ambient = ambient;
@@ -820,8 +831,15 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 		{
 			foreach ( var (id, node) in scene.Nodes )
 			{
-				if ( node.Name != "SpawnPoint" && !node.Name.StartsWith( "SpawnPoint (", StringComparison.Ordinal ) ) continue;
-				if ( !scene.Nodes.TryGetValue( scene.Parent( id ), out var parent ) || parent.Name != "_SpawnPoints" ) continue;
+				if ( !scene.Nodes.TryGetValue( scene.Parent( id ), out var parent ) ) continue;
+				var spawn = parent.Name switch
+				{
+					"_SpawnPoints" => node.Name == "SpawnPoint" || node.Name.StartsWith( "SpawnPoint (", StringComparison.Ordinal ),
+					"_Spawn" => node.Name == "Player Spawn",
+					"Extras" => node.Name.StartsWith( "SpawnPoint ", StringComparison.Ordinal ) && int.TryParse( node.Name[11..], out _ ),
+					_ => false
+				};
+				if ( !spawn ) continue;
 				var (world, active) = scene.World( id );
 				if ( !active ) continue;
 				NMatrix.Decompose( world, out _, out var rotation, out var position );
