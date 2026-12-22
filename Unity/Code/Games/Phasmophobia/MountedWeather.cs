@@ -33,6 +33,7 @@ public sealed class MountedWeather : Component, Component.ExecuteInEditor
 
 	[Property] public List<MountedWeatherTarget> Targets { get; set; } = [];
 	[Property] public Dictionary<string, MountedAmbientLoop> Loops { get; set; } = [];
+	[Property] public List<MountedPrecipitation> Precipitation { get; set; } = [];
 	[Property] public Fog DistanceFog { get; set; }
 	Color originalFog;
 	float originalDistance;
@@ -46,6 +47,20 @@ public sealed class MountedWeather : Component, Component.ExecuteInEditor
 
 	void SelectTargets( UnityWeather profile )
 	{
+		var active = 0;
+		if ( profile is not null && Sandbox.Mounting.Directory.Get( "phasmophobia" ) is PhasmophobiaMount mount &&
+			mount.PrecipitationFor( Map ) is { } precipitation )
+		{
+			foreach ( var layer in precipitation.Layers )
+			{
+				var intensity = profile.Scalar( layer.Intensity );
+				if ( !float.IsFinite( intensity ) || intensity <= 0 || active >= Precipitation.Count ) continue;
+				var emitter = Precipitation[active++];
+				if ( emitter.IsValid() ) emitter.Select( layer, profile, intensity );
+			}
+		}
+		for ( int i = active; i < Precipitation.Count; i++ )
+			if ( Precipitation[i].IsValid() ) Precipitation[i].StopEmission();
 		var mask = profile is null ? UnityWeather.DefaultMask : UnityWeather.Mask( profile.Name );
 		foreach ( var (channel, loop) in Loops )
 		{

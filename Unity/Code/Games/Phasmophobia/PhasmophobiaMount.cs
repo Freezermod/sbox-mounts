@@ -111,6 +111,7 @@ public sealed partial class PhasmophobiaMount : BaseGameMount
 		registeredSkyTextures.Clear();
 		skies.Clear();
 		mapParticles.Clear();
+		precipitation.Clear();
 		controls.Clear();
 		Content = content;
 		try { DesktopProfile = CameraProfile.Read( content ); }
@@ -142,6 +143,7 @@ public sealed partial class PhasmophobiaMount : BaseGameMount
 		registeredSkyTextures.Clear();
 		skies.Clear();
 		mapParticles.Clear();
+		precipitation.Clear();
 		controls.Clear();
 		Content = null;
 		DesktopProfile = null;

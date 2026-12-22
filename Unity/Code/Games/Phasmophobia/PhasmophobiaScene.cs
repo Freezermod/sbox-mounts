@@ -803,6 +803,20 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 					weather.Sky = visual;
 					weather.Ambient = ambient;
 					weather.KeyLight = light;
+					if ( host.Host.PrecipitationFor( host.MapIndex ) is { Layers.Count: > 0 } precipitation )
+					{
+						// Some profiles combine multiple layers. Reuse enough emitters
+						// for the largest combination in this scene.
+						var count = host.Sky.Profiles.Values.Max( p => precipitation.Layers.Count( l => p.Scalar( l.Intensity ) > 0 ) );
+						for ( int i = 0; i < count; i++ )
+						{
+							var rain = new GameObject( root, false, "Precipitation" );
+							var emitter = rain.AddComponent<MountedPrecipitation>();
+							emitter.Effect = rain.AddComponent<ParticleEffect>();
+							emitter.Renderer = rain.AddComponent<ParticleSpriteRenderer>();
+							weather.Precipitation.Add( emitter );
+						}
+					}
 				}
 
 				var exposure = new GameObject( root, MountedPostProcessing.ApplyEffects, "Night exposure" );

@@ -18,21 +18,35 @@ public sealed partial class PhasmophobiaMount
 {
 	readonly HashSet<string> registeredVfxTextures = [];
 	readonly Dictionary<int, PhasmophobiaParticles[]> mapParticles = [];
+	readonly Dictionary<int, UnityPrecipitation> precipitation = [];
+	internal UnityPrecipitation PrecipitationFor( int index ) => precipitation.GetValueOrDefault( index );
+	internal static readonly UnityParticles.Sheet SingleFrame = new( 1, 1, 0, 0, 1 );
 
 	void RegisterVisualEffects( MountContext context, int index, UnityScene scene )
 	{
 		var effects = PhasmophobiaParticles.Read( Content, scene, Controls( index ).Values, message => Log.Warning( message ) ).ToArray();
 		mapParticles[index] = effects;
 		foreach ( var visual in effects )
+			if ( visual.Texture is { } texture ) Register( context, texture, visual.Source.Sheet );
+		try
 		{
-			if ( visual.Texture is not { } texture ) continue;
-			var sheet = visual.Source.Sheet;
+			var weather = new UnityPrecipitation( Content, scene );
+			precipitation[index] = weather;
+			foreach ( var layer in weather.Layers ) Register( context, layer.Sprite, SingleFrame );
+		}
+		catch ( Exception error ) when ( error is IOException or InvalidDataException )
+		{
+			Log.Warning( $"Could not import precipitation for {scene.File.Name}. {error.Message}" );
+		}
+
+		void Register( MountContext registry, Asset texture, UnityParticles.Sheet sheet )
+		{
 			var data = new Lazy<TextureAsset>( () => VfxTextureLoader.ReadAtlas( texture, sheet ) );
 			for ( var frame = sheet.FirstFrame; frame < sheet.FirstFrame + sheet.FrameCount; frame++ )
 			{
 				var path = VfxTextureLoader.ResourcePath( texture, sheet, frame );
 				if ( registeredVfxTextures.Add( path ) )
-					context.Add( ResourceType.Texture, path, new VfxTextureLoader( data, sheet, frame ) );
+					registry.Add( ResourceType.Texture, path, new VfxTextureLoader( data, sheet, frame ) );
 			}
 		}
 	}
