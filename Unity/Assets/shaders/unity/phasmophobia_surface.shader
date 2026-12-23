@@ -167,9 +167,48 @@ float g_flUnitySpecularScale < Default( 1 ); >;
 float g_flUnityMetallicScale < Default( 1 ); >;
 Texture2D g_tUnityOcclusion < SrgbRead( false ); >;
 float g_flUnityOcclusion < Default( 0 ); >;
+float g_flUnityAoGreen < Default( 0 ); >;
+float g_flUnityBaseGloss < Default( 0 ); >;
+float4 g_vUnitySpecular < Default4( 1, 1, 1, 1 ); >;
+float g_flUnityHighlights < Default( 1 ); >;
 float g_flAlphaCutoff < Default( 0.5 ); >;
 
 #if S_UNITY_LIT
+Texture2D g_tUnityHeight < SrgbRead( false ); >;
+float g_flUnityHeight < Default( 0 ); >;
+
+// Convert a physical relief depth into UV displacement using the local
+// surface derivatives. This also covers projected and mirrored UV sets.
+float2 ReliefUv( float2 uv, float3 position )
+{
+	float3 x = ddx( position ), y = ddy( position );
+	float3 area = cross( x, y );
+	float size = length( area );
+	float2 dx = ddx( uv ), dy = ddy( uv );
+	if ( size < 1e-8 || g_flUnityHeight <= 0.25 * sqrt( size ) ) return uv;
+	float3 normal = area / size;
+	float3 view = normalize( g_vCameraPositionWs - position );
+	float cosine = abs( dot( view, normal ) );
+	float2 slope = (dot( view, cross( y, normal ) ) * dx + dot( view, cross( normal, x ) ) * dy) / size;
+	float2 offset = slope * g_flUnityHeight / max( 0.2, cosine );
+	// Fade subpixel relief and cap the cost of grazing views.
+	offset *= smoothstep( 0.25, 1.5, g_flUnityHeight / sqrt( size ) );
+	float previous = 0;
+	for ( int k = 0; k <= 12; ++k )
+	{
+		float t = k / 12.0;
+		float height = g_tUnityHeight.SampleGrad( g_sWrap, uv - offset * t, dx, dy ).r;
+		float delta = 1 - t - height;
+		if ( delta <= 0 )
+		{
+			float fraction = -delta / max( previous - delta, 1e-5 );
+			return uv - offset * ((k - fraction) / 12.0);
+		}
+		previous = delta;
+	}
+	return uv - offset;
+}
+
 Texture3D g_tUnityProbes < SrgbRead( false ); >;
 float4 g_vUnityProbeGrid < Default4( 0, 0, 0, 0 ); >;
 float g_flUnityProbeScale < Default( 0 ); >;
@@ -271,7 +310,7 @@ float4 ShadeUnityLit( PixelInput i, Material m, float3 specularMap )
 	ComputeDirectLighting( terms, input );
 	CalculateIndirectLighting( terms, input );
 	terms.vDiffuse = unityDiffuseLight;
-	terms.vSpecular = unitySpecularLight * f0;
+	terms.vSpecular = unitySpecularLight * f0 * g_flUnityHighlights;
 	terms.vIndirectDiffuse += ProbeIrradiance( m.WorldPosition, m.Normal );
 	terms.vIndirectDiffuse *= CalculateDiffuseAmbientOcclusion( input, terms );
 	terms.vIndirectSpecular *= CalculateSpecularAmbientOcclusion( input, terms );
@@ -308,6 +347,13 @@ float4 ShadeUnityLit( PixelInput i, Material m, float3 specularMap )
 		baseUv = n.y >= max( n.x, n.z ) ? p.xz : (n.x > n.z ? p.zy : p.xy);
 	}
 	float2 uv = baseUv * g_vUnityUv.xy + g_vUnityUv.zw;
+	// Use the original footprint across parallax intersections. Taking
+	// derivatives after marching produces mip seams at relief edges.
+	float2 uvDx = ddx( uv ), uvDy = ddy( uv );
+#if S_UNITY_LIT && !S_MODE_DEPTH
+	if ( g_flUnityHeight > 0 )
+		uv = ReliefUv( uv, i.vPositionWithOffsetWs.xyz + g_vHighPrecisionLightingOffsetWs.xyz );
+#endif
 #if S_TRANSLUCENT
 	// A basin is a thin, alpha-blended film. Use only local illumination
 	// and leave the opaque scene (including the drain) in the colour buffer.
@@ -352,7 +398,7 @@ float4 ShadeUnityLit( PixelInput i, Material m, float3 specularMap )
 		return float4( sprite.rgb * g_vUnityFlame.rgb, sprite.a );
 	}
 #endif
-	float4 color = g_tColor.Sample( g_sWrap, uv ) * g_vUnityTint;
+	float4 color = g_tColor.SampleGrad( g_sWrap, uv, uvDx, uvDy ) * g_vUnityTint;
 #if S_TRANSLUCENT
 	if ( any( g_vUnityWaterPan != 0 ) )
 	{
@@ -384,7 +430,7 @@ float4 ShadeUnityLit( PixelInput i, Material m, float3 specularMap )
 	m.GeometricNormal = m.Normal = normalize( i.vNormalWs );
 	if ( g_flNormalMode > 0 )
 	{
-		float4 encoded = g_tNormal.Sample( g_sWrap, uv );
+		float4 encoded = g_tNormal.SampleGrad( g_sWrap, uv, uvDx, uvDy );
 #if S_TRANSLUCENT
 		if ( any( g_vUnityWaterPan != 0 ) )
 			encoded = (encoded + g_tNormal.Sample( g_sWrap, baseUv + g_flTime * g_vUnityWaterPan.zw )) * 0.5;
@@ -406,9 +452,9 @@ float4 ShadeUnityLit( PixelInput i, Material m, float3 specularMap )
 	m.Roughness = g_flUnityRoughness;
 	m.Metalness = g_flUnityMetalness;
 	float3 specularMap = 0;
-	if ( g_flUnityPbrMode > 0 )
+	if ( g_flUnityPbrMode > 0 && g_flUnityPbrMode < 4.5 )
 	{
-		float4 packed = g_tUnityPbr.Sample( g_sWrap, uv );
+		float4 packed = g_tUnityPbr.SampleGrad( g_sWrap, uv, uvDx, uvDy );
 		if ( g_flUnityPbrMode > 2.5 )
 		{
 			specularMap = g_flUnityPbrMode > 3.5 ? pow( saturate( packed.rgb ), 2.2 ) : packed.rgb;
@@ -422,9 +468,14 @@ float4 ShadeUnityLit( PixelInput i, Material m, float3 specularMap )
 			m.Roughness = 1 - packed.a * (1 - g_flUnityRoughness);
 		}
 	}
+	if ( g_flUnityPbrMode > 4.5 ) specularMap = g_vUnitySpecular.rgb;
+	if ( g_flUnityBaseGloss > 0 ) m.Roughness = 1 - saturate( color.a * g_flUnityBaseGloss );
 	m.Roughness = max( 0.08, m.Roughness );
 	if ( g_flUnityOcclusion > 0 )
-		m.AmbientOcclusion = lerp( 1.0, g_tUnityOcclusion.Sample( g_sWrap, uv ).r, g_flUnityOcclusion );
+	{
+		float2 ao = g_tUnityOcclusion.SampleGrad( g_sWrap, uv, uvDx, uvDy ).rg;
+		m.AmbientOcclusion = lerp( 1.0, lerp( ao.r, ao.g, g_flUnityAoGreen ), g_flUnityOcclusion );
+	}
 #if S_TRANSLUCENT
 	m.Opacity = color.a;
 #endif

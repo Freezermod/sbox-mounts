@@ -112,14 +112,25 @@ internal sealed partial class UnitySurfaces
 	{
 		if ( content.Resolve( asset.File, saved.Shader, UnityClass.Shader ) is not { } shader ) return false;
 		var family = content.ShaderName( shader );
+		const string urp = "Universal Render Pipeline/Lit";
+		const string simple = "Universal Render Pipeline/Simple Lit";
 		const string opaque = "Shader Graphs/Lit - Opaque No Clipping";
 		const string twoSided = opaque + " (Two Sided)";
 		const string specular = opaque + " (Specular)";
-		if ( family is not (opaque or twoSided or specular or "Shader Graphs/Lit - Opaque with Clipping"
+		if ( family is not (urp or simple or opaque or twoSided or specular or "Shader Graphs/Lit - Opaque with Clipping"
 			or "Shader Graphs/Lit - Transparency" or "Shader Graphs/Lit With UV Sets") ) return false;
 
 		var input = ResolveSurface( shader, saved );
 		if ( input is null ) return false;
+		var pipeline = family is urp or simple;
+		if ( pipeline )
+		{
+			// Unity can keep textures assigned after disabling their shader keywords.
+			if ( !input.Keywords.Contains( "_NORMALMAP" ) ) input.Textures.Remove( "_BumpMap" );
+			if ( !input.Keywords.Contains( "_METALLICSPECGLOSSMAP" ) ) input.Textures.Remove( "_MetallicGlossMap" );
+			if ( !input.Keywords.Contains( "_METALLICSPECGLOSSMAP" ) && !input.Keywords.Contains( "_SPECGLOSSMAP" ) )
+				input.Textures.Remove( "_SpecGlossMap" );
+		}
 		var uvSets = family == "Shader Graphs/Lit With UV Sets";
 		var albedo = uvSets ? "_Base_Map" : "_BaseMap";
 		var binding = input.Textures.GetValueOrDefault( albedo, new( default, NVector2.One, default ) );
@@ -145,17 +156,44 @@ internal sealed partial class UnitySurfaces
 			litMaterials.Add( (material, mask) );
 			if ( probeTexture is not null ) BindProbes( material, mask );
 		}
-		if ( !uvSets )
+		if ( uvSets && input.Floats.GetValueOrDefault( "_POM_Amplitude" ) is > 0 and var centimeters &&
+			content.Resolve( asset.File, input.Textures.GetValueOrDefault( "_Height_Map" ).Texture, UnityClass.Texture2D ) is { } height &&
+			Texture( height ).Texture is { IsError: false } relief )
+		{
+			BindTexture( material, "g_tUnityHeight", relief );
+			// Shader Graph reports height in centimetres.
+			var depth = centimeters * UnityCoordinates.UnitsPerMeter / 100;
+			reliefMaterials.Add( (material, depth) );
+			material.Set( "g_flUnityHeight", depth * reliefScale );
+		}
+		if ( pipeline )
+		{
+			var keywords = input.Keywords;
+			var spec = keywords.Contains( "_SPECULAR_COLOR" ) || keywords.Contains( "_SPECULAR_SETUP" );
+			if ( (spec || family == simple) && material.GetVector4( "g_flUnityPbrMode" ).x == 0 )
+			{
+				var color = spec ? input.Colors.GetValueOrDefault( "_SpecColor" ) : default;
+				var linear = PhasmophobiaScene.LightTint( color );
+				material.Set( "g_flUnityPbrMode", 5f );
+				material.Set( "g_vUnitySpecular", new Vector4( linear.r, linear.g, linear.b, 1 ) );
+				if ( family == simple ) material.Set( "g_flUnityRoughness", 1 - color.W );
+			}
+			if ( keywords.Contains( "_GLOSSINESS_FROM_BASE_ALPHA" ) || keywords.Contains( "_SMOOTHNESS_TEXTURE_ALBEDO_CHANNEL_A" ) )
+				material.Set( "g_flUnityBaseGloss", family == simple ? 1f : input.Floats.GetValueOrDefault( "_Smoothness", 1 ) );
+			if ( keywords.Contains( "_SPECULARHIGHLIGHTS_OFF" ) ) material.Set( "g_flUnityHighlights", 0f );
+		}
+		else if ( !uvSets )
 			material.Set( "g_flUnityMetallicScale", input.Floats.GetValueOrDefault( "_Metallic", 1 ) );
 
-		if ( uvSets || input.Keywords.Contains( "_AO_ADJUSTMENTS" ) )
+		if ( uvSets || input.Keywords.Contains( pipeline ? "_OCCLUSIONMAP" : "_AO_ADJUSTMENTS" ) )
 		{
-			var map = input.Textures.GetValueOrDefault( uvSets ? "_Occlusion_Map" : "_AO_Map" );
-			var strength = input.Floats.GetValueOrDefault( uvSets ? "_AO_Intensity" : "_AO_Multiplier", 1 );
+			var map = input.Textures.GetValueOrDefault( pipeline ? "_OcclusionMap" : uvSets ? "_Occlusion_Map" : "_AO_Map" );
+			var strength = input.Floats.GetValueOrDefault( pipeline ? "_OcclusionStrength" : uvSets ? "_AO_Intensity" : "_AO_Multiplier", 1 );
 			if ( strength > 0 && content.Resolve( asset.File, map.Texture, UnityClass.Texture2D ) is { } image &&
 				Texture( image ).Texture is { IsError: false } texture )
 			{
 				BindTexture( material, "g_tUnityOcclusion", texture );
+				if ( pipeline ) material.Set( "g_flUnityAoGreen", 1f );
 				material.Set( "g_flUnityOcclusion", Math.Clamp( strength, 0, 1 ) );
 			}
 		}

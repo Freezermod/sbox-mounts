@@ -10,6 +10,9 @@ public sealed class MountedReflections : Component, Component.ExecuteInEditor
 	[ConVar( "phasmophobia_ssr", Help = "Allow engine screen-space reflections on mounted surface materials. Does not change other games or spawned s&box props." )]
 	public static bool ScreenSpace { get; set; }
 
+	[ConVar( "phasmophobia_parallax", Min = 0, Max = 2, Help = "Height-map depth multiplier on materials with authored parallax. 0 disables, 1 uses the original depth." )]
+	public static float Parallax { get; set; } = 1;
+
 	[Property] public EnvmapProbe[] Probes { get; set; } = [];
 	[Property] public float[] Intensities { get; set; } = [];
 	float applied;

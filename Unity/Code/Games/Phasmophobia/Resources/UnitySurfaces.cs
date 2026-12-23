@@ -326,11 +326,20 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 			material.GetFeature( "F_ALPHA_TEST" ) != 0 ? Math.Clamp( flutter, 0, 0.25f ) : 0, 0, 0 ) );
 	}
 
+	readonly List<(Material Material, float Depth)> reliefMaterials = [];
+	float reliefScale = MountedPostProcessing.Limit( MountedReflections.Parallax );
 	readonly List<Material> reflectiveSurfaces = [];
 	bool screenSpace = MountedReflections.ScreenSpace;
 
 	internal void UpdateReflections()
 	{
+		var scale = MountedPostProcessing.Limit( MountedReflections.Parallax );
+		if ( scale != reliefScale )
+		{
+			reliefScale = scale;
+			foreach ( var (material, depth) in reliefMaterials )
+				if ( material.IsValid() ) material.Set( "g_flUnityHeight", depth * scale );
+		}
 		if ( screenSpace == MountedReflections.ScreenSpace ) return;
 		screenSpace = MountedReflections.ScreenSpace;
 		foreach ( var material in reflectiveSurfaces )
