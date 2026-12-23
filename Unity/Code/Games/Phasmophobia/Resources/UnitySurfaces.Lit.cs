@@ -84,6 +84,8 @@ internal sealed partial class UnitySurfaces
 	Material Reveal( string name, Asset file, SurfaceAsset input )
 	{
 		var material = Sandbox.Material.Create( name, "shaders/unity/phasmophobia_uv.shader" );
+		material.SetFeature( "F_TRANSLUCENT", 1 );
+		material.SetFeature( "F_DOUBLE_SIDED", 1 );
 		var mask = input.Textures.GetValueOrDefault( "_MainTex" );
 		if ( content.Resolve( file.File, mask.Texture, UnityClass.Texture2D ) is not { } image ||
 			Texture( image ).Texture is not { IsError: false } texture ||

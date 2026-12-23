@@ -1,7 +1,11 @@
 // HEADER: Description = "Unity fluorescent reveal";
 #include "sbox/pass.slangh"
 Mode( Forward );
+Mode( Depth, S_MODE_DEPTH );
 #include "sbox/common_features.slangh"
+Feature( F_TRANSLUCENT, 0..1, "Transparency" );
+Feature( F_DOUBLE_SIDED, 0..1, "Transparency" );
+StaticCombo( S_RENDER_BACKFACES, F_DOUBLE_SIDED, Sys( ALL ) );
 #include "sbox/shared.slangh"
 
 struct VertexInput
@@ -13,11 +17,16 @@ struct PixelInput
 	#include "sbox/common_pixel_input.slangh"
 };
 
+#if PROGRAM == VFX_PROGRAM_VS
 #include "sbox/vertex.slangh"
 [shader( "vertex" )] PixelInput MainVs( VertexInput v )
 {
 	return FinalizeVertex( ProcessVertex( v ) );
 }
+#endif
+
+#if PROGRAM == VFX_PROGRAM_PS
+StaticCombo( S_TRANSLUCENT, F_TRANSLUCENT, Sys( ALL ) );
 
 // Match individual lights before accumulation. White room lighting must neither
 // reveal nor wash out the UV response. Engine attenuation includes the cookie.
@@ -44,13 +53,7 @@ void SurfaceLightHook( float3 direction, float3 color, float attenuation, float 
 }
 
 #include "sbox/pixel.slangh"
-BoolAttribute( translucent, true );
 BoolAttribute( renderbackfaces, true );
-RenderState( CullMode, NONE );
-RenderState( DepthWriteEnable, false );
-RenderState( BlendEnable, true );
-RenderState( SrcBlend, SRC_ALPHA );
-RenderState( DstBlend, INV_SRC_ALPHA );
 
 Texture2D g_tReveal < SrgbRead( true ); >;
 
@@ -70,3 +73,4 @@ Texture2D g_tReveal < SrgbRead( true ); >;
 	if ( g_bFogEnabled ) rgb = Fog::Apply( m.WorldPosition, m.ScreenPosition.xy, rgb );
 	return float4( rgb, alpha );
 }
+#endif

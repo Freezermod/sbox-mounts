@@ -1,7 +1,11 @@
 // HEADER: Description = "Phasmophobia sink, lake and ocean water";
 #include "sbox/pass.slangh"
 Mode( Forward );
+Mode( Depth, S_MODE_DEPTH );
 #include "sbox/common_features.slangh"
+Feature( F_TRANSLUCENT, 0..1, "Transparency" );
+Feature( F_DOUBLE_SIDED, 0..1, "Transparency" );
+StaticCombo( S_RENDER_BACKFACES, F_DOUBLE_SIDED, Sys( ALL ) );
 #include "sbox/shared.slangh"
 
 struct VertexInput
@@ -13,21 +17,20 @@ struct PixelInput
 	#include "sbox/common_pixel_input.slangh"
 };
 
+#if PROGRAM == VFX_PROGRAM_VS
 #include "sbox/vertex.slangh"
 [shader( "vertex" )] PixelInput MainVs( VertexInput v )
 {
 	return FinalizeVertex( ProcessVertex( v ) );
 }
+#endif
+
+#if PROGRAM == VFX_PROGRAM_PS
+StaticCombo( S_TRANSLUCENT, F_TRANSLUCENT, Sys( ALL ) );
 
 #include "sbox/pixel.slangh"
-BoolAttribute( translucent, true );
 BoolAttribute( bWantsFBCopyTexture, true );
 BoolAttribute( renderbackfaces, true );
-RenderState( CullMode, NONE );
-RenderState( DepthWriteEnable, false );
-RenderState( BlendEnable, true );
-RenderState( SrcBlend, SRC_ALPHA );
-RenderState( DstBlend, INV_SRC_ALPHA );
 
 Texture2D g_tWaterNormal < SrgbRead( false ); >;
 Texture2D g_tFoam < SrgbRead( false ); >;
@@ -131,3 +134,4 @@ float3 Ripple( float2 uv )
 		return float4( water + bottom * transmission, 1 );
 	return float4( lerp( water, bottom, transmission ), saturate( g_vAppearance.x ) );
 }
+#endif

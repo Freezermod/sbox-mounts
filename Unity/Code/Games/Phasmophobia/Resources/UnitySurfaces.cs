@@ -166,14 +166,14 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 		static Vector4 Tiling( TextureBinding binding ) => new( binding.Scale.X, binding.Scale.Y, binding.Offset.X, binding.Offset.Y );
 		var deepTint = ColorValue( body );
 		deep = new Color( deepTint.x, deepTint.y, deepTint.z );
+		material.SetFeature( "F_TRANSLUCENT", 1 );
+		material.SetFeature( "F_DOUBLE_SIDED", 1 );
 		material.Set( "g_vShallow", ColorValue( shallow ) );
 		BindTexture( material, "g_tWaterNormal", bump );
 		material.Set( "g_vNormalUv", Tiling( input.Textures["_WaterNormal"] ) );
 		material.Set( "g_flNormalAlpha", usage == 3 || normalName == "SmallWaves" ? 1f : 0f );
 		if ( clean )
 		{
-			material.SetFeature( "F_TRANSLUCENT", 1 );
-			material.SetFeature( "F_DOUBLE_SIDED", 1 );
 			material.Set( "g_flNormalScale", Value( "_NormalScale", 1 ) );
 			material.Set( "g_flWaterDepth", Value( "_WaterDepth", 1.6f ) * UnityCoordinates.UnitsPerMeter );
 			material.Set( "g_flSmoothness", Value( "_WaterSmoothness", 1 ) );
