@@ -581,11 +581,22 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 				if ( slice != 0 ) name += $"/slice_{slice}";
 				var limit = TextureLimit();
 				// RGBM lightmaps carry the irradiance multiplier in alpha.
-				var texture = PhasmophobiaMount.StreamTextures && input.Usage is not (1 or 2)
-					? StreamTexture( content, source, name, limit ) : null;
-				if ( texture is { IsError: false } )
-					streamed[texture] = new( key, source, name );
-				texture ??= Upload( source.Load(), name, Math.Min( limit, textureSizes.GetValueOrDefault( asset, 1024 ) ) );
+				Texture texture = null;
+				if ( PhasmophobiaMount.StreamTextures && input.Usage is not (1 or 2) &&
+					asset.Entry.Class != UnityClass.Cubemap && PixelFormat( input ) != ImageFormat.None && MipSource( source ) is { } mips )
+				{
+					try
+					{
+						texture = mips.CreateTexture( name, limit, source.Payload.Path, content.Open );
+						if ( texture is { IsError: false } ) streamed[texture] = new( key, source, mips, name );
+					}
+					catch ( IOException error )
+					{
+						warn( $"Could not start streaming Unity texture {asset.File.Name}:{asset.Id}. {error.Message}" );
+					}
+				}
+				if ( texture is not { IsError: false } )
+					texture = Upload( source.Load(), name, Math.Min( limit, textureSizes.GetValueOrDefault( asset, 1024 ) ) );
 				return textures[key] = (texture, input.Usage, input.Name);
 			}
 		}

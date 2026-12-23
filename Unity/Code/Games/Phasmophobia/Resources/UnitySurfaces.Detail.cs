@@ -26,10 +26,11 @@ internal sealed partial class UnitySurfaces
 			PhasmophobiaMount.SurfaceBudgetMb, PhasmophobiaMount.NormalBudgetMb );
 	}
 
-	sealed class StreamedMap( (Asset, int) key, TextureSource source, string name )
+	sealed class StreamedMap( (Asset, int) key, TextureSource source, Unity.TextureMipSource mips, string name )
 	{
 		public readonly (Asset, int) Key = key;
 		public readonly TextureSource Source = source;
+		public readonly Unity.TextureMipSource Mips = mips;
 		public readonly string Name = name;
 		public readonly List<(Material Material, string Slot)> Bindings = [];
 	}
@@ -86,10 +87,7 @@ internal sealed partial class UnitySurfaces
 			pending.Clear();
 			foreach ( var (texture, map) in streamed )
 			{
-				var header = map.Source.Header;
-				var size = Math.Max( header.Width, header.Height );
-				for ( var i = 1; i < header.MipCount && size > limit; i++ ) size >>= 1;
-				if ( size != Math.Max( texture.Width, texture.Height ) ) pending.Enqueue( texture );
+				if ( map.Mips.TopSize( limit ) != Math.Max( texture.Width, texture.Height ) ) pending.Enqueue( texture );
 			}
 		}
 		for ( var i = 0; i < 12 && pending.TryDequeue( out var previous ); i++ )
@@ -97,7 +95,7 @@ internal sealed partial class UnitySurfaces
 			var map = streamed[previous];
 			try
 			{
-				var next = StreamTexture( content, map.Source, map.Name, limit );
+				var next = map.Mips.CreateTexture( map.Name, limit, map.Source.Payload.Path, content.Open );
 				if ( next is not { IsError: false } || next == previous ) continue;
 				ReplaceBindings( map, previous, next );
 				streamed.Remove( previous );
@@ -125,27 +123,7 @@ internal sealed partial class UnitySurfaces
 		pending.Clear();
 	}
 
-	static Texture StreamTexture( Workspace workspace, TextureSource source, string name, int limit )
-	{
-		if ( source.Levels() is not { } levels ) return null;
-		var header = source.Header;
-		var first = 0;
-		while ( first + 1 < levels.Length && (Math.Max( header.Width, header.Height ) >> first) > limit ) first++;
-		var width = Math.Max( 1, header.Width >> first );
-		var height = Math.Max( 1, header.Height >> first );
-		var payload = source.Payload;
-		return Sandbox.Texture.Create( width, height, PixelFormat( header ) ).WithName( $"{name}/mip_{first}" )
-			.WithMipSource( levels.Length - first, request =>
-			{
-				using var stream = workspace.Open( payload.Path );
-				foreach ( var mip in request )
-				{
-					var (offset, size) = levels[first + mip.Level];
-					if ( mip.Data.Length != size || payload.Offset + offset > stream.Length - size )
-						throw new IOException( $"Invalid Unity texture mip in {payload.Path}" );
-					if ( stream.Position != payload.Offset + offset ) stream.Position = payload.Offset + offset;
-					stream.ReadExactly( mip.Data );
-				}
-			} ).Finish();
-	}
+	static Unity.TextureMipSource MipSource( TextureSource source ) => Unity.TextureMipSource.TryCreate(
+		source.Header.Width, source.Header.Height, source.Header.MipCount, (Unity.TextureFormat)source.Header.Format,
+		new( source.Payload.Offset, source.Payload.Size ) );
 }

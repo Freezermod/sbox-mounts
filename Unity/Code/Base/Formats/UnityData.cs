@@ -6,6 +6,7 @@ internal sealed class UnityData( BaseFileSystem root ) : IDisposable
 	readonly Dictionary<string, SerializedFile> files = new( StringComparer.OrdinalIgnoreCase );
 	readonly Dictionary<string, Stream> streams = new( StringComparer.OrdinalIgnoreCase );
 	readonly Dictionary<string, (AssetBundle Bundle, AssetBundle.Entry Entry)> packed = new( StringComparer.OrdinalIgnoreCase );
+	volatile bool disposed;
 
 	/// <summary>Layers that collide with any of the named layers in the player's physics settings.</summary>
 	public uint CollisionMask( params string[] layers )
@@ -50,38 +51,59 @@ internal sealed class UnityData( BaseFileSystem root ) : IDisposable
 	{
 		lock ( streams )
 		{
+			ObjectDisposedException.ThrowIf( disposed, this );
 			if ( !streams.TryGetValue( path, out var stream ) )
 				streams.Add( path, stream = root.OpenRead( path ) );
 			return stream;
 		}
 	}
 
-	public long Length( string path ) => packed.TryGetValue( path, out var file ) ? file.Entry.Size : Open( path ).Length;
+	public long Length( string path )
+	{
+		ObjectDisposedException.ThrowIf( disposed, this );
+		return packed.TryGetValue( path, out var file ) ? file.Entry.Size : Open( path ).Length;
+	}
 
 	public byte[] Read( string resource, long offset, int size ) => ReadFile( Path.GetFileName( resource ), offset, size );
 
 	public byte[] ReadFile( string path, long offset, int size )
 	{
-		if ( offset < 0 || size < 0 || offset > Length( path ) - size )
-			throw new InvalidDataException( $"Invalid range in {path}." );
-
+		new FileRange( offset, size ).Validate( Length( path ), path );
 		var data = new byte[size];
+		ReadValidatedFile( path, offset, data );
+		return data;
+	}
+
+	public void ReadFile( string path, long offset, Span<byte> destination )
+	{
+		new FileRange( offset, destination.Length ).Validate( Length( path ), path );
+		ReadValidatedFile( path, offset, destination );
+	}
+
+	void ReadValidatedFile( string path, long offset, Span<byte> destination )
+	{
 		if ( packed.TryGetValue( path, out var file ) )
-			file.Bundle.Read( file.Entry.Offset + offset, data );
+			file.Bundle.Read( file.Entry.Offset + offset, destination );
 		else
 		{
 			var stream = Open( path );
 			lock ( stream )
 			{
 				stream.Position = offset;
-				stream.ReadExactly( data );
+				stream.ReadExactly( destination );
 			}
 		}
-		return data;
 	}
 
 	public void Dispose()
 	{
-		foreach ( var stream in streams.Values ) stream.Dispose();
+		lock ( streams )
+		{
+			if ( disposed ) return;
+			disposed = true;
+			foreach ( var stream in streams.Values )
+				lock ( stream ) stream.Dispose();
+			streams.Clear();
+		}
 	}
 }

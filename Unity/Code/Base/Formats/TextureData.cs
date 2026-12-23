@@ -20,26 +20,29 @@ internal enum TextureFormat
 	R8 = 63
 }
 
-/// <summary>A 2D texture or cubemap's pixels, largest mip first. Cubemaps hold all the mips of a face before the next.</summary>
+/// <summary>A serialized 2D texture or cubemap. Cubemaps hold all the mips of a face before the next.</summary>
 internal sealed class TextureData
 {
-	public string Name { get; }
+	readonly string name;
+	readonly TextureFormat format;
+	readonly ReadOnlyMemory<byte> inline;
+	readonly FileRange payload;
+
 	public int Width { get; }
 	public int Height { get; }
 	public int Mips { get; }
 	public int Faces { get; }
-	public ImageFormat Format { get; }
-	public byte[] Pixels { get; }
+	public string Source { get; }
 
-	public TextureData( UnityData game, ObjectRef asset )
+	public TextureData( ObjectRef asset )
 	{
 		var reader = asset.Open();
-		Name = reader.String();
+		name = reader.String();
 		reader.Skip( asset.File.Fields.TextureFlags( asset.Class ) );
 		Width = reader.Int32();
 		Height = reader.Int32();
 		reader.Skip( 8 ); // image size, stripped mips
-		var format = (TextureFormat)reader.Int32();
+		format = (TextureFormat)reader.Int32();
 		Mips = reader.Int32();
 		reader.Skip( 4 ); // flags
 		if ( asset.File.Fields.HasMipGroup( asset.Class ) )
@@ -52,15 +55,21 @@ internal sealed class TextureData
 		reader.Skip( 4 + 24 + 4 ); // dimension, sampler settings, lightmap format
 		reader.Skip( 4 ); // color space is selected by the material sampler
 		reader.SkipBytes();
-		var pixels = reader.Bytes().ToArray();
-		long offset = reader.Int64();
-		int size = reader.Int32();
-		var source = reader.String();
-		if ( size > 0 ) pixels = game.Read( source, offset, size );
-		if ( Width <= 0 || Height <= 0 || pixels.Length == 0 )
-			throw new InvalidDataException( $"Texture {Name} has no pixels." );
+		inline = reader.Bytes();
+		payload = new( reader.Int64(), reader.Int32() );
+		Source = Path.GetFileName( reader.String() );
+	}
 
-		(Format, Pixels) = format switch
+	public TextureMipSource MipSource() => Faces == 1 && payload.Size > 0
+		? TextureMipSource.TryCreate( Width, Height, Mips, format, payload ) : null;
+
+	public (ImageFormat Format, byte[] Pixels) Decode( UnityData game )
+	{
+		var pixels = payload.Size > 0 ? game.ReadFile( Source, payload.Offset, (int)payload.Size ) : inline.ToArray();
+		if ( Width <= 0 || Height <= 0 || pixels.Length == 0 )
+			throw new InvalidDataException( $"Texture {name} has no pixels." );
+
+		return format switch
 		{
 			TextureFormat.Alpha8 => (ImageFormat.RGBA8888, Expand( pixels, 1, p => (255, 255, 255, p[0]) )),
 			TextureFormat.R8 => (ImageFormat.RGBA8888, Expand( pixels, 1, p => (p[0], 0, 0, 255) )),
@@ -78,7 +87,7 @@ internal sealed class TextureData
 			TextureFormat.BC5 => (ImageFormat.ATI2N, pixels),
 			TextureFormat.BC6H => (ImageFormat.BC6H, pixels),
 			TextureFormat.BC7 => (ImageFormat.BC7, pixels),
-			_ => throw new NotSupportedException( $"Texture {Name} has unsupported format {format}." )
+			_ => throw new NotSupportedException( $"Texture {name} has unsupported format {format}." )
 		};
 	}
 
@@ -105,11 +114,11 @@ internal sealed class TextureData
 	}
 
 	/// <summary>The size in bytes of one mip of one face.</summary>
-	public int MipSize( int mip )
+	public int MipSize( int mip, ImageFormat format )
 	{
 		int width = Math.Max( Width >> mip, 1 ), height = Math.Max( Height >> mip, 1 );
 		int blocks = (width + 3) / 4 * ((height + 3) / 4);
-		return Format switch
+		return format switch
 		{
 			ImageFormat.DXT1 or ImageFormat.ATI1N => blocks * 8,
 			ImageFormat.DXT5 or ImageFormat.ATI2N or ImageFormat.BC6H or ImageFormat.BC7 => blocks * 16,

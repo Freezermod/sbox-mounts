@@ -50,7 +50,7 @@ public abstract class GameMount : BaseGameMount
 			var name = entry.Name;
 			(ResourceType type, string folder, ResourceLoader loader) = entry.Kind switch
 			{
-				Kind.Texture => (ResourceType.Texture, "textures", (ResourceLoader)new TextureLoader( asset )),
+				Kind.Texture => (ResourceType.Texture, "textures", (ResourceLoader)new TextureLoader( asset, TextureStreamLimit )),
 				Kind.Material => (ResourceType.Material, "materials", new MaterialLoader( asset )),
 				Kind.Sound => (ResourceType.Sound, "sounds", new SoundLoader( asset )),
 				Kind.Scene => (ResourceType.Scene, "maps", new MapLoader( asset.File, MapTitle( name ) )),
@@ -119,6 +119,8 @@ public abstract class GameMount : BaseGameMount
 	internal virtual bool GenerateRagdolls => false;
 	internal virtual void ConfigureBodies( ModelSource physics, List<PhysicsBodyBuilder> bodies ) { }
 	internal virtual bool IsPassable( SceneNode node ) => false;
+	/// <summary>Largest streamed mip dimension. Zero keeps static texture uploads.</summary>
+	internal virtual int TextureStreamLimit => 0;
 	internal virtual bool SkipPlacement( string model ) => false;
 	internal virtual void ConfigureSky( GameObject sky, RenderSettingsData settings ) { }
 	internal virtual string SurfaceName( string material ) => "default";

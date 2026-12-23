@@ -128,24 +128,4 @@ internal sealed record TextureAsset( string Name, int Width, int Height, int For
 internal sealed record TextureSource( SerializedFile File, TextureAsset Header, StreamingData Payload )
 {
 	public TextureAsset Load() => Header with { Data = File.ReadStream( Payload ) };
-
-	// Unity stores BC levels largest first, with independent 4x4 block rounding.
-	// Keep only byte ranges. Worker requests must not retain a reader or pixels.
-	public (int Offset, int Size)[] Levels()
-	{
-		var block = Header.Format switch { 10 or 26 => 8, 12 or 25 or 27 => 16, _ => 0 };
-		if ( block == 0 || Header.MipCount is < 2 or > 16 || Header.Width > 32768 || Header.Height > 32768 ) return null;
-		var levels = new (int, int)[Header.MipCount];
-		var offset = 0;
-		for ( var i = 0; i < levels.Length; i++ )
-		{
-			var width = Math.Max( 1, Header.Width >> i );
-			var height = Math.Max( 1, Header.Height >> i );
-			var size = ((width + 3) / 4) * ((height + 3) / 4) * block;
-			if ( size > Payload.Size - offset || (width == 1 && height == 1 && i != levels.Length - 1) ) return null;
-			levels[i] = (offset, size);
-			offset += size;
-		}
-		return levels;
-	}
 }
