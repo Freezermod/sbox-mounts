@@ -1,6 +1,6 @@
 namespace Unity;
 
-internal sealed class MaterialData
+internal sealed class MaterialData : IShaderBindings<Color, MaterialData.TextureSlot>
 {
 	public readonly record struct TextureSlot( ObjectRef Texture, Vector2 Scale, Vector2 Offset );
 
@@ -10,6 +10,15 @@ internal sealed class MaterialData
 	public Dictionary<string, TextureSlot> Textures { get; } = [];
 	public Dictionary<string, float> Floats { get; } = [];
 	public Dictionary<string, Color> Colors { get; } = [];
+
+	/// <summary>Resolve shader inputs for rendering while retaining raw material data for scripts.</summary>
+	public MaterialData( MaterialData saved, ShaderProperties declarations )
+	{
+		Shader = saved.Shader;
+		RenderQueue = saved.RenderQueue;
+		Keywords = [.. saved.Keywords];
+		declarations.Resolve( saved, this, v => new Color( v.X, v.Y, v.Z, v.W ) );
+	}
 
 	public MaterialData( ObjectReader reader )
 	{

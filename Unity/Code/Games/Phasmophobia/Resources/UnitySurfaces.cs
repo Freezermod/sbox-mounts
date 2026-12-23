@@ -127,7 +127,7 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 			var saved = SurfaceAsset.Read( asset );
 			if ( content.Resolve( asset.File, saved.Shader, UnityClass.Shader ) is not { } shader ||
 				content.ShaderName( shader ) != "Water for Sinks" ) return null;
-			var input = ShaderProperties.Read( shader ).Resolve( saved );
+			var input = SurfaceProperties.Read( shader ).Resolve( saved );
 			return CreateWater( asset, input, true, path, out _, clean );
 		}
 		catch ( Exception error ) when ( error is IOException or InvalidDataException )

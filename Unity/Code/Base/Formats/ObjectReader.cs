@@ -10,6 +10,7 @@ internal sealed class ObjectReader( SerializedFile file, byte[] data, int start,
 	readonly int end = start + length;
 
 	public int Remaining => end - position;
+	public BinaryReader OpenRemaining() => new( new MemoryStream( data, position, Remaining, writable: false ) );
 	public ReadOnlySpan<byte> RemainingData => data.AsSpan( position, Remaining );
 
 	public ReadOnlySpan<byte> Take( int count )

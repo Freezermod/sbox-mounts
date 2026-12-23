@@ -7,7 +7,7 @@ namespace UnityMount.Formats;
 
 internal readonly record struct TextureBinding( ObjectRef Texture, NVector2 Scale, NVector2 Offset );
 
-internal sealed class SurfaceAsset
+internal sealed class SurfaceAsset : Unity.IShaderBindings<NVector4, TextureBinding>
 {
 	public string Name { get; private set; }
 	public ObjectRef Shader { get; private set; }

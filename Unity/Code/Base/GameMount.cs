@@ -8,6 +8,7 @@ public abstract class GameMount : BaseGameMount
 
 	BaseFileSystem files;
 	internal UnityData Data { get; private set; }
+	readonly Dictionary<ObjectRef, ShaderProperties> declarations = [];
 	readonly Dictionary<ObjectRef, ResourceLoader> resources = [];
 	internal readonly HashSet<ObjectRef> Markers = [];
 	Lazy<Dictionary<ObjectRef, string>> shaders;
@@ -24,6 +25,7 @@ public abstract class GameMount : BaseGameMount
 		Data = null;
 		shaders = null;
 		resources.Clear();
+		declarations.Clear();
 		Markers.Clear();
 	}
 
@@ -124,5 +126,28 @@ public abstract class GameMount : BaseGameMount
 	internal virtual bool SkipPlacement( string model ) => false;
 	internal virtual void ConfigureSky( GameObject sky, RenderSettingsData settings ) { }
 	internal virtual string SurfaceName( string material ) => "default";
+	/// <summary>Opt in for shader families with a serialized property table. Older layouts retain saved values.</summary>
+	internal MaterialData ResolveProperties( MaterialData saved )
+	{
+		var shader = saved.Shader;
+		if ( shader.IsNull || !shader.File.Objects.ContainsKey( shader.Id ) ) return saved;
+		lock ( declarations )
+		{
+			if ( !declarations.TryGetValue( shader, out var properties ) )
+			{
+				try
+				{
+					// Bound the read even for shaders with large platform programs.
+					var header = shader.File.Open( shader.Id, 128 * 1024 );
+					using var reader = header.OpenRemaining();
+					properties = ShaderProperties.Read( reader, header.Remaining );
+				}
+				catch ( Exception e ) when ( e is IOException or InvalidDataException ) { properties = null; }
+				declarations[shader] = properties;
+			}
+			return properties is null ? saved : new MaterialData( saved, properties );
+		}
+	}
+
 	internal virtual Material CreateMaterial( string path, MaterialData data ) => StandardMaterial.Create( this, path, data );
 }

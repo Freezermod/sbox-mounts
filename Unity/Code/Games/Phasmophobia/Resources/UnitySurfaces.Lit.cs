@@ -10,7 +10,7 @@ namespace UnityMount.Resources;
 
 internal sealed partial class UnitySurfaces
 {
-	readonly Dictionary<Asset, ShaderProperties> declarations = [];
+	readonly Dictionary<Asset, Unity.ShaderProperties> declarations = [];
 
 	Texture probeTexture;
 	Vector4 probeGrid;
@@ -75,7 +75,7 @@ internal sealed partial class UnitySurfaces
 		{
 			try
 			{
-				properties = ShaderProperties.Read( shader );
+				properties = SurfaceProperties.Read( shader );
 			}
 			catch ( Exception error ) when ( error is IOException or InvalidDataException )
 			{
