@@ -213,7 +213,6 @@ internal sealed partial class PhasmophobiaScene
 			var engine = generatorEngines.Count > 0 ? ControlFor( generatorEngines, renderer.Object ) : null;
 			var motion = name switch
 			{
-				"Fog-Bell.1" => FixtureMotion.FogBell,
 				"LOD0B" when scene.Nodes.GetValueOrDefault( scene.Parent( scene.Parent( renderer.Object ) ) ).Name == "Bell"
 					=> FixtureMotion.Button,
 				"Lighthouse-Games-Room-Record-Player-Vinyl" => FixtureMotion.Record,
@@ -251,12 +250,7 @@ internal sealed partial class PhasmophobiaScene
 				FixtureMotion.Record or FixtureMotion.Tonearm or FixtureMotion.Button => NVector3.UnitY,
 				_ => name is "Blades" or "Metronome_Arm" ? NVector3.UnitX : NVector3.UnitZ
 			};
-			// Bell swing keys local Euler X before the mesh's 90° Z rotation (Unity ZXY).
-			// Reflect the rotation axis when changing coordinate handedness.
-			if ( motion == FixtureMotion.FogBell )
-				axis = -NVector3.Transform( NVector3.UnitX, scene.WorldRotation( scene.Parent( renderer.Object ) ) );
-			else
-				axis = NVector3.TransformNormal( axis, world );
+			axis = NVector3.TransformNormal( axis, world );
 			part.Axis = UnityCoordinates.Direction( axis ).Normal;
 			obj.Enabled = true;
 			return true;

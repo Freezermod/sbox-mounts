@@ -112,6 +112,25 @@ internal sealed class UnityTransformAnimation
 		return new( reader, asset.Entry.Offset + asset.Entry.Size );
 	}
 
+	// A full Euler revolution lands on the starting pose too. Such loops
+	// already contain their closing frame and need no extra interpolation.
+	public bool EndsAtStart()
+	{
+		if ( Bindings.Length == 0 ) return false;
+		foreach ( var binding in Bindings )
+		{
+			if ( binding.Property == 3 ) return false; // Scale is not baked by the fixture player.
+			for ( var i = 0; i < (binding.Property == 2 ? 4 : 3); i++ )
+			{
+				var channel = binding.Track + i;
+				var delta = Sample( channel, Duration ) - Sample( channel, 0 );
+				if ( binding.Property == 4 ) delta = MathF.IEEERemainder( delta, 360 );
+				if ( !float.IsFinite( delta ) || Math.Abs( delta ) > 0.001f ) return false;
+			}
+		}
+		return true;
+	}
+
 	public float Sample( int track, float time )
 	{
 		if ( track < streamed.Length )

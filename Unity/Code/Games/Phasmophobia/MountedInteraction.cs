@@ -31,8 +31,8 @@ public sealed class MountedInteraction : Component, Component.IPressable
 	int nextNote;
 	SoundHandle sound;
 	bool started;
-	internal float BurstUntil { get; private set; }
-	internal bool ActiveEffect => Running || Time.Now < BurstUntil;
+	internal TimeSince SincePress { get; private set; } = 1000;
+	internal bool ActiveEffect => Running || SincePress < 0.8f;
 
 	IPressable.Tooltip? IPressable.GetTooltip( IPressable.Event e )
 	{
@@ -72,7 +72,7 @@ public sealed class MountedInteraction : Component, Component.IPressable
 	[Rpc.Broadcast( NetFlags.HostOnly )]
 	void Play( bool on, int index, int accent )
 	{
-		if ( !Toggle ) BurstUntil = Time.Now + 0.8f;
+		if ( !Toggle ) SincePress = 0;
 		var samples = on || OffSamples.Length == 0 ? OnSamples : OffSamples;
 		var position = WorldTransform.PointToWorld( Center );
 		if ( (uint)index < samples.Length )
@@ -123,7 +123,7 @@ public sealed class MountedInteraction : Component, Component.IPressable
 	}
 }
 
-public enum FixtureMotion { None, FogBell, Button, Record, Tonearm, Jaw, Screw, Minute, Hour, Generator }
+public enum FixtureMotion { None, Button = 2, Record, Tonearm, Jaw, Screw, Minute, Hour, Generator }
 
 public sealed class MountedMovingPart : Component
 {
@@ -140,22 +140,6 @@ public sealed class MountedMovingPart : Component
 	[Property] public bool Pendulum { get; set; }
 	float amount;
 	float phase;
-
-	// Point Hope's Bell swing clip has zero-slope Euler keys at frames
-	// 0, 30, 77, 120 and 150. Interpolate each arc independently.
-	static float BellAngle( float elapsed )
-	{
-		static float Arc( float from, float to, float t ) => from + (to - from) * t * t * (3 - 2 * t);
-		var frame = elapsed * 60;
-		return frame switch
-		{
-			< 30 => Arc( 0, 55, frame / 30 ),
-			< 77 => Arc( 55, -35, (frame - 30) / 47 ),
-			< 120 => Arc( -35, 12.283f, (frame - 77) / 43 ),
-			< 150 => Arc( 12.283f, 0, (frame - 120) / 30 ),
-			_ => 0
-		};
-	}
 
 	protected override void OnUpdate()
 	{
@@ -175,14 +159,10 @@ public sealed class MountedMovingPart : Component
 			LocalRotation = Rotation.FromAxis( Axis, -360 * (Time.Now % period) / period );
 			return;
 		}
-		if ( Motion is FixtureMotion.FogBell or FixtureMotion.Button )
+		if ( Motion == FixtureMotion.Button )
 		{
-			if ( !Control.IsValid() || Control.BurstUntil <= 0 ) return;
-			var elapsed = Math.Max( 0, Time.Now - Control.BurstUntil + 0.8f );
-			if ( Motion == FixtureMotion.Button )
-				LocalPosition = Rest - Axis * (0.2f * MathF.Sin( Math.Min( 1, elapsed / 0.16f ) * MathF.PI ));
-			else
-				LocalRotation = Rotation.FromAxis( Axis, BellAngle( elapsed ) );
+			if ( !Control.IsValid() ) return;
+			LocalPosition = Rest - Axis * (0.2f * MathF.Sin( Math.Min( 1, Control.SincePress / 0.16f ) * MathF.PI ));
 			return;
 		}
 		if ( Swing )

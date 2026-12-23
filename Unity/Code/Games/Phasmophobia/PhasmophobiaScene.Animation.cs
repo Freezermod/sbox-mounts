@@ -28,21 +28,26 @@ internal sealed partial class PhasmophobiaScene
 		void PrepareFixtureAnimations()
 		{
 			var reveals = ReadReveals();
+			ILookup<long, long> children = null;
 			foreach ( var (id, reference) in scene.Animators )
 			{
 				var group = WeatherModelGroup( id );
 				if ( (!group.IsValid() && !scene.World( id ).Active) || !scene.Nodes.TryGetValue( id, out var node ) ) continue;
 
+				if ( placedProps.ContainsKey( objects.MovableOwner( id ) ) ) continue;
 				var train = node.Name == "Train Set And Table Track A";
-				var vise = node.Name.StartsWith( "Lighthouse-Maintenance-Room-Vice", StringComparison.Ordinal );
 				var controlId = train ? FindTrainControl( id ) : id;
 				var control = controls.GetValueOrDefault( controlId );
 				var triggered = !control.IsValid() && !group.IsValid() && reveals.ContainsKey( id );
+				// A momentary control may live above its animated child.
+				if ( !triggered && !control.IsValid() && !group.IsValid() && objects.MovableOwner( id ) == 0 &&
+					ControlFor( controls, scene.Parent( id ) ) is { Toggle: false } parent )
+					control = parent;
 				var ambient = !triggered && !control.IsValid() && scene.EnabledAnimators.Contains( id ) &&
 					objects.Role( id ) == ObjectRole.World && objects.MovableOwner( id ) == 0;
 				if ( (!triggered && !ambient && !control.IsValid()) || Content.Resolve( scene.File, reference, UnityClass.AnimatorController ) is not { } controller ) continue;
 
-				var clipName = train ? "TRAIN_EXPORT_ARMATURE|Action" : vise ? "Vice TGL" : node.Name;
+				var pulse = control.IsValid() && !control.Toggle;
 				UnityTransformAnimation closing = null;
 				UnityTransformAnimation clip;
 				try
@@ -79,47 +84,54 @@ internal sealed partial class PhasmophobiaScene
 						if ( clip.Loop == closing.Loop ) continue;
 						if ( clip.Loop ) (clip, closing) = (closing, clip);
 					}
-					else if ( !train && !vise )
-					{
-						// Unity 6 stores the clip reference array before the controller's
-						// final 16 bytes. Only bind unambiguous two-state interactables.
-						var entry = controller.File.Objects[controller.Id];
-						if ( !control.Toggle || entry.Size < 44 ) continue;
-						reader.BaseStream.Position = entry.Offset + entry.Size - 44;
-						if ( reader.ReadInt32() != 2 ) continue;
-						var first = Content.Resolve( controller.File, reader.Reference(), UnityClass.AnimationClip );
-						var second = Content.Resolve( controller.File, reader.Reference(), UnityClass.AnimationClip );
-						if ( first is not { } open || second is not { } close ) continue;
-						static string Name( Asset asset )
-						{
-							using var input = asset.Open();
-							return input.Text();
-						}
-						if ( Name( open ).EndsWith( " close", StringComparison.OrdinalIgnoreCase ) ) (open, close) = (close, open);
-						if ( !Name( open ).EndsWith( " open", StringComparison.OrdinalIgnoreCase ) ||
-							!Name( close ).EndsWith( " close", StringComparison.OrdinalIgnoreCase ) ) continue;
-						clip = UnityTransformAnimation.Read( open );
-						closing = UnityTransformAnimation.Read( close );
-					}
 					else
 					{
-						var pair = controller.File.Objects.FirstOrDefault( pair =>
+						// Unity 6 stores the clip array just before the controller's
+						// final 16 bytes. Resolve its references, including external files.
+						var entry = controller.Entry;
+						if ( entry.Size < 32 ) continue;
+						reader.BaseStream.Position = entry.Offset + entry.Size - 32;
+						if ( reader.ReadInt32() == 1 )
 						{
-							if ( pair.Value.Class != UnityClass.AnimationClip ) return false;
-							reader.At( pair.Value );
-							return reader.Text() == clipName;
-						} );
-						if ( pair.Key == 0 ) continue;
-						clip = UnityTransformAnimation.Read( new Asset( controller.File, pair.Key ) );
+							if ( Content.Resolve( controller.File, reader.Reference(), UnityClass.AnimationClip ) is not { } motion ) continue;
+							clip = UnityTransformAnimation.Read( motion );
+							// One-shot interactions return to rest. Toggle controls
+							// start and stop cyclic tracks at the current phase.
+							if ( pulse == clip.Loop || (pulse && !clip.EndsAtStart()) ) continue;
+						}
+						else
+						{
+							if ( pulse || entry.Size < 44 ) continue;
+							reader.BaseStream.Position = entry.Offset + entry.Size - 44;
+							if ( reader.ReadInt32() != 2 ||
+								Content.Resolve( controller.File, reader.Reference(), UnityClass.AnimationClip ) is not { } open ||
+								Content.Resolve( controller.File, reader.Reference(), UnityClass.AnimationClip ) is not { } close ) continue;
+							static string Name( Asset asset )
+							{
+								using var input = asset.Open();
+								return input.Text();
+							}
+							static bool Pair( string a, string b ) =>
+								(a.EndsWith( " open", StringComparison.OrdinalIgnoreCase ) &&
+									b.Equals( a[..^5] + " close", StringComparison.OrdinalIgnoreCase )) ||
+								(b.Contains( " Reverse ", StringComparison.OrdinalIgnoreCase ) &&
+									b.Replace( " Reverse ", " ", StringComparison.OrdinalIgnoreCase ).Equals( a, StringComparison.OrdinalIgnoreCase ));
+							var firstName = Name( open );
+							var secondName = Name( close );
+							if ( Pair( secondName, firstName ) ) (open, close) = (close, open);
+							else if ( !Pair( firstName, secondName ) ) continue;
+							clip = UnityTransformAnimation.Read( open );
+							closing = UnityTransformAnimation.Read( close );
+						}
 					}
 				}
 				catch ( Exception error ) when ( error is IOException or InvalidDataException )
 				{
-					Log.Warning( $"Could not read {clipName}: {error.Message}" );
+					Log.Warning( $"Could not read animation for {node.Name}: {error.Message}" );
 					continue;
 				}
 
-				var children = scene.Nodes.Keys.ToLookup( scene.Parent );
+				children ??= scene.Nodes.Keys.ToLookup( scene.Parent );
 				var ids = new Dictionary<uint, long>();
 				FindPaths( id, "" );
 				Dictionary<long, UnityTransformAnimation.Binding[]> Bind( UnityTransformAnimation motion ) => motion.Bindings.Where( x => ids.ContainsKey( x.Path ) )
@@ -133,9 +145,10 @@ internal sealed partial class PhasmophobiaScene
 				var player = animation.AddComponent<MountedFixtureAnimation>();
 				if ( triggered ) BindReveal( player, reveals[id] );
 				player.Control = control;
-				player.Duration = train ? clip.Duration * (clip.Intervals + 1) / clip.Intervals : clip.Duration;
 				player.Autoplay = ambient;
-				player.Loop = train || player.Autoplay;
+				player.Loop = !triggered && closing is null && clip.Loop;
+				var join = player.Loop && !clip.EndsAtStart();
+				player.Duration = join ? clip.Duration * (clip.Intervals + 1) / clip.Intervals : clip.Duration;
 				player.CloseDuration = closing?.Duration ?? 0;
 				var rig = new Rig( player, clip, bindings, reverse is null ? null : new Rig( player, closing, reverse ) );
 				foreach ( var animated in bindings.Keys ) rigs[animated] = rig;
@@ -229,7 +242,8 @@ internal sealed partial class PhasmophobiaScene
 			};
 			var track = target.AddComponent<MountedFixtureTrack>();
 			track.Player = rig.Player;
-			(track.Positions, track.Rotations) = Bake( rig, rig.Player.Loop );
+			var join = rig.Player.Loop && rig.Player.Duration > rig.Clip.Duration;
+			(track.Positions, track.Rotations) = Bake( rig, join );
 			if ( rig.Closing is { } close )
 				(track.ClosingPositions, track.ClosingRotations) = Bake( close, false );
 
@@ -248,7 +262,7 @@ internal sealed partial class PhasmophobiaScene
 				return (positions, rotations);
 			}
 
-			if ( rig.Player.Loop )
+			if ( join )
 			{
 				// Blend from the final authored frame to the first frame at the loop seam.
 				track.Positions[^1] = track.Positions[0];
@@ -352,9 +366,13 @@ public sealed class MountedFixtureAnimation : Component
 			return;
 		}
 		if ( !Control.IsValid() ) return;
+		if ( !Control.Toggle )
+		{
+			Progress = Math.Clamp( Control.SincePress / Duration, 0, 1 );
+			return;
+		}
 		var step = Time.Delta / (Closing ? CloseDuration : Duration);
-		// The vise clip opens the jaw. Idle uses the open endpoint, and the
-		// tightening control traverses the same motion in reverse.
+		// Progress runs from closed to open. Closing tracks run in the opposite direction.
 		Progress = Loop ? (Control.Running ? (Progress + step) % 1 : Progress) :
 			Math.Clamp( Progress + (Control.Running ? -step : step), 0, 1 );
 	}
