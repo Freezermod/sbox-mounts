@@ -7,7 +7,7 @@ Feature( F_ALPHA_TEST, 0..1, "Transparency" );
 Feature( F_TRANSLUCENT, 0..1, "Transparency" );
 Feature( F_DOUBLE_SIDED, 0..1, "Transparency" );
 Feature( F_UNITY_LIGHTMAP, 0..1, "Lighting" );
-Feature( F_UNITY_LIT, 0..1, "Lighting" );
+Feature( F_UNITY_LIT, 0..2, "Lighting" );
 Feature( F_UNITY_WIND, 0..1, "Vegetation" );
 #define CUSTOM_MATERIAL_INPUTS
 StaticCombo( S_RENDER_BACKFACES, F_DOUBLE_SIDED, Sys( ALL ) );
@@ -115,6 +115,7 @@ BoolAttribute( renderbackfaces, F_DOUBLE_SIDED != 0 );
 	RenderState( DepthWriteEnable, false );
 #endif
 
+SamplerState g_sGrass < Filter( MIN_MAG_MIP_LINEAR ); AddressU( WRAP ); AddressV( WRAP ); >;
 SamplerState g_sWrap < Filter( ANISO ); AddressU( WRAP ); AddressV( WRAP ); >;
 SamplerState g_sClamp < Filter( MIN_MAG_MIP_LINEAR ); AddressU( CLAMP ); AddressV( CLAMP ); >;
 CreateInputTexture2D( ColorMap, Srgb, 8, "None", "_color", "Material", Default4( 1, 1, 1, 1 ) );
@@ -287,7 +288,7 @@ float4 ShadeUnityLit( PixelInput i, Material m, float3 specularMap )
 	m.WorldPositionWithOffset = i.vPositionWithOffsetWs;
 	m.WorldPosition = i.vPositionWithOffsetWs + g_vHighPrecisionLightingOffsetWs.xyz;
 	m.ScreenPosition = i.vPositionSs;
-	if ( !i.face && g_flGrassTransmission == 0 ) m.GeometricNormal = -m.GeometricNormal;
+	if ( !i.face && S_UNITY_LIT != 2 ) m.GeometricNormal = -m.GeometricNormal;
 	if ( DepthNormals::WantsDepthNormals() )
 		return DepthNormals::Output( m.Normal, m.Roughness, m.Opacity );
 
@@ -335,6 +336,38 @@ float4 ShadeUnityLit( PixelInput i, Material m, float3 specularMap )
 #if S_MODE_DEPTH
 	clip( i.vShadowClip );
 #endif
+#if S_UNITY_LIT == 2
+	// Dense grass cards need only the base cutout in depth passes.
+	// Keep the same UVs, alpha test and lighting on both faces.
+	float4 grass = g_tColor.Sample( g_sGrass, i.vTextureCoords.xy * g_vUnityUv.xy + g_vUnityUv.zw ) * g_vUnityTint;
+	clip( grass.a - g_flAlphaCutoff );
+	Material blade = Material::Init();
+	blade.Albedo = grass.rgb;
+	blade.GeometricNormal = blade.Normal = normalize( float3( i.vNormalWs.xy * 0.25, 1 ) );
+	blade.Roughness = 1;
+	blade.Opacity = 1;
+#if S_MODE_DEPTH
+	return DepthNormals::Output( blade.Normal, blade.Roughness, blade.Opacity );
+#else
+	// Matte foliage has no reflection layer. Retain clustered lights,
+	// their shadow maps, imported diffuse probes, screen occlusion and fog.
+	blade.WorldPositionWithOffset = i.vPositionWithOffsetWs;
+	blade.WorldPosition = i.vPositionWithOffsetWs + g_vHighPrecisionLightingOffsetWs.xyz;
+	blade.ScreenPosition = i.vPositionSs;
+	unityNormal = blade.Normal;
+	unityView = normalize( g_vCameraPositionWs - blade.WorldPosition );
+	unityTransmission = g_flGrassTransmission;
+	CombinerInput input = ShadingModelStandard::MaterialToCombinerInput( blade );
+	LightingTerms_t terms = InitLightingTerms();
+	ComputeDirectLighting( terms, input );
+	float3 ambient = lerp( 1.0, AmbientLightColor.rgb, AmbientLightColor.a );
+	ambient += ProbeIrradiance( blade.WorldPosition, blade.Normal, blade.Normal );
+	float ao = ScreenSpaceAmbientOcclusion::Sample( i.vPositionSs - float4( g_vViewportOffset, 0, 0 ) );
+	float3 color = blade.Albedo * 0.96 * (unityDiffuseLight + ambient * ao);
+	if ( g_bFogEnabled ) color = Fog::Apply( blade.WorldPosition, blade.ScreenPosition.xy, color );
+	return float4( color, 1 );
+#endif
+#else
 	// Keep the box-projected probe contribution on Unity materials. This
 	// affects only the current pixel, including the generic shading path.
 	s_bScreenReflectionsDropped = g_flUnitySSR < 0.5;
@@ -433,19 +466,7 @@ float4 ShadeUnityLit( PixelInput i, Material m, float3 specularMap )
 		color.rgb = lerp( color.rgb, dyed, mask );
 	}
 	m.Albedo = color.rgb;
-#if S_UNITY_LIT
-	// Thin grass cards use the same upward-biased lighting on both faces.
-	// Skip the opaque surface's normal, gloss and occlusion map samples.
-	if ( g_flGrassTransmission > 0 )
-	{
-		m.GeometricNormal = m.Normal = normalize( float3( i.vNormalWs.xy * 0.25, 1 ) );
-		m.Roughness = 1;
-		m.Opacity = 1;
-		m.WorldTangentU = i.vTangentUWs;
-		m.WorldTangentV = i.vTangentVWs;
-		return ShadeUnityLit( i, m, 0 );
-	}
-#endif
+
 	m.GeometricNormal = m.Normal = normalize( i.vNormalWs );
 	if ( g_flNormalMode > 0 )
 	{
@@ -557,6 +578,7 @@ float4 ShadeUnityLit( PixelInput i, Material m, float3 specularMap )
 	return ShadeUnityLit( i, m, specularMap );
 #else
 	return ShadingModelStandard::Shade( i, m );
+#endif
 #endif
 }
 #endif

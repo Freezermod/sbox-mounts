@@ -440,6 +440,62 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 			}
 		}
 
+		float RibbonCenter( Asset material )
+		{
+			var surface = SurfaceAsset.Read( material );
+			if ( !surface.Textures.TryGetValue( "_BaseMap", out var map ) || map.Scale.Y != 1 || map.Offset.Y != 0 ||
+				Content.Resolve( material.File, map.Texture, UnityClass.Texture2D ) is not { } texture ||
+				TextureAsset.Read( texture ) is not { Format: 12 } image ) return 0.5f;
+
+			// BC3 stores the alpha endpoints in the first two bytes of each
+			// four-by-four block. Find the band without expanding the entire image.
+			var stride = (image.Width + 3) / 4 * 16;
+			var rows = (image.Height + 3) / 4;
+			if ( stride <= 0 || rows <= 0 || image.Data.Length / stride < rows ) return 0.5f;
+			int first = rows, last = -1;
+			for ( var y = 0; y < rows; y++ )
+			for ( var x = 0; x < stride; x += 16 )
+			{
+				var index = y * stride + x;
+				if ( Math.Max( image.Data[index], image.Data[index + 1] ) < 128 ) continue;
+				first = Math.Min( first, y );
+				last = y;
+				break;
+			}
+			return (first + last + 1) / (2f * rows);
+		}
+
+		// Look for a handle by intersecting the vertical centre line with the
+		// support mesh. Three surfaces bound the grip, the gap and the lid.
+		static bool TryOpening( UnityMesh mesh, NVector3 center, float top, float width, out NVector3 seat )
+		{
+			seat = center;
+			var heights = new List<float>();
+			foreach ( var part in mesh.Parts )
+			{
+				var indices = mesh.Triangles( part );
+				for ( int i = 0; i + 2 < indices.Length; i += 3 )
+				{
+					var a = mesh.Positions[indices[i]];
+					var b = mesh.Positions[indices[i + 1]] - a;
+					var c = mesh.Positions[indices[i + 2]] - a;
+					var d = center - a;
+					var det = b.X * c.Z - b.Z * c.X;
+					if ( Math.Abs( det ) < 1e-9f ) continue;
+					var u = (d.X * c.Z - d.Z * c.X) / det;
+					var v = (b.X * d.Z - b.Z * d.X) / det;
+					if ( u < 0 || v < 0 || u + v > 1 ) continue;
+					var y = a.Y + u * b.Y + v * c.Y;
+					if ( Math.Abs( top - y ) <= width && !heights.Any( h => Math.Abs( h - y ) < 0.001f ) )
+						heights.Add( y );
+				}
+			}
+			if ( heights.Count < 3 ) return false;
+			heights.Sort();
+			seat.Y = (heights[^2] + heights[^3]) * 0.5f;
+			return true;
+		}
+
 		void BuildVisuals()
 		{
 			// A fixture can export its mesh on both the animated transform
@@ -501,25 +557,36 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 			foreach ( var (line, sourcePoints, width, scale) in scene.Ribbons )
 			{
 				var (world, active) = scene.World( line.Object );
-				var points = sourcePoints;
 				if ( !active || objects.Role( line.Object ) != ObjectRole.World ) continue;
-				// A line can sit above the repeated meshes it attaches to.
-				// Use the parent collider to locate the top of each copy.
+				var points = sourcePoints.ToArray();
+				var throughHandle = false;
 				var support = scene.Parent( line.Object );
 				var anchor = scene.Colliders.FirstOrDefault( c => c.Object == support && c.Kind == UnityClass.BoxCollider );
 				if ( anchor.Size.Y > width && !anchor.Trigger )
 				{
-					var mesh = scene.Renderers().FirstOrDefault( x => x.Data.Object == support ).Mesh;
-					var seat = anchor.Center + NVector3.UnitY * (anchor.Size.Y * 0.5f - width * 0.4f);
-					points = points.ToArray();
-					foreach ( var copy in scene.Renderers().Where( x => x.Mesh == mesh ) )
+					var reference = scene.Renderers().FirstOrDefault( x => x.Data.Object == support ).Mesh;
+					if ( Content.Resolve( scene.File, reference, UnityClass.Mesh ) is { } asset && ReadMesh( asset ) is { } mesh &&
+						TryOpening( mesh, anchor.Center, anchor.Center.Y + anchor.Size.Y * 0.5f, width, out var seat ) )
 					{
-						var target = NVector3.Transform( seat, scene.World( copy.Data.Object ).Matrix );
-						for ( var j = 0; j < points.Length; j++ )
-							if ( NVector3.Distance( target, points[j] ) < width * 2 ) points[j] = target;
+						// The visible band can be off-centre in the transparent texture.
+						// Offset the whole strip without changing its width or slope.
+						var center = 0.5f;
+						if ( Math.Abs( scale.Y ) == 1 && Content.Resolve( scene.File, line.Materials[0], UnityClass.Material ) is { } material )
+							center = RibbonCenter( material );
+						foreach ( var copy in scene.Renderers().Where( x => x.Mesh == reference ) )
+						{
+							var transform = scene.World( copy.Data.Object ).Matrix;
+							var target = NVector3.Transform( seat, transform );
+							for ( var j = 0; j < points.Length; j++ )
+							{
+								if ( NVector3.Distance( target, sourcePoints[j] ) >= width * 2 ) continue;
+								points[j] = target + NVector3.UnitY * ((0.5f - center) * width);
+								throughHandle = true;
+							}
+						}
 					}
 				}
-				Cell( line.CastsShadows ? cells : nonCastingCells, world ).AddRibbon( RendererMaterial( line, 0 ), points, width, scale );
+				Cell( line.CastsShadows ? cells : nonCastingCells, world ).AddRibbon( RendererMaterial( line, 0 ), points, width, throughHandle ? new NVector2( scale.X, Math.Abs( scale.Y ) ) : scale );
 			}
 
 			BuildWeatherModels();

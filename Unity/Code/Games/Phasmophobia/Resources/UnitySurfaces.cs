@@ -342,6 +342,7 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 			values.GetValueOrDefault( "_Cull", 2 ) == 0 && material.GetFeature( "F_ALPHA_TEST" ) != 0 )
 		{
 			grassCards.Add( material );
+			if ( material.GetFeature( "F_UNITY_LIT" ) == 1 ) material.SetFeature( "F_UNITY_LIT", 2 );
 			material.Set( "g_flGrassTransmission", Math.Clamp( values.GetValueOrDefault( "_TransShadow", 0.5f ), 0, 1 ) );
 		}
 		if ( !values.ContainsKey( "_EnableWind" ) && !values.ContainsKey( "_WindQuality" ) &&
