@@ -23,7 +23,8 @@ internal sealed class UnityWeather( string name, float hour, NVector4 fog, float
 	public float Scalar( string field ) => numbers.GetValueOrDefault( field );
 	public NVector4 Color( string field ) => colors.GetValueOrDefault( field );
 
-	static readonly string[] Names = ["dark_night", "foggy", "rain", "heavy_rain", "snow", "wind", "sunrise", "blood_moon"];
+	public const string DarkNight = "dark_night";
+	static readonly string[] Names = [DarkNight, "foggy", "rain", "heavy_rain", "snow", "wind", "sunrise", "blood_moon"];
 	public static int DefaultMask => 1 << Names.Length;
 	public static int Mask( string name )
 	{
@@ -141,7 +142,7 @@ internal sealed class UnityWeather( string name, float hour, NVector4 fog, float
 
 				// The mount is tuned against dark night. Keep the user's probe
 				// slider independent of relative weather changes.
-				if ( !values.TryGetValue( "dark_night", out var baseline ) || baseline.Gain <= 0 ) return;
+				if ( !values.TryGetValue( DarkNight, out var baseline ) || baseline.Gain <= 0 ) return;
 				foreach ( var (name, value) in values )
 				{
 					if ( !profiles.TryGetValue( name, out var profile ) ) continue;

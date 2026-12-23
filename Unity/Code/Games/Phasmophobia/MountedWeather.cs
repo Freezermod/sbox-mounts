@@ -17,8 +17,8 @@ public sealed class MountedWeatherTarget
 
 public sealed class MountedWeather : Component, Component.ExecuteInEditor
 {
-	[ConVar( "phasmophobia_weather", Help = "Weather profile: default, dark_night, foggy, rain, heavy_rain, snow, wind, sunrise, blood_moon." )]
-	public static string Weather { get; set; } = "default";
+	[ConVar( "phasmophobia_weather", Help = "Weather profile: dark_night (default), foggy, rain, heavy_rain, snow, wind, sunrise, blood_moon." )]
+	public static string Weather { get; set; } = UnityWeather.DarkNight;
 
 	[ConVar( "phasmophobia_weather_probes", Help = "Apply relative baked probe intensity changes from map weather settings." )]
 	public static bool WeatherProbes { get; set; } = true;
@@ -148,17 +148,16 @@ public sealed class MountedWeather : Component, Component.ExecuteInEditor
 		}
 
 		lastSky = material;
-		applied = Weather;
 		appliedScale = LightScale;
-		var name = Weather?.Trim() ?? "default";
-		if ( profiles.TryGetValue( name, out var profile ) )
-			Apply( material, profile );
-		else
+		var name = Weather?.Trim() ?? "";
+		if ( !profiles.TryGetValue( name, out var profile ) && profiles.TryGetValue( UnityWeather.DarkNight, out profile ) )
 		{
-			if ( !name.Equals( "default", StringComparison.OrdinalIgnoreCase ) )
-				Log.Warning( $"Weather '{name}' unavailable. Using default. Available profiles: {string.Join( ", ", profiles.Keys )}" );
-			Restore();
+			Log.Warning( $"Weather '{name}' unavailable. Using {profile.Name}. Available profiles: {string.Join( ", ", profiles.Keys )}" );
+			Weather = profile.Name;
 		}
+		applied = Weather;
+		if ( profile is not null ) Apply( material, profile );
+		else Restore(); // Scenes without authored weather retain their own lighting.
 	}
 
 	protected override void OnDisabled()

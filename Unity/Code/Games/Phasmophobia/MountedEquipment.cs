@@ -159,9 +159,19 @@ public sealed class MountedEquipment : BaseCombatWeapon
 		if ( !Beam.Enabled ) return;
 		var eye = Owner.EyeTransform;
 		var aim = AimRay;
-		var facing = Rotation.FromYaw( eye.Rotation.Yaw() );
-		// Project from the hand, even in third person. Maintain horizontal
+		// Keep the local spotlight coaxial with the view. Converging from the
+		// hand onto a ray hit makes the beam jump across depth discontinuities.
+		// Players opting into body shadows still need clearance in front.
+		if ( Beam is SpotLight && !IsProxy && !Owner.ThirdPerson && !SelfShadow )
+		{
+			Beam.WorldPosition = eye.Position;
+			Beam.WorldRotation = Rotation.LookAt( aim.Forward );
+			return;
+		}
+
+		// Project world-space lights from the hand. Maintain horizontal
 		// clearance when pitching down so the source never enters the torso.
+		var facing = Rotation.FromYaw( eye.Rotation.Yaw() );
 		var reach = Owner.BodyRadius + 3;
 		var horizontal = Math.Max( 0, Vector3.Dot( aim.Forward, facing.Forward ) );
 		var offset = aim.Forward * reach + facing.Forward * (reach * (1 - horizontal)) + facing.Right * 4;
