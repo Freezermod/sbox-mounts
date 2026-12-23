@@ -59,6 +59,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 				Log.Warning( $"Could not read {Title} probe lighting. {error.Message}" );
 			}
 		}
+		Host.StockTruck( scene );
 		var builder = new SceneBuilder( this, scene, root, Host.MovableProps( level ), Host.MapParticles( level ) );
 		builder.Build();
 		surfaces.ClearMeshes();
@@ -89,6 +90,14 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 		surfaces = null;
 		Cover = null;
 	}
+
+	internal static Color LightTint( NVector4 color )
+	{
+		static float Linear( float value ) => value <= 0.04045f ? value / 12.92f : MathF.Pow( (value + 0.055f) / 1.055f, 2.4f );
+		return new Color( Linear( color.X ), Linear( color.Y ), Linear( color.Z ) );
+	}
+
+	internal const float LocalLightScale = (100f / UnityCoordinates.UnitsPerMeter) * (100f / UnityCoordinates.UnitsPerMeter);
 
 	sealed partial class SceneBuilder( PhasmophobiaScene host, UnityScene scene, GameObject root, PhasmophobiaProps props, PhasmophobiaParticles[] particles )
 	{
@@ -781,12 +790,6 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 			}
 		}
 
-		static Color LightTint( NVector4 color )
-		{
-			static float Linear( float value ) => value <= 0.04045f ? value / 12.92f : MathF.Pow( (value + 0.055f) / 1.055f, 2.4f );
-			return new Color( Linear( color.X ), Linear( color.Y ), Linear( color.Z ) );
-		}
-
 		Vector3 MoonDirection()
 		{
 			foreach ( var (id, node) in scene.Nodes )
@@ -913,8 +916,6 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 				}
 			}
 		}
-
-		const float LocalLightScale = (100f / UnityCoordinates.UnitsPerMeter) * (100f / UnityCoordinates.UnitsPerMeter);
 
 		static PointLight Point( GameObject obj, float radius )
 		{

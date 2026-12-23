@@ -108,6 +108,7 @@ public sealed partial class PhasmophobiaMount : BaseGameMount
 		registeredVfxTextures.Clear();
 		registeredSinkMaterials.Clear();
 		registeredCookies.Clear();
+		equipment.Clear();
 		registeredSkyTextures.Clear();
 		skies.Clear();
 		mapParticles.Clear();
@@ -140,6 +141,7 @@ public sealed partial class PhasmophobiaMount : BaseGameMount
 		registeredVfxTextures.Clear();
 		registeredSinkMaterials.Clear();
 		registeredCookies.Clear();
+		equipment.Clear();
 		registeredSkyTextures.Clear();
 		skies.Clear();
 		mapParticles.Clear();
@@ -159,14 +161,12 @@ public sealed partial class PhasmophobiaMount : BaseGameMount
 			RegisterControls( context, index, scene );
 			RegisterVisualEffects( context, index, scene );
 			RegisterSky( context, index, scene );
+			RegisterEquipment( context, scene );
 			var objects = new PhasmophobiaObjects( scene );
 			foreach ( var light in scene.Lights.Values )
 			{
-				if ( light.Cookie.Id == 0 || objects.Role( light.Object ) != ObjectRole.World ||
-					Content.Resolve( scene.File, light.Cookie, UnityClass.Texture2D ) is not { } cookie ) continue;
-				var path = SpotCookieLoader.ResourcePath( cookie, light );
-				if ( registeredCookies.Add( path ) )
-					context.Add( ResourceType.Texture, path, new SpotCookieLoader( cookie, light.Inner, light.Outer ) );
+				if ( light.Cookie.Id != 0 && objects.Role( light.Object ) == ObjectRole.World )
+					RegisterCookie( context, scene, light );
 			}
 			foreach ( var (_, _, renderer, _) in scene.SinkPlanes() )
 			{

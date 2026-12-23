@@ -107,12 +107,17 @@ float3 Ripple( float2 uv )
 		// Only the scattered portion of incident light returns as water colour.
 		// The framebuffer supplies the refracted bed, including submerged props.
 		float opacity = lerp( g_vTransmission.x, g_vTransmission.y, shallow );
-		float scatter = saturate( opacity * (1 - shallow) );
-		water *= scatter;
-		// Attenuate the view of the bed over the optical path. A constant
-		// blend would leave the bottom equally visible at every depth.
-		float path = metres / max( g_vDepthFalloff.x, 0.001 );
-		shallow = pow( max( 1 - opacity, 0.001 ), path );
+		// Treat opacity as the loss over one metre. The depth falloff
+		// controls the shoreline tint, not the optical unit of distance.
+		float extinction = -log( max( 1 - saturate( opacity ), 0.001 ) );
+		float opticalDepth = extinction * metres;
+		float transmission = exp( -opticalDepth );
+		// The light illuminating the suspended colour also travels through
+		// water. Average its attenuation over the first metre of the column.
+		float layer = min( opticalDepth, extinction );
+		float incident = layer > 0.001 ? (1 - exp( -layer )) / layer : 1;
+		water *= saturate( opacity * (1 - shallow) ) * incident;
+		shallow = transmission;
 	}
 	float3 view = normalize( g_vCameraPositionWs - m.WorldPosition );
 	float specular = g_vAppearance.w > 0 ? 0.04 : max( 0.02, g_vOptics.z );

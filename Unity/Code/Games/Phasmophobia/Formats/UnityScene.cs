@@ -92,6 +92,7 @@ internal sealed class UnityScene
 		(PropDrops.ContainsKey( obj ) || IsPickupEquipment( obj )) &&
 		Rigidbodies.TryGetValue( obj, out var body ) && body is { Kinematic: false, Gravity: true };
 
+	public bool IsGrabbable( long obj ) => grabComponents.Contains( obj );
 	public bool IsPickupEquipment( long obj ) => equipmentComponents.Contains( obj );
 
 	public IEnumerable<(Renderer Data, ObjectRef Mesh)> Renderers( bool includeShadowCasters = false, bool includeVariants = false )
@@ -352,7 +353,7 @@ internal sealed class UnityScene
 						ReadFingerprintRenderer( reader, entry );
 						break;
 					}
-					if ( !enabled || script is not ("FixedEventTrigger" or "DOTweenAnimation" or "Candlebra" or "HingeDoor" or "SlideDoor" or "Drawer" or "InteractEffects" or "Toilet" or "FuseBox" or "GarageDoorAnimator" or
+					if ( !enabled || script is not ("ItemSpawner" or "PCSocket" or "TierSocket" or "FixedEventTrigger" or "DOTweenAnimation" or "Candlebra" or "HingeDoor" or "SlideDoor" or "Drawer" or "InteractEffects" or "Toilet" or "FuseBox" or "GarageDoorAnimator" or
 						"ClothDoor" or "LightSwitch" or "LightSource" or "Noise" or "InteractEffects2" or "HouseAmbientSoundController" or
 						"RandomAudioClip" or "InteractEffectsAudioController" or "PlayOneshotAudioByTime" or "EnvironmentEffects" or
 						"VolumetricFog" or "FogVoid" or "FogPointLight" or "AzureSkyRenderController" or "AzureEnvironmentController" or "AzureWeatherController" or "AzureTimeController" or "AudioGroupOverride" or "LevelRoom" or "RandomWeather" or "WeatherObject" or "FogManager" or "AzureEffectsController") ) break;
@@ -488,6 +489,15 @@ internal sealed class UnityScene
 			CallBells[owner] = [effects.Reference(), effects.Reference(), effects.Reference()];
 			fixedControls.Add( owner );
 		}
+	}
+
+	// Socket tiers start hidden. Re-evaluate the hierarchy before the map
+	// builder enumerates renderers so the selected hooks accompany the tools.
+	public void ActivateSockets( IEnumerable<long> roots )
+	{
+		foreach ( var id in roots )
+			Nodes[id] = Nodes[id] with { Active = true };
+		world.Clear();
 	}
 
 	public long Parent( long obj ) => Placements.TryGetValue( obj, out var node ) ? transformObjects.GetValueOrDefault( node.Parent ) : 0;
