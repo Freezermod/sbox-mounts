@@ -28,7 +28,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 """ )]
 
-namespace UnityMount.Formats;
+namespace Unity;
 
 internal static class FsbVorbisSetups
 {

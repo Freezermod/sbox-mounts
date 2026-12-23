@@ -18,7 +18,7 @@ internal sealed class AudioLoader( Asset asset, bool loop ) : ResourceLoader<Pha
 		{
 			var clip = UnityAudio.ReadClip( asset );
 			var bytes = Host.Content.ReadStream( clip.Stream );
-			var file = FsbAudio.Load( Path, bytes, clip.Rate, clip.Channels, loop );
+			var file = Unity.FsbAudio.Load( Path, bytes, clip.Rate, clip.Channels, loop );
 			MountedAudio.SetTrim( file, clip.Name );
 			return file;
 		}

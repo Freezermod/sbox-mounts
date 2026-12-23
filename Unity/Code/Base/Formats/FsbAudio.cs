@@ -3,15 +3,16 @@ using System;
 using System.Buffers.Binary;
 using System.IO;
 
-namespace UnityMount.Formats;
+namespace Unity;
 
 internal static class FsbAudio
 {
 	// Only single-sample banks are stored in the Unity AudioClip resources.
-	public static SoundFile Load( string path, ReadOnlySpan<byte> bank, int rate, int channels, bool loop )
+	internal readonly record struct Sample( uint Codec, int Frames, int Offset, int Length, int? LoopStart, int? LoopEnd, uint? Setup );
+
+	internal static Sample Parse( ReadOnlySpan<byte> bank )
 	{
-		if ( bank.Length < 68 || !bank[..4].SequenceEqual( "FSB5"u8 ) || U32( bank[8..] ) != 1 ||
-			rate <= 0 || channels is < 1 or > 2 )
+		if ( bank.Length < 68 || !bank[..4].SequenceEqual( "FSB5"u8 ) || U32( bank[8..] ) != 1 )
 			throw new InvalidDataException( "Unsupported Unity audio bank." );
 
 		var headerSize = U32( bank[4..] ) switch
@@ -33,11 +34,45 @@ internal static class FsbAudio
 		if ( samples <= 0 || offset < 0 || offset >= dataSize )
 			throw new InvalidDataException( "Invalid FSB5 sample range." );
 
-		var data = bank.Slice( (int)dataStart + offset, (int)dataSize - offset );
-		var codec = U32( bank[24..] );
+		int? start = null, end = null;
+		uint? setup = null;
+		var extras = header[8..];
+		for ( bool more = (flags & 1) != 0; more; )
+		{
+			if ( extras.Length < 4 ) throw new InvalidDataException( "Missing FSB5 chunk." );
+			var tag = U32( extras );
+			more = (tag & 1) != 0;
+			var length = (int)(tag >> 1 & 0xffffff);
+			extras = extras[4..];
+			if ( length > extras.Length ) throw new InvalidDataException( "Truncated FSB5 chunk." );
+			switch ( tag >> 25 )
+			{
+				case 3 when length >= 8:
+					start = (int)U32( extras );
+					end = (int)U32( extras[4..] );
+					break;
+				case 11 when length >= 4:
+					setup = U32( extras );
+					break;
+			}
+			extras = extras[length..];
+		}
+
+		return new( U32( bank[24..] ), samples, (int)dataStart + offset, (int)dataSize - offset, start, end, setup );
+	}
+
+	public static SoundFile Load( string path, ReadOnlySpan<byte> bank, int rate, int channels, bool loop )
+	{
+		if ( rate <= 0 || channels is < 1 or > 2 ) throw new InvalidDataException( "Invalid audio format." );
+		var sample = Parse( bank );
+		var data = bank.Slice( sample.Offset, sample.Length );
+		var samples = sample.Frames;
+		var codec = sample.Codec;
 		if ( codec == 15 )
 		{
-			var setup = VorbisSetup( header[8..], (flags & 1) != 0 );
+			if ( sample.Setup is not { } crc ) throw new InvalidDataException( "FSB5 Vorbis setup is missing." );
+			if ( !FsbVorbisSetups.Profiles.TryGetValue( crc, out var setup ) )
+				throw new InvalidDataException( $"Unknown FSB5 Vorbis setup {crc:x8}." );
 			var ogg = ToOgg( data, setup, rate, channels, samples );
 			return SoundFile.FromOgg( path, ogg, new SoundFile.LoadOptions { Loop = loop } );
 		}
@@ -51,26 +86,6 @@ internal static class FsbAudio
 			7 => SoundFile.FromPcm( path, DecodeIma( data, samples, channels ), options ),
 			_ => throw new InvalidDataException( $"Unsupported FSB5 codec or PCM length ({codec})." )
 		};
-	}
-
-	static FsbVorbisSetups.Setup VorbisSetup( ReadOnlySpan<byte> extras, bool hasExtra )
-	{
-		while ( hasExtra && extras.Length >= 4 )
-		{
-			var tag = U32( extras );
-			var length = (int)(tag >> 1 & 0xffffff);
-			extras = extras[4..];
-			if ( length > extras.Length ) break;
-			if ( tag >> 25 == 11 && length >= 4 )
-			{
-				var crc = U32( extras );
-				return FsbVorbisSetups.Profiles.TryGetValue( crc, out var setup )
-					? setup : throw new InvalidDataException( $"Unknown FSB5 Vorbis setup {crc:x8}." );
-			}
-			hasExtra = (tag & 1) != 0;
-			extras = extras[length..];
-		}
-		throw new InvalidDataException( "FSB5 Vorbis setup is missing." );
 	}
 
 	static byte[] ToOgg( ReadOnlySpan<byte> data, FsbVorbisSetups.Setup setup, int rate, int channels, int samples )
