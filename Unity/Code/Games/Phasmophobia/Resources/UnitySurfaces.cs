@@ -41,6 +41,9 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 			try
 			{
 				var input = SurfaceAsset.Read( file );
+				if ( content.Resolve( file.File, input.Shader, UnityClass.Shader ) is { } shader &&
+					content.ShaderName( shader ) == "Shader Graphs/UV_Light_Reveal" )
+					return materials[(source, baked, renderingLayers)] = Reveal( name, file, ResolveSurface( shader, input ) ?? input );
 				var layers = input.Textures.GetValueOrDefault( "_Base_Color_Texture_Array" );
 				var painted = input.Floats.ContainsKey( "_Texture_Array_Index_TS1" )
 					? content.Resolve( file.File, layers.Texture, UnityClass.Texture2DArray )
@@ -127,7 +130,7 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 			var saved = SurfaceAsset.Read( asset );
 			if ( content.Resolve( asset.File, saved.Shader, UnityClass.Shader ) is not { } shader ||
 				content.ShaderName( shader ) != "Water for Sinks" ) return null;
-			var input = SurfaceProperties.Read( shader ).Resolve( saved );
+			if ( ResolveSurface( shader, saved ) is not { } input ) return null;
 			return CreateWater( asset, input, true, path, out _, clean );
 		}
 		catch ( Exception error ) when ( error is IOException or InvalidDataException )
@@ -463,7 +466,8 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 			var specular = pbr == FindTexture( "_SpecularGlossMap", "_SpecGlossMap" ) &&
 				!pbrName.Contains( "MetallicSmoothness", StringComparison.OrdinalIgnoreCase ) &&
 				!pbrName.EndsWith( "_m_ao_g", StringComparison.OrdinalIgnoreCase );
-			material.Set( "g_flUnityPbrMode", isRoughness ? 2f : specular ? 3f : 1f );
+			material.Set( "g_flUnityPbrMode", isRoughness ? 2f : !specular ? 1f :
+				TextureAsset.Source( packed )?.Header.Srgb == true ? 4f : 3f );
 			material.Set( "g_flUnityMetalness", 0f );
 		}
 		else

@@ -162,6 +162,7 @@ float g_flNormalMode < Default( 0 ); >;
 float g_flNormalStrength < Default( 1 ); >;
 float g_flUnityRoughness < Default( 0.8 ); >;
 float g_flUnityMetalness < Default( 0 ); >;
+float g_flUnitySpecularScale < Default( 1 ); >;
 float g_flUnityMetallicScale < Default( 1 ); >;
 Texture2D g_tUnityOcclusion < SrgbRead( false ); >;
 float g_flUnityOcclusion < Default( 0 ); >;
@@ -236,7 +237,7 @@ float3 ProbeIrradiance( float3 position, float3 normal )
 	return irradiance * g_flUnityProbeScale;
 }
 
-float4 ShadeUnityLit( PixelInput i, Material m )
+float4 ShadeUnityLit( PixelInput i, Material m, float3 specularMap )
 {
 	m.WorldPositionWithOffset = i.vPositionWithOffsetWs;
 	m.WorldPosition = i.vPositionWithOffsetWs + g_vHighPrecisionLightingOffsetWs.xyz;
@@ -257,6 +258,12 @@ float4 ShadeUnityLit( PixelInput i, Material m )
 	unityAlphaSquared = unityAlpha * unityAlpha;
 	float3 diffuse = m.Albedo * (0.96 * (1 - m.Metalness));
 	float3 f0 = lerp( float3( 0.04, 0.04, 0.04 ), m.Albedo, m.Metalness );
+	if ( g_flUnityPbrMode > 2.5 )
+	{
+		// The specular workflow stores reflectance at normal incidence in RGB.
+		f0 = saturate( specularMap * g_flUnitySpecularScale );
+		diffuse = m.Albedo * (1 - max( f0.r, max( f0.g, f0.b ) ));
+	}
 	input.vDiffuseColor = diffuse;
 	input.vSpecularColor = f0;
 	LightingTerms_t terms = InitLightingTerms();
@@ -394,11 +401,15 @@ float4 ShadeUnityLit( PixelInput i, Material m )
 	m.TextureCoords = uv;
 	m.Roughness = g_flUnityRoughness;
 	m.Metalness = g_flUnityMetalness;
+	float3 specularMap = 0;
 	if ( g_flUnityPbrMode > 0 )
 	{
 		float4 packed = g_tUnityPbr.Sample( g_sWrap, uv );
 		if ( g_flUnityPbrMode > 2.5 )
+		{
+			specularMap = g_flUnityPbrMode > 3.5 ? pow( saturate( packed.rgb ), 2.2 ) : packed.rgb;
 			m.Roughness = 1 - packed.a * (1 - g_flUnityRoughness);
+		}
 		else if ( g_flUnityPbrMode > 1.5 )
 			m.Roughness = packed.r;
 		else
@@ -469,7 +480,7 @@ float4 ShadeUnityLit( PixelInput i, Material m )
 		m.Emission += transmitted * g_vUnityShadeBulbColor.rgb * fabric * backlight * falloff * g_vUnityShadeBulb.w * emission;
 	}
 #if S_UNITY_LIT
-	return ShadeUnityLit( i, m );
+	return ShadeUnityLit( i, m, specularMap );
 #else
 	return ShadingModelStandard::Shade( i, m );
 #endif

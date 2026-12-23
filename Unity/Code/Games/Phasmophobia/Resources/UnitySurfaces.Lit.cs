@@ -64,13 +64,8 @@ internal sealed partial class UnitySurfaces
 		material.Set( "g_flUnityProbeScale", probeScale );
 	}
 
-	bool TryBindLit( Material material, Asset asset, SurfaceAsset saved, uint? layers )
+	SurfaceAsset ResolveSurface( Asset shader, SurfaceAsset saved )
 	{
-		if ( content.Resolve( asset.File, saved.Shader, UnityClass.Shader ) is not { } shader ) return false;
-		var family = content.ShaderName( shader );
-		if ( family is not ("Shader Graphs/Lit - Opaque No Clipping" or "Shader Graphs/Lit - Opaque with Clipping"
-			or "Shader Graphs/Lit - Transparency" or "Shader Graphs/Lit With UV Sets") ) return false;
-
 		if ( !declarations.TryGetValue( shader, out var properties ) )
 		{
 			try
@@ -79,13 +74,50 @@ internal sealed partial class UnitySurfaces
 			}
 			catch ( Exception error ) when ( error is IOException or InvalidDataException )
 			{
-				warn( $"Using generic surface for {family}. {error.Message}" );
+				warn( $"Using generic surface for {content.ShaderName( shader )}. {error.Message}" );
 			}
 			declarations[shader] = properties;
 		}
-		if ( properties is null ) return false;
+		return properties?.Resolve( saved );
+	}
 
-		var input = properties.Resolve( saved );
+	Material Reveal( string name, Asset file, SurfaceAsset input )
+	{
+		var material = Sandbox.Material.Create( name, "shaders/unity/phasmophobia_uv.shader" );
+		var mask = input.Textures.GetValueOrDefault( "_MainTex" );
+		if ( content.Resolve( file.File, mask.Texture, UnityClass.Texture2D ) is not { } image ||
+			Texture( image ).Texture is not { IsError: false } texture ||
+			!input.Colors.TryGetValue( "_UV_Color", out var color ) )
+		{
+			material.Set( "g_vRevealTint", Vector4.Zero );
+			return material;
+		}
+
+		var light = PhasmophobiaScene.LightTint( color );
+		var peak = Math.Max( 0.00001f, Math.Max( light.r, Math.Max( light.g, light.b ) ) );
+		var tint = input.Colors.GetValueOrDefault( "_Color", System.Numerics.Vector4.One );
+		var f = input.Floats;
+		BindTexture( material, "g_tReveal", texture );
+		material.Set( "g_vRevealUv", new Vector4( mask.Scale.X, mask.Scale.Y, mask.Offset.X, mask.Offset.Y ) );
+		material.Set( "g_vRevealLight", new Vector4( light.r / peak, light.g / peak, light.b / peak, f.GetValueOrDefault( "_ChargeAmount" ) ) );
+		material.Set( "g_vRevealTint", new Vector4( tint.X, tint.Y, tint.Z, tint.W ) );
+		material.Set( "g_vRevealOptions", new Vector4( f.GetValueOrDefault( "_Use_Diffuse_Lighting_Normals" ),
+			f.GetValueOrDefault( "_Two_Sided_Diffuse" ), f.GetValueOrDefault( "_Intensity", 1 ), 0 ) );
+		return material;
+	}
+
+	bool TryBindLit( Material material, Asset asset, SurfaceAsset saved, uint? layers )
+	{
+		if ( content.Resolve( asset.File, saved.Shader, UnityClass.Shader ) is not { } shader ) return false;
+		var family = content.ShaderName( shader );
+		const string opaque = "Shader Graphs/Lit - Opaque No Clipping";
+		const string twoSided = opaque + " (Two Sided)";
+		const string specular = opaque + " (Specular)";
+		if ( family is not (opaque or twoSided or specular or "Shader Graphs/Lit - Opaque with Clipping"
+			or "Shader Graphs/Lit - Transparency" or "Shader Graphs/Lit With UV Sets") ) return false;
+
+		var input = ResolveSurface( shader, saved );
+		if ( input is null ) return false;
 		var uvSets = family == "Shader Graphs/Lit With UV Sets";
 		var albedo = uvSets ? "_Base_Map" : "_BaseMap";
 		var binding = input.Textures.GetValueOrDefault( albedo, new( default, NVector2.One, default ) );
@@ -104,6 +136,8 @@ internal sealed partial class UnitySurfaces
 
 		material.SetFeature( "F_UNITY_LIT", 1 );
 		BindSurface( material, asset, input );
+		if ( family == twoSided ) material.SetFeature( "F_DOUBLE_SIDED", 1 );
+		if ( family == specular ) material.Set( "g_flUnitySpecularScale", input.Floats.GetValueOrDefault( "_Specular", 1 ) );
 		if ( layers is { } mask )
 		{
 			litMaterials.Add( (material, mask) );
