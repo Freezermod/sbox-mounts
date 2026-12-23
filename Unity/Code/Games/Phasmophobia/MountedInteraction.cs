@@ -27,6 +27,7 @@ public sealed class MountedInteraction : Component, Component.IPressable
 	[Property, Sync] public bool Running { get; set; }
 	[Sync] public int Variant { get; set; }
 	float nextPress;
+	float? leverTravel;
 	float retryAt;
 	int nextNote;
 	SoundHandle sound;
@@ -85,8 +86,16 @@ public sealed class MountedInteraction : Component, Component.IPressable
 	{
 		if ( PowerLever.IsValid() )
 		{
-			var target = Running ? PowerOn : PowerOff;
-			PowerLever.LocalRotation = Rotation.Slerp( PowerLever.LocalRotation, target, 1 - MathF.Exp( -28 * Time.Delta ) );
+			var target = Running ? 1f : 0f;
+			var previous = leverTravel ?? target;
+			if ( leverTravel != target )
+			{
+				// A short, reversible throw with exact stops at the imported poses.
+				var step = Time.Delta / 0.16f;
+				var t = Math.Clamp( target, previous - step, previous + step );
+				leverTravel = t;
+				PowerLever.LocalRotation = Rotation.Slerp( PowerOff, PowerOn, t * t * (3 - 2 * t) );
+			}
 		}
 		if ( Glow.IsValid() ) Glow.Enabled = ActiveEffect;
 		if ( Screen.IsValid() ) Screen.Attributes.Set( "UnityFixtureEmission", Running ? 1f : 0f );

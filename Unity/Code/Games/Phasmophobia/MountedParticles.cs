@@ -33,6 +33,7 @@ public sealed class MountedParticles : Component
 	[Property] public float ConeAngle { get; set; }
 	[Property] public float ConeLength { get; set; }
 	[Property] public Vector3 Turbulence { get; set; }
+	[Property] public Vector3 Wander { get; set; }
 	[Property] public float NoiseFrequency { get; set; }
 	[Property] public int Octaves { get; set; } = 1;
 	[Property] public float OctaveMultiplier { get; set; }
@@ -194,8 +195,19 @@ public sealed class MountedParticles : Component
 			}
 			return sum;
 		}
+		Vector3 Path( float age )
+		{
+			var motion = Offset( age ) * Turbulence;
+			if ( Wander.LengthSquared == 0 ) return motion;
+			// Ease away from the emission point, with a slower changing heading
+			// under the high-frequency flutter. Keep displacement bounded.
+			var t = age * rate / NoiseFrequency;
+			var turn = t + seed + 0.5f * MathF.Sin( t * 0.7f + seed );
+			return motion + new Vector3( MathF.Cos( turn ), MathF.Sin( turn ), MathF.Sin( t * 0.61f - seed ) )
+				* Wander * Math.Min( t, 1 );
+		}
 		var age = particle.Age;
-		particle.Position += (Offset( age ) - Offset( Math.Max( 0, age - noiseTime ) )) * Turbulence;
+		particle.Position += Path( age ) - Path( Math.Max( 0, age - noiseTime ) );
 	}
 
 	static float Fraction() => Random.Shared.NextSingle() - 0.5f;

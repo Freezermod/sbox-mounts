@@ -180,9 +180,12 @@ internal sealed partial class PhasmophobiaScene
 				{
 					var (world, active) = scene.World( zone.Object );
 					if ( !active ) continue;
+					var room = scene.Parent( zone.Object );
+					while ( room != 0 && !mixer.Rooms.ContainsKey( room ) ) room = scene.Parent( room );
 					ambience.Reverbs.Add( new()
 					{
 						Center = UnityCoordinates.Position( world.Translation ),
+						Snapshot = mixer.Rooms.GetValueOrDefault( room, -1 ),
 						Inner = zone.Inner * UnityCoordinates.UnitsPerMeter,
 						Outer = zone.Outer * UnityCoordinates.UnitsPerMeter,
 						Send = zone.Send

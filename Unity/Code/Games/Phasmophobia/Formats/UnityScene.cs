@@ -714,6 +714,9 @@ internal sealed class UnityScene
 			var on = tail.Vector3();
 			if ( !float.IsFinite( off.LengthSquared() + on.LengthSquared() ) || off == on ||
 				(lever != input.Object && Parent( lever ) != input.Object) ) lever = 0;
+			// On the knife switch the behaviour is mounted on the moving
+			// blade itself. The first pose seats it in the fixed contacts.
+			if ( lever != 0 && lever == input.Object ) (off, on) = (on, off);
 			if ( shake != input.Object && Parent( shake ) != input.Object && Parent( Parent( shake ) ) != input.Object ) shake = 0;
 			return new( panels, direct, fixtures, sources, lever, off, on, loop, start, stop, shake );
 		}

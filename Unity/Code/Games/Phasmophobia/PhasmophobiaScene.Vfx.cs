@@ -159,7 +159,8 @@ internal sealed partial class PhasmophobiaScene
 					WorldRotation = UnityCoordinates.Orientation( rotation * UnityCoordinates.Euler( source.Shape.Rotation ) )
 				};
 				var sink = name.StartsWith( "SinkParticles", StringComparison.Ordinal );
-				var stove = name == "CampingStove Fire";
+				var stove = control.IsValid() && source.Shape.Type == 10 &&
+					name.StartsWith( "CampingStove Fire", StringComparison.Ordinal );
 				var flameTint = instance.Tint;
 				var fireflies = name.StartsWith( "FireFlies", StringComparison.OrdinalIgnoreCase );
 				var flies = name.StartsWith( "Flies", StringComparison.OrdinalIgnoreCase );
@@ -168,9 +169,14 @@ internal sealed partial class PhasmophobiaScene
 				emitter.Effect = native;
 				if ( stopOnReveal.TryGetValue( source.Object, out var reveal ) ) reveal.StopEmitter = emitter;
 				emitter.Control = control;
-				if ( emitter.Control.IsValid() && stove )
+				if ( stove )
 				{
-					var light = scene.Lights.Values.FirstOrDefault( x => x.Kind == 2 && scene.Parent( x.Object ) == source.Object );
+					// Multi-burner fixtures can group the lights separately from the emitters.
+					var light = scene.Lights.Values
+						.Where( x => x.Kind == 2 && (scene.Parent( x.Object ) == source.Object ||
+							(x.Enabled && ControlFor( visualControls, x.Object ) == control)) )
+						.OrderBy( x => (scene.World( x.Object ).Matrix.Translation - world.Translation).LengthSquared() )
+						.FirstOrDefault();
 					var anchor = new GameObject( obj, true, "Flame light" );
 					if ( light.Object != 0 )
 						anchor.WorldPosition = UnityCoordinates.Position( scene.World( light.Object ).Matrix.Translation );
@@ -179,7 +185,7 @@ internal sealed partial class PhasmophobiaScene
 					flame.LightColor = light.Range > 0 ? LightTint( light.Color ) : new Color( 1, 0.33f, 0 );
 					// The usual one-metre attenuation clamp can exceed the entire
 					// radius of a flame. Keep inverse-square falloff over its outer half.
-					var clamp = Math.Clamp( flame.Radius * 0.5f / UnityCoordinates.UnitsPerMeter, 0.25f, 1 );
+					var clamp = Math.Clamp( flame.Radius * 0.5f / UnityCoordinates.UnitsPerMeter, 0.01f, 1 );
 					var falloff = LocalLightScale / (clamp * clamp);
 					flame.Attenuation = falloff;
 					flame.Intensity = (light.Intensity > 0 ? light.Intensity : 0.88f) * falloff;
@@ -255,7 +261,12 @@ internal sealed partial class PhasmophobiaScene
 				emitter.NoiseFrequency = Math.Clamp( source.Frequency, 0.1f, 15 );
 				// Unity's damping keeps displacement inversely proportional to frequency.
 				var damping = source.Damping ? Math.Max( 1, emitter.NoiseFrequency ) : 1;
-				emitter.Turbulence = UnityCoordinates.Size( source.Turbulence ) / damping;
+				var displacement = UnityCoordinates.Size( source.Turbulence );
+				emitter.Turbulence = displacement / damping;
+				// Stationary point emitters rely on noise for the whole flight path.
+				if ( source.StartSpeed.Max == 0 && velocity.LengthSquared == 0 && source.Shape.Radius <= 0.001f &&
+					source.Shape.Type is not (5 or 15 or 16 or 18) && source.Lifetime.Max > 1 )
+					emitter.Wander = displacement - emitter.Turbulence;
 				emitter.Octaves = source.Octaves;
 				emitter.OctaveMultiplier = source.OctaveMultiplier;
 				emitter.OctaveScale = source.OctaveScale;
@@ -289,17 +300,14 @@ internal sealed partial class PhasmophobiaScene
 				}
 				if ( trainSmoke )
 				{
-					// The nested Unity systems use different scales and both
-					// contribute to a single brief chimney plume.
+					// Release the plume into world space at the moving chimney.
+					// Both nested systems use local scaling for size and velocity.
 					native.LocalSpace = 0;
-					native.MaxParticles = 16;
-					native.InitialScale = ParticleValue( source.StartSize, UnityCoordinates.UnitsPerMeter * 0.045f );
-					native.Lifetime = 0.6f;
-					native.InitialVelocity = Vector3.Up * (UnityCoordinates.UnitsPerMeter * 0.12f);
-					native.Tint = tint.WithAlpha( tint.a * 0.65f );
-					emitter.Rate = name == "Train SubSmoke" ? 9 : 0;
-					emitter.Bursts = name == "Train Smoke" ?
-						[new MountedParticleBurst { Time = 0, Count = 4, Cycles = 1, Chance = 1 }] : [];
+					var local = scene.Placements[source.Object].Local;
+					var factor = NVector3.TransformNormal( NVector3.UnitX, local ).Length();
+					native.InitialScale = ParticleValue( source.StartSize, UnityCoordinates.UnitsPerMeter * factor );
+					native.InitialVelocity = UnityCoordinates.Orientation( rotation ) * velocity * factor;
+					emitter.Turbulence *= factor;
 				}
 				if ( (fireflies || flies) && emitter.SpriteRenderer.IsValid() )
 				{

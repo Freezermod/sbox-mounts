@@ -468,7 +468,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 				var owner = SwitchOwner( skin.Renderer.Object );
 				if ( !switches.TryGetValue( owner, out var control ) )
 				{
-					PlaceRigidSkin( skin );
+					PlaceSkin( skin );
 					continue;
 				}
 				// The plates have their bind pose in root-bone space. The renderer's own
@@ -491,16 +491,31 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 
 		// Legacy furniture and doors share a renderer across the fixed frame,
 		// moving panels and handles. Each triangle belongs to one rigid bone.
-		void PlaceRigidSkin( UnityScene.Skin skin )
+		void PlaceSkin( UnityScene.Skin skin )
 		{
 			var renderer = skin.Renderer;
 			if ( objects.Role( renderer.Object ) != ObjectRole.World || scene.Cloth.ContainsKey( renderer.Object ) ||
 				placedProps.ContainsKey( objects.MovableOwner( renderer.Object ) ) || renderer.PartCount != 0 ||
 				Content.Resolve( scene.File, skin.Mesh, UnityClass.Mesh ) is not { } asset ||
-				ReadMesh( asset ) is not { RigidBones: { } indices } mesh || mesh.BindPoses.Length != skin.Bones.Length ) return;
+				ReadMesh( asset ) is not { } mesh || mesh.BindPoses.Length != skin.Bones.Length ) return;
 
 			var bones = skin.Bones.Select( scene.TransformOwner ).ToArray();
-			if ( bones.Any( id => id == 0 ) || indices.Any( i => (uint)i >= bones.Length ) ) return;
+			if ( mesh.BoneWeights is not null )
+			{
+				// A static pose can use multiple bones per vertex. Leave dynamic
+				// rigs to the animation player rather than freezing them mid-clip.
+				if ( bones.Any( id => id != 0 && FixtureBoneOwner( id ) != 0 ) ) return;
+				var basis = scene.World( renderer.Object ).Matrix;
+				if ( !NMatrix.Invert( basis, out var inverse ) ) return;
+				var matrices = bones.Select( (id, i) => id == 0 ? default :
+					mesh.BindPoses[i] * scene.World( id ).Matrix * inverse ).ToArray();
+				if ( mesh.Pose( matrices ) is not { } posed ) return;
+				var destination = Destination( renderer.Object, basis, out var transform );
+				for ( var slot = 0; slot < posed.Parts.Length; slot++ )
+					destination.AddVisual( posed, posed.Parts[slot], RendererMaterial( renderer, slot ), transform, renderer.LightmapUv );
+				return;
+			}
+			if ( mesh.RigidBones is not { } indices || bones.Any( id => id == 0 ) || indices.Any( i => (uint)i >= bones.Length ) ) return;
 			var parts = mesh.Parts.Select( mesh.Triangles ).ToArray();
 			foreach ( var part in parts )
 			for ( var i = 0; i < part.Length; i += 3 )
@@ -713,6 +728,15 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 				var weatherLight = mask != 0 && mask != UnityWeatherEvents.All;
 				if ( weatherLight ) active = true;
 				if ( objects.Role( input.Object ) != ObjectRole.World || (useMoon && input.Kind == 1) || (!controlled && (!active || (!input.Enabled && !independent))) ) continue;
+				// Some switches drive an emission mask through a zero-output
+				// LightSource. Retain the circuit without allocating a scene light.
+				if ( switched && input.Intensity == 0 && input.Range == 0 )
+				{
+					var circuit = new GameObject( root, true, "Emission circuit" ).AddComponent<MountedLight>();
+					circuit.IsOn = active && input.Enabled;
+					switchable[id] = circuit;
+					continue;
+				}
 				if ( input.Kind is < 0 or > 2 || input.Intensity <= 0 || !float.IsFinite( input.Intensity ) ) continue;
 
 				NMatrix.Decompose( world, out _, out var rotation, out var position );

@@ -119,6 +119,53 @@ internal sealed class UnityMesh
 		}
 	}
 
+	// Bake the imported pose without modifying a shared source mesh.
+	// Vertex attributes unrelated to the pose are immutable across instances.
+	UnityMesh( UnityMesh source )
+	{
+		Positions = new NVector3[source.Positions.Length];
+		Normals = new NVector3[Positions.Length];
+		Tangents = new NVector4[Positions.Length];
+		Uvs = source.Uvs;
+		LightmapUvs = source.LightmapUvs;
+		hasUv1 = source.hasUv1;
+		uv2 = source.uv2;
+		uv3 = source.uv3;
+		Paint = source.Paint;
+		Parts = source.Parts;
+		indices = source.indices;
+		indexWidth = source.indexWidth;
+		invalidPositions = source.invalidPositions;
+		BindPoses = [];
+	}
+
+	public UnityMesh Pose( Matrix4x4[] bones )
+	{
+		if ( BoneWeights is null || BoneIndices is null || bones.Length != BindPoses.Length ) return null;
+		var posed = new UnityMesh( this );
+		for ( var i = 0; i < Positions.Length; i++ )
+		{
+			var matrix = default(Matrix4x4);
+			float total = 0;
+			for ( var j = 0; j < 4; j++ )
+			{
+				var weight = BoneWeights[i][j];
+				if ( weight <= 0 ) continue;
+				var index = (int)BoneIndices[i][j];
+				if ( (uint)index >= bones.Length || bones[index] == default ) return null;
+				matrix += bones[index] * weight;
+				total += weight;
+			}
+			if ( !(total > 0) || !float.IsFinite( total ) ) return null;
+			matrix *= 1 / total;
+			posed.Positions[i] = NVector3.Transform( Positions[i], matrix );
+			posed.Normals[i] = NVector3.TransformNormal( Normals[i], matrix );
+			var tangent = Tangents[i];
+			posed.Tangents[i] = new( NVector3.TransformNormal( new( tangent.X, tangent.Y, tangent.Z ), matrix ), tangent.W );
+		}
+		return posed;
+	}
+
 	public static UnityMesh Read( Asset asset )
 	{
 		using var reader = asset.Open();

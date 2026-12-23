@@ -12,6 +12,7 @@ internal sealed class UnityMixer
 {
 	public sealed record Channel( string Name, float[] Gain, float[] Cutoff );
 	public readonly Dictionary<ObjectRef, Channel> Channels = [];
+	public readonly Dictionary<long, int> Rooms = [];
 	public readonly List<(UnityScene.Collider Box, int Snapshot, bool Override)> Zones = [];
 	public string[] Snapshots { get; private set; }
 	public int Outside => Array.IndexOf( Snapshots, "Exterior" );
@@ -70,7 +71,9 @@ internal sealed class UnityMixer
 				room.Skip( 12 );
 				var floor = room.ReadInt32();
 				if ( kind != 0 && !(kind == 3 && floor > 0) ) continue;
-				foreach ( var box in boxes ) result.AddBox( scene, box, result.Floor( floor ), false );
+				var snapshot = result.Floor( floor );
+				if ( snapshot >= 0 ) result.Rooms[b.Object] = snapshot;
+				foreach ( var box in boxes ) result.AddBox( scene, box, snapshot, false );
 			}
 		}
 		return result.Zones.Count > 0 ? result : null;

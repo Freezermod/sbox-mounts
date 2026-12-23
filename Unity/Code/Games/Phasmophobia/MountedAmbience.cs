@@ -27,6 +27,7 @@ public sealed class MountedAudioZone
 public sealed class MountedReverbZone
 {
 	[Property] public Vector3 Center { get; set; }
+	[Property] public int Snapshot { get; set; } = -1;
 	[Property] public float Inner { get; set; }
 	[Property] public float Outer { get; set; }
 	[Property] public float Send { get; set; }
@@ -144,7 +145,19 @@ public sealed class MountedAmbience : Component
 			chosen = zone.Snapshot;
 		}
 
-		if ( smallest < float.MaxValue || edge is null ) return chosen;
+		if ( smallest < float.MaxValue ) return chosen;
+		// Stair flights can have room-owned acoustic spheres between
+		// floor colliders. Explicit room and exterior boxes always win.
+		var best = 1f;
+		foreach ( var reverb in Reverbs )
+		{
+			if ( reverb.Snapshot < 0 || reverb.Outer <= 0 ) continue;
+			var fraction = (listener - reverb.Center).LengthSquared / (reverb.Outer * reverb.Outer);
+			if ( fraction >= best ) continue;
+			best = fraction;
+			chosen = reverb.Snapshot;
+		}
+		if ( best < 1 || edge is null ) return chosen;
 		var offset = edge.OffsetToBox( listener );
 		foreach ( var zone in Zones )
 		{

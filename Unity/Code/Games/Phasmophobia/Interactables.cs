@@ -146,8 +146,7 @@ public sealed class MountedLightSwitch : Component, Component.IPressable
 	{
 		if ( !Lever.IsValid() ) return;
 		var target = LeverTarget;
-		Lever.LocalRotation = Lever.LocalRotation.AlmostEqual( target, 0.0001f )
-			? target : Rotation.Slerp( Lever.LocalRotation, target, 1 - MathF.Exp( -30 * Time.Delta ) );
+		if ( Lever.LocalRotation != target ) Lever.LocalRotation = target;
 	}
 
 	IPressable.Tooltip? IPressable.GetTooltip( IPressable.Event e ) =>
