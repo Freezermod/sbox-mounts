@@ -6,6 +6,8 @@ namespace UnityMount.Phasmophobia;
 
 public sealed class MountedFogAmbient : VolumetricFogController, Component.ExecuteInEditor
 {
+	[Property] public float Irradiance { get; set; }
+
 	protected override void OnEnabled()
 	{
 		if ( Application.IsHeadless ) return;
@@ -15,11 +17,14 @@ public sealed class MountedFogAmbient : VolumetricFogController, Component.Execu
 		// The renderer still uses the authored volumes for density and cutouts.
 		const int size = 4;
 		var pixels = new byte[size * size * size * 8];
+		// The volume already supplies the hue. Use neutral illumination
+		// so the profile's tint is applied only once.
+		var value = (Half)Math.Clamp( Irradiance, 0, (float)Half.MaxValue );
 		for ( var offset = 0; offset < pixels.Length; offset += 8 )
 		{
-			BinaryPrimitives.WriteHalfLittleEndian( pixels.AsSpan( offset ), (Half)0.032f );
-			BinaryPrimitives.WriteHalfLittleEndian( pixels.AsSpan( offset + 2 ), (Half)0.04f );
-			BinaryPrimitives.WriteHalfLittleEndian( pixels.AsSpan( offset + 4 ), (Half)0.06f );
+			BinaryPrimitives.WriteHalfLittleEndian( pixels.AsSpan( offset ), value );
+			BinaryPrimitives.WriteHalfLittleEndian( pixels.AsSpan( offset + 2 ), value );
+			BinaryPrimitives.WriteHalfLittleEndian( pixels.AsSpan( offset + 4 ), value );
 			BinaryPrimitives.WriteHalfLittleEndian( pixels.AsSpan( offset + 6 ), (Half)1f );
 		}
 		BakedFogTexture = Texture.CreateVolume( size, size, size, ImageFormat.RGBA16161616F )

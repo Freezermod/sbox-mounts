@@ -42,9 +42,14 @@ public sealed class MountedWeather : Component, Component.ExecuteInEditor
 	[Property] public List<MountedWeatherTarget> Targets { get; set; } = [];
 	[Property] public Dictionary<string, MountedAmbientLoop> Loops { get; set; } = [];
 	[Property] public List<MountedPrecipitation> Precipitation { get; set; } = [];
+	[ConVar( "phasmophobia_horizon_fog", Min = 0, Max = 3, Help = "Distant fog multiplier when the weather activates the map fog volume. Zero keeps only the base weather haze." )]
+	public static float HorizonScale { get; set; } = 1;
+	[Property] public int HorizonMask { get; set; }
 	[Property] public Fog DistanceFog { get; set; }
 	Color originalFog;
 	float originalDistance;
+	float originalSkyAffect;
+	float appliedHorizon;
 
 	static void SetActive( GameObject obj, bool enabled )
 	{
@@ -129,7 +134,7 @@ public sealed class MountedWeather : Component, Component.ExecuteInEditor
 		if ( captured && !appliedWind.Equals( WindScale ) ) UpdateWind();
 		if ( captured && WindowRain != appliedWindowRain ) UpdateTargets( true );
 		if ( Application.IsHeadless || !Sky.IsValid() || !Ambient.IsValid() || !KeyLight.IsValid() ||
-			Sky.SkyMaterial is not { IsError: false } material || (applied == Weather && appliedScale.Equals( LightScale ) && lastSky == material) ) return;
+			Sky.SkyMaterial is not { IsError: false } material || (applied == Weather && appliedScale.Equals( LightScale ) && appliedHorizon.Equals( HorizonScale ) && lastSky == material) ) return;
 		if ( Sandbox.Mounting.Directory.Get( "phasmophobia" ) is not PhasmophobiaMount mount ||
 			mount.SkyFor( Map )?.Profiles is not { } profiles ) return;
 
@@ -143,12 +148,14 @@ public sealed class MountedWeather : Component, Component.ExecuteInEditor
 			{
 				originalFog = DistanceFog.Color;
 				originalDistance = DistanceFog.AttenuationDistance;
+				originalSkyAffect = DistanceFog.SkyAffect;
 			}
 			captured = true;
 		}
 
 		lastSky = material;
 		appliedScale = LightScale;
+		appliedHorizon = HorizonScale;
 		var name = Weather?.Trim() ?? "";
 		if ( !profiles.TryGetValue( name, out var profile ) && profiles.TryGetValue( UnityWeather.DarkNight, out profile ) )
 		{
@@ -189,6 +196,7 @@ public sealed class MountedWeather : Component, Component.ExecuteInEditor
 		{
 			DistanceFog.Color = originalFog;
 			DistanceFog.AttenuationDistance = originalDistance;
+			DistanceFog.SkyAffect = originalSkyAffect;
 		}
 	}
 
@@ -252,13 +260,23 @@ public sealed class MountedWeather : Component, Component.ExecuteInEditor
 		material.Set( "g_vCloudLight", new Vector4( Rgb( profile.Color( "dynamicCloudsColor2" ) ) * cloudLight, 1 ) );
 
 		SelectTargets( profile );
-		// Azure distance fog is independent of FogManager's local volume.
-		// Black is a valid extinction color, including on clear nights.
-		if ( DistanceFog.IsValid() )
+		if ( !DistanceFog.IsValid() ) return;
+		DistanceFog.Color = Tint( Rgb( profile.Fog ) );
+		if ( DistanceFog.Mode != FogMode.Exponential ) return;
+
+		// Azure's base haze and the weather-controlled horizon pass both
+		// attenuate light. Add their extinction coefficients, not distances.
+		var scale = (HorizonMask & activeMask) != 0 && float.IsFinite( HorizonScale )
+			? Math.Clamp( HorizonScale, 0, 3 ) : 0;
+		var hazeDensity = profile.Density / UnityCoordinates.UnitsPerMeter;
+		var distantDensity = originalDistance > 0 ? scale / originalDistance : 0;
+		var extinction = Math.Max( hazeDensity + distantDensity, 0.000001f / UnityCoordinates.UnitsPerMeter );
+		DistanceFog.AttenuationDistance = 1 / extinction;
+		DistanceFog.SkyAffect = originalSkyAffect;
+		if ( distantDensity > 0 )
 		{
-			DistanceFog.Color = Tint( Rgb( profile.Fog ) );
-			if ( DistanceFog.Mode == FogMode.Exponential )
-				DistanceFog.AttenuationDistance = UnityCoordinates.UnitsPerMeter / Math.Max( profile.Density, 0.000001f );
+			DistanceFog.Color = Color.Lerp( DistanceFog.Color, originalFog, distantDensity / extinction );
+			DistanceFog.SkyAffect = 1 - (1 - originalSkyAffect) * MathF.Exp( -DistanceFog.StartDistance * distantDensity );
 		}
 	}
 }

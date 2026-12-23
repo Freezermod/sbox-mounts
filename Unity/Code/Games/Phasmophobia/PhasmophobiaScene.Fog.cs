@@ -33,7 +33,7 @@ internal sealed partial class PhasmophobiaScene
 			var strength = Math.Min( 0.09f + profile.Density * 0.9f, 0.55f );
 			// The native tint multiplies already dim in-scattered light. Preserve
 			// the profile's hue while using strength for the density conversion.
-			var tint = ColorFrom( profile.Color );
+			var tint = LightTint( profile.Color );
 			var peak = Math.Max( tint.r, Math.Max( tint.g, tint.b ) );
 			if ( peak > 0 ) tint = (tint * (1 / peak)).WithAlpha( 1 );
 			foreach ( var box in boxes )
@@ -47,7 +47,11 @@ internal sealed partial class PhasmophobiaScene
 			}
 			BindWeather( group, mask );
 			if ( usesMoonlight && !root.Components.TryGet<MountedFogAmbient>( out _ ) )
-				root.AddComponent<MountedFogAmbient>();
+			{
+				var ambient = root.AddComponent<MountedFogAmbient>( false );
+				ambient.Irradiance = peak;
+				ambient.Enabled = true;
+			}
 		}
 
 		List<BBox> LocalFogBoxes( BBox bounds, NMatrix inverse )

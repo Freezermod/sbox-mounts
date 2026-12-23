@@ -34,6 +34,9 @@ public sealed class MountedParticles : Component
 	[Property] public float ConeLength { get; set; }
 	[Property] public Vector3 Turbulence { get; set; }
 	[Property] public float NoiseFrequency { get; set; }
+	[Property] public int Octaves { get; set; } = 1;
+	[Property] public float OctaveMultiplier { get; set; }
+	[Property] public float OctaveScale { get; set; }
 
 	float time;
 	float emission;
@@ -174,11 +177,22 @@ public sealed class MountedParticles : Component
 		// Noise strength is displacement in metres. Integrating it as
 		// velocity made high-frequency emitters almost stationary.
 		var seed = particle.Rand( 791, 100 ) * MathF.Tau;
+		// Approximate spatial noise with smooth motion. Compress high
+		// spatial frequencies when converting them to temporal oscillations.
+		var rate = MathF.Sqrt( NoiseFrequency ) * MathF.Tau;
 		Vector3 Offset( float age )
 		{
-			var phase = age * NoiseFrequency * MathF.Tau;
-			return new Vector3( MathF.Sin( phase + seed ), MathF.Sin( 1.16f * phase + 3 * seed ),
-				MathF.Sin( 0.81f * phase - 2 * seed ) );
+			var t = age * rate;
+			var weight = 1f;
+			var sum = Vector3.Zero;
+			for ( var octave = 0; octave < Octaves; octave++ )
+			{
+				sum += new Vector3( MathF.Sin( t + seed ), MathF.Sin( 1.16f * t + 3 * seed ),
+					MathF.Sin( 0.81f * t - 2 * seed ) ) * weight;
+				weight *= OctaveMultiplier;
+				t *= OctaveScale;
+			}
+			return sum;
 		}
 		var age = particle.Age;
 		particle.Position += (Offset( age ) - Offset( Math.Max( 0, age - noiseTime ) )) * Turbulence;

@@ -195,7 +195,10 @@ internal sealed partial class PhasmophobiaScene
 				var tint = ColorFrom( instance.Tint * source.Tint );
 				native.Lifetime = ParticleValue( source.Lifetime );
 				native.TimeScale = Math.Clamp( source.Speed, 0.05f, 5 );
-				native.PreWarm = !emitter.Control.IsValid() && source.Prewarm ? Math.Clamp( source.Lifetime.Max, 0, 5 ) : 0;
+				// A five-second warm-up can end before the first sparse emission.
+				// Allow a full cycle for low-rate ambient systems only.
+				var warmup = source.Rate.Max is > 0 and < 1 && source.Bursts.Length == 0 ? Math.Min( source.Duration, 30 ) : 5;
+				native.PreWarm = !emitter.Control.IsValid() && source.Prewarm ? Math.Clamp( source.Lifetime.Max, 0, warmup ) : 0;
 				native.MaxParticles = Math.Clamp( source.Limit, 1, 512 );
 				native.LocalSpace = parent != root ? 1 : 0;
 				native.ApplyShape = true;
@@ -241,8 +244,13 @@ internal sealed partial class PhasmophobiaScene
 					Time = burst.Time, Count = ParticleValue( burst.Count ), Cycles = burst.Cycles,
 					Interval = burst.Interval, Chance = burst.Chance
 				} ).ToArray();
-				emitter.Turbulence = UnityCoordinates.Size( source.Turbulence );
 				emitter.NoiseFrequency = Math.Clamp( source.Frequency, 0.1f, 15 );
+				// Unity's damping keeps displacement inversely proportional to frequency.
+				var damping = source.Damping ? Math.Max( 1, emitter.NoiseFrequency ) : 1;
+				emitter.Turbulence = UnityCoordinates.Size( source.Turbulence ) / damping;
+				emitter.Octaves = source.Octaves;
+				emitter.OctaveMultiplier = source.OctaveMultiplier;
+				emitter.OctaveScale = source.OctaveScale;
 
 				if ( instance.Texture is { } texture )
 				{
@@ -402,14 +410,20 @@ internal sealed partial class PhasmophobiaScene
 		void BuildFog()
 		{
 			UnityFog.Profile? horizon = null;
+			var horizonMask = 0;
 			foreach ( var (id, volume) in scene.Behaviours )
 			{
 				if ( volume.Type != "VolumetricFog" || !scene.World( volume.Object ).Active ) continue;
 				try
 				{
 					if ( UnityFog.ReadProfile( Content, scene, volume ) is not { } profile ) continue;
-					BuildLocalFog( volume.Object, profile, scene.WeatherEvents.Mask( id, true ) );
-					if ( profile.HasDistantFog && profile.DistantDensity > 0 ) horizon ??= profile;
+					var mask = scene.WeatherEvents.Mask( id, true );
+					BuildLocalFog( volume.Object, profile, mask );
+					if ( profile.HasDistantFog && profile.DistantDensity > 0 )
+					{
+						horizon ??= profile;
+						if ( profile == horizon ) horizonMask |= mask;
+					}
 				}
 				catch ( Exception error ) when ( error is IOException or InvalidDataException )
 				{
@@ -424,7 +438,9 @@ internal sealed partial class PhasmophobiaScene
 				// especially across open shoreline and parking lots.
 				fog.StartDistance = Math.Max( 0, distant.DistantStart ) * UnityCoordinates.UnitsPerMeter * 0.65f;
 				// Convert the separate exponential horizon pass to native distance fog.
-				fog.AttenuationDistance = 60 * UnityCoordinates.UnitsPerMeter / Math.Clamp( distant.DistantDensity, 0.05f, 2 );
+				var distance = distant.DistantStart > 0 ? distant.DistantStart : 60;
+				fog.AttenuationDistance = distance * UnityCoordinates.UnitsPerMeter / Math.Clamp( distant.DistantDensity, 0.05f, 2 );
+				if ( weather.IsValid() ) weather.HorizonMask = horizonMask;
 				return;
 			}
 
