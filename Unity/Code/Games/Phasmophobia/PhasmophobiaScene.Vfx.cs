@@ -192,6 +192,14 @@ internal sealed partial class PhasmophobiaScene
 				}
 
 				var sizeScale = instance.Texture.HasValue ? UnityCoordinates.UnitsPerMeter : 1;
+				// Ambient billboards are built at unit scale. Restore Unity's
+				// hierarchy (0), local (1) or shape-only (2) size convention.
+				if ( instance.Texture.HasValue && !emitter.Control.IsValid() )
+				{
+					if ( source.ScalingMode == 0 ) sizeScale *= Math.Abs( scale.X );
+					else if ( source.ScalingMode == 1 && scene.Placements.TryGetValue( source.Object, out var placement ) )
+						sizeScale *= NVector3.TransformNormal( NVector3.UnitX, placement.Local ).Length();
+				}
 				var tint = ColorFrom( instance.Tint * source.Tint );
 				native.Lifetime = ParticleValue( source.Lifetime );
 				native.TimeScale = Math.Clamp( source.Speed, 0.05f, 5 );
@@ -300,7 +308,7 @@ internal sealed partial class PhasmophobiaScene
 					// emit independently of the dark insect texture.
 					emitter.SpriteRenderer.DepthFeather = 0.15f;
 					emitter.SpriteRenderer.Additive = fireflies;
-					native.InitialScale = ParticleValue( source.StartSize, UnityCoordinates.UnitsPerMeter * (fireflies ? 2.4f : 1.4f) );
+					native.InitialScale = ParticleValue( source.StartSize, sizeScale * (fireflies ? 2.4f : 1.4f) );
 					native.Tint = fireflies ? new Color( instance.Tint.X * 4, instance.Tint.Y * 4, instance.Tint.Z * 4 ) : new Color( 0.18f, 0.15f, 0.12f );
 					if ( fireflies ) AddFireflyLights( obj, source, native );
 				}

@@ -21,7 +21,7 @@ internal static class UnityParticles
 	internal sealed record Source( long Object, float Duration, float Speed, float Delay, bool Prewarm, bool Autoplay, int Limit,
 		Range Lifetime, Range StartSpeed, Range StartSize, Range StartRoll, NVector4 Tint, float Gravity,
 		Shape Shape, Range Rate, Burst[] Bursts, Range? Size, Range? Spin, ColorKey[] Color, Sheet Sheet,
-		NVector3 Velocity, bool WorldVelocity, NVector3 Turbulence, float Frequency, bool Damping, int Octaves, float OctaveMultiplier, float OctaveScale );
+		NVector3 Velocity, bool WorldVelocity, NVector3 Turbulence, float Frequency, bool Damping, int Octaves, float OctaveMultiplier, float OctaveScale, int ScalingMode );
 
 	internal static Source Read( byte[] bytes, bool controlled = false )
 	{
@@ -38,7 +38,9 @@ internal static class UnityParticles
 		reader.Skip( 2 ); // Time source and seed mode
 		reader.Align();
 		var delay = ReadRange( reader ).Mean;
-		reader.Skip( 28 ); // Simulation space, custom transform, scale mode, seed and InitialModule flag
+		reader.Skip( 16 ); // Simulation space and custom transform
+		var scalingMode = reader.ReadInt32();
+		reader.Skip( 8 ); // Seed and InitialModule flag
 
 		var lifetime = ReadRange( reader );
 		var startSpeed = ReadRange( reader );
@@ -112,7 +114,7 @@ internal static class UnityParticles
 			shape, rate, bursts.Take( Math.Clamp( burstCount, 0, bursts.Length ) ).ToArray(), useSize ? size : null,
 			useSpin ? spin : null, useColor ? colors : [], sheet, useVelocity ? drift : NVector3.Zero, worldVelocity,
 			useNoise ? turbulence : NVector3.Zero, useNoise ? frequency : 1, damping, Math.Clamp( octaves, 1, 4 ),
-			Math.Clamp( multiplier, 0, 1 ), Math.Clamp( scale, 1, 4 ) );
+			Math.Clamp( multiplier, 0, 1 ), Math.Clamp( scale, 1, 4 ), scalingMode );
 	}
 
 	static Shape ReadShape( UnityReader reader )
