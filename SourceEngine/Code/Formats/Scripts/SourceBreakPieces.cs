@@ -44,7 +44,7 @@ internal static class SourceBreakPieces
 				Model = model,
 				Offset = offset,
 				FadeTime = fade,
-				CollisionTags = values.Boolean( "debris", values.Contains( "fadetime" ) ) ? $"debris passaudio {MapClipRules.Debris}" : "",
+				CollisionTags = values.Boolean( "debris", values.Contains( "fadetime" ) ) ? "debris passaudio" : "",
 				IsClientOnly = values.String( "multiplayer_break" )?.Equals( "client", StringComparison.OrdinalIgnoreCase ) == true,
 				PlacementBone = values.String( "placementbone" ),
 				PlacementAttachment = values.String( "placementattachment" )

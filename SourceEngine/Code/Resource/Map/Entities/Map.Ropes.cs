@@ -148,8 +148,8 @@ partial class MapLoader
 			{
 				// Let radius damage find the keyframe without blocking actors on the decorative cable.
 				MakeNetworkRoot( point );
-				point.Tags.Add( MapClipRules.CableKnot );
 				var receiver = point.AddComponent<SphereCollider>();
+				receiver.IsTrigger = true;
 				receiver.Radius = Math.Max( 0.5f, entity.Number( "Width", 2 ) * 0.5f );
 			}
 			ropeKnots.Add( entity, knot );

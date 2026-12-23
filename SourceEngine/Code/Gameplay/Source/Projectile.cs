@@ -209,7 +209,7 @@ public abstract partial class Projectile : Component
 		}
 
 		var trace = Scene.Trace.Ray( WorldPosition, end )
-			.IgnoreGameObjectHierarchy( FlightIgnoreRoot ).IgnoreGameObjectHierarchy( GameObject ).WithoutTags( "projectile", "trigger" ).UseHitboxes();
+			.IgnoreGameObjectHierarchy( FlightIgnoreRoot ).IgnoreGameObjectHierarchy( GameObject ).WithoutTags( "projectile", "trigger", "playerclip" ).UseHitboxes();
 		var tr = TraceFlight( FlightHull( trace ) );
 		WaterImpact.ProjectileCrossing( Scene, WorldPosition, tr.EndPosition );
 		WorldPosition = tr.EndPosition;
@@ -219,10 +219,13 @@ public abstract partial class Projectile : Component
 	/// <summary>False once the projectile has stopped flying (a stuck bolt).</summary>
 	protected virtual bool Simulate() => true;
 
+	/// <summary>Model-space axis that points away from the surface when attached.</summary>
+	protected virtual Vector3 ContactAxis => Vector3.Up;
+
 	protected Transform SnapToContact( SceneTraceResult contact, float offset )
 	{
 		var position = contact.EndPosition + contact.Normal * offset;
-		var rotation = Rotation.LookAt( contact.Normal ) * Rotation.FromPitch( 90 );
+		var rotation = Rotation.LookAt( contact.Normal ) * Rotation.FromToRotation( ContactAxis, Vector3.Forward );
 		var pose = new Transform( position, rotation, WorldScale );
 		WorldTransform = pose;
 		// End the flight interpolation before showing the attached pose.
@@ -255,7 +258,7 @@ public abstract partial class Projectile : Component
 
 		SceneTraceResult TraceFace( Vector3 start, Vector3 end ) => Scene.Trace.Ray( start, end )
 			.IgnoreGameObjectHierarchy( GameObject ).IgnoreGameObjectHierarchy( FlightIgnoreRoot )
-			.WithoutTags( "projectile", "trigger" ).UseHitboxes( contact.Collider is null ).Run();
+			.WithoutTags( "projectile", "trigger", "playerclip" ).UseHitboxes( contact.Collider is null ).Run();
 		bool OnSurface( SceneTraceResult result ) => result.Hit && !result.StartedSolid && result.GameObject == surface;
 
 		var face = TraceFace( contact.StartPosition, center + Velocity.Normal * 16 );

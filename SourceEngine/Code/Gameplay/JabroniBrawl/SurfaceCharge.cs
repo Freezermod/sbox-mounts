@@ -57,7 +57,7 @@ public abstract class SurfaceCharge : Projectile, Component.IDamageable
 	{
 		if ( !Networking.IsHost || _spent || !IsValid ) return;
 		_spent = true;
-		var normal = Attached ? WorldRotation.Up : Vector3.Up;
+		var normal = Attached ? WorldRotation * ContactAxis : Vector3.Up;
 		var hit = Scene.Trace.Ray( WorldPosition + normal * 8, WorldPosition - normal * 32 )
 			.IgnoreGameObjectHierarchy( GameObject ).WithoutTags( "projectile", "trigger" ).Run();
 		if ( hit.Hit && !hit.StartedSolid )

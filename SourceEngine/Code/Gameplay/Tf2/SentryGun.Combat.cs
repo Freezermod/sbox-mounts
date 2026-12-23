@@ -58,7 +58,7 @@ public sealed partial class SentryGun
 		if ( Renderer.GetAttachment( attachment ) is not { } muzzle ) return;
 		var direction = (point - muzzle.Position).Normal;
 		var hit = Scene.Trace.Ray( muzzle.Position, muzzle.Position + direction * (point.Distance( muzzle.Position ) + 100) )
-			.IgnoreGameObjectHierarchy( GameObject ).WithCollisionRules( "bullet" ).WithoutTags( "playercontroller" ).UseHitboxes().Run();
+			.IgnoreGameObjectHierarchy( GameObject ).AsBullet().Run();
 		if ( DispositionOf( hit.GameObject ) != Disposition.Friendly )
 			BaseCombatWeapon.ShootBullet( hit, 16, DamageForce.FromDamage( 16 ), GameObject, GameObject, BulletTags );
 		Shells--;

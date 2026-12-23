@@ -46,8 +46,7 @@ public sealed class Revolver : BulletWeapon
 		// Use the holder's shot origin and have the host find the surface before reflecting.
 		_nextRicochet = PrimaryDelay;
 		var contact = Scene.Trace.Ray( new Ray( aim.Position, direction ), Ballistics.Range )
-			.IgnoreGameObjectHierarchy( AimIgnoreRoot ).WithCollisionRules( "bullet" )
-			.WithoutTags( "playercontroller", OwnedProjectileTag( Attacker ) ).UseHitboxes().Run();
+			.IgnoreGameObjectHierarchy( AimIgnoreRoot ).AsBullet().Run();
 		if ( !contact.Hit || contact.StartedSolid || contact.HasTag( "source1_sky" ) ) return;
 
 		var reflected = direction - 2 * direction.Dot( contact.Normal ) * contact.Normal;

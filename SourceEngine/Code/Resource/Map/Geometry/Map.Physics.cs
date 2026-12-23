@@ -1,5 +1,6 @@
 using System;
 using System.Runtime.InteropServices;
+using Sandbox.Volumes;
 using static Source1.BspGeometry;
 
 namespace Source1;
@@ -43,9 +44,21 @@ partial class MapLoader
 			var surfaces = new List<Surface>();
 			var surfaceIndices = new Dictionary<Surface, byte>();
 			foreach ( var hull in hulls )
+			{
+				if ( hull.Kind == BspCollisionKind.NpcClip )
+				{
+					// NPC-only brushes block navigation without making an invisible wall for players.
+					var area = parent.AddComponent<NavMeshArea>( false );
+					area.IsBlocker = true;
+					area.SceneVolume = new SceneVolume { Type = SceneVolume.VolumeTypes.Box, Box = BBox.FromPoints( hull.Vertices ) };
+					area.Enabled = true;
+					continue;
+				}
 				GetBody( hull.SurfaceName, hull.Kind ).AddHull( CollectionsMarshal.AsSpan( hull.Vertices ) );
+			}
 			foreach ( var mesh in meshes )
 			{
+				if ( mesh.Kind == BspCollisionKind.NpcClip ) continue;
 				var materials = mesh.SurfaceNames.Select( name => GetMaterial( Host.GetSurface( name, FullPath ) ) ).ToArray();
 				GetBody( mesh.SurfaceName, mesh.Kind ).AddMesh( CollectionsMarshal.AsSpan( mesh.Vertices ), CollectionsMarshal.AsSpan( mesh.Indices ), materials );
 			}
@@ -58,35 +71,24 @@ partial class MapLoader
 				var kind = group.Key;
 				var parts = group.Select( entry => entry.Value ).ToList();
 				var target = parent;
-				bool playerClip = kind is BspCollisionKind.PlayerClip or BspCollisionKind.ActorClip;
-				string clip = kind switch
-				{
-					BspCollisionKind.PlayerClip => MapClipRules.PlayerClip,
-					BspCollisionKind.NpcClip => MapClipRules.NpcClip,
-					BspCollisionKind.ActorClip => MapClipRules.ActorClip,
-					_ => null
-				};
 				if ( kind != BspCollisionKind.Solid )
 				{
-					target = new GameObject( false, clip ?? (kind == BspCollisionKind.Sky ? "sky collision" : "window collision") )
+					bool playerClip = kind == BspCollisionKind.PlayerClip;
+					target = new GameObject( false, playerClip ? "playerclip" : kind == BspCollisionKind.Sky ? "sky collision" : "window collision" )
 					{
 						Parent = playerClip && parent == world && clipParent is not null ? clipParent : parent,
 						IsStatic = staticCollider
 					};
-					if ( clip is not null ) target.Tags.Add( clip );
-					else target.Tags.Add( "world" );
-					if ( playerClip ) target.Tags.Add( "playerclip" );
+					target.Tags.Add( playerClip ? "playerclip" : "world" );
 					if ( kind == BspCollisionKind.Window ) target.Tags.Add( "source1_window" );
 					else target.Tags.Add( "passaudio" );
 					if ( kind == BspCollisionKind.Sky ) target.Tags.Add( "source1_sky" );
 				}
 
-				var suffix = kind switch { BspCollisionKind.Sky => "_sky", BspCollisionKind.Window => "_window", _ => clip is null ? "" : $"_{clip}" };
+				var suffix = kind == BspCollisionKind.Solid ? "" : $"_{kind.ToString().ToLowerInvariant()}";
 				var physics = PhysicsGroupDescription.Create( $"source1/{Host.Ident}/{FullPath}/{prefix}model_{modelIndex}{suffix}.vphys", parts, surfaces );
 				_worldPhysics.Add( physics );
 				var collider = target.AddComponent<PhysicsCollider>( false );
-				// The player controller traces its hull against player and shared clips.
-				if ( kind == BspCollisionKind.NpcClip ) collider.ColliderFlags |= ColliderFlags.IgnoreTraces;
 				collider.Static = staticCollider;
 				collider.Physics = physics;
 				collider.Enabled = true;

@@ -174,8 +174,7 @@ public sealed partial class Sentry : Component, Component.IDamageable
 			// Source's four-degree cone and floor turret impulse scale.
 			var spread = BulletWeapon.SampleSpreadDisk() * (player ? 0.0349f : 0.0698f);
 			var direction = (aim.Forward + aim.Right * spread.x + aim.Up * spread.y).Normal;
-			var trace = Scene.Trace.Ray( start, start + direction * 16384 ).IgnoreGameObjectHierarchy( GameObject )
-				.WithCollisionRules( "bullet" ).WithoutTags( "playercontroller" ).UseHitboxes().Run();
+			var trace = Scene.Trace.Ray( start, start + direction * 16384 ).IgnoreGameObjectHierarchy( GameObject ).AsBullet().Run();
 			var damage = State == Mode.Track && Npcs.IsPlayer( trace.GameObject ) ? _damage * 3 : _damage;
 			BaseCombatWeapon.ShootBullet( trace, damage, 667.973f * 0.4f * DamageForce.PushScale, GameObject, GameObject, BulletTags );
 			return new( trace.EndPosition, trace.Hit, trace.Normal, trace.GameObject, trace.Surface, start );

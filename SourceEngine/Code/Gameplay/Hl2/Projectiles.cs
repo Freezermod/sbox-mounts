@@ -554,7 +554,6 @@ public sealed class ContactGrenade : TumblingProjectile, Component.IDamageable
 		// Shots test the model's hitbox while movement sweeps an axis-aligned six-unit box.
 		var model = string.IsNullOrEmpty( ModelPath ) ? null : Model.Load( $"mount://{MountName}/{ModelPath}.vmdl" );
 		var bounds = model?.HitboxSet.All.FirstOrDefault()?.Shape is BBox hitbox ? hitbox : BBox.FromPositionAndSize( Vector3.Zero, FlightHullSize );
-		if ( Attacker.IsValid() ) Tags.Add( Source1.Weapon.OwnedProjectileTag( Attacker ) );
 		_shotHitbox = GameObject.AddComponent<ManualHitbox>( false );
 		_shotHitbox.Shape = ManualHitbox.HitboxShape.Box;
 		_shotHitbox.CenterA = bounds.Center;
@@ -695,7 +694,6 @@ public sealed class Bugbait : TumblingProjectile
 	protected override void OnStart()
 	{
 		base.OnStart();
-		if ( Attacker.IsValid() ) Tags.Add( Source1.Weapon.OwnedProjectileTag( Attacker ) );
 		var model = string.IsNullOrEmpty( ModelPath ) ? null : Model.Load( $"mount://{MountName}/{ModelPath}.vmdl" );
 		var hitbox = model?.HitboxSet.All.FirstOrDefault();
 		if ( hitbox?.Shape is not BBox box ) return;

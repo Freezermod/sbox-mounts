@@ -199,7 +199,7 @@ public sealed class MountedMinigun : BaseChair, IMapOutputs
 		var spread = Vector3.Random * MathF.Tan( 7f.DegreeToRadian() );
 		var direction = muzzle.Rotation * (Vector3.Forward + spread.WithX( 0 )).Normal;
 		var hit = Scene.Trace.Ray( muzzle.Position, muzzle.Position + direction * 8192 )
-			.IgnoreGameObjectHierarchy( GameObject ).WithCollisionRules( "bullet" ).WithoutTags( "playercontroller" ).UseHitboxes().Run();
+			.IgnoreGameObjectHierarchy( GameObject ).AsBullet().Run();
 		var damage = Rotary ? 32 : 50;
 		if ( PulsePropDamage )
 		{

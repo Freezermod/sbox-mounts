@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 
 namespace Source1;
 
-internal enum BspCollisionKind { Solid, PlayerClip, NpcClip, ActorClip, Sky, Window }
+internal enum BspCollisionKind { Solid, PlayerClip, NpcClip, Sky, Window }
 
 internal sealed class BspPhysicsMesh
 {
@@ -32,9 +32,8 @@ internal partial class BspFile
 		if ( (contents & MaskShot) != 0 ) return BspCollisionKind.Solid;
 		return (contents & 0x30000) switch
 		{
-			0x10000 => BspCollisionKind.PlayerClip,
+			0x10000 or 0x30000 => BspCollisionKind.PlayerClip,
 			0x20000 => BspCollisionKind.NpcClip,
-			0x30000 => BspCollisionKind.ActorClip,
 			_ => BspCollisionKind.Solid
 		};
 	}

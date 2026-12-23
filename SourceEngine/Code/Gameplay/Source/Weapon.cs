@@ -3,6 +3,12 @@ using Sandbox.Npcs;
 
 namespace Source1;
 
+internal static class BulletTraces
+{
+	internal static SceneTrace AsBullet( this SceneTrace trace ) =>
+		trace.WithCollisionRules( "bullet" ).WithoutTags( "playercontroller", "trigger", "playerclip" ).UseHitboxes();
+}
+
 /// <summary>
 /// The base of the mounted Source weapons: view kick, the view model placed against the camera, the drop out in
 /// front of the holder, the standalone model shown only while nobody holds it, and the shared bullet rules.
@@ -350,7 +356,6 @@ public abstract class Weapon : BaseCombatWeapon
 	protected override void OnEnabled()
 	{
 		base.OnEnabled();
-		MapClipRules.Ensure( Scene );
 		ShowStandalone();
 	}
 
@@ -484,27 +489,8 @@ public abstract class Weapon : BaseCombatWeapon
 		return surface;
 	}
 
-	GameObject _bulletAttacker;
-	string[] _bulletIgnoreTags;
-
-	internal static string OwnedProjectileTag( GameObject owner ) => owner.Id.ToString( "N" );
-
-	/// <summary>Bullets go through hitboxes and skip the player controller's own collider.</summary>
-	protected override SceneTrace BulletTrace( Ray ray, float distance, float radius )
-	{
-		var attacker = Attacker;
-		if ( _bulletAttacker != attacker || _bulletIgnoreTags is null )
-		{
-			_bulletAttacker = attacker;
-			_bulletIgnoreTags = ["playercontroller", OwnedProjectileTag( attacker )];
-		}
-		return Scene.Trace.Ray( ray, distance )
-			.IgnoreGameObjectHierarchy( AimIgnoreRoot )
-			.WithCollisionRules( "bullet" )
-			.WithoutTags( _bulletIgnoreTags )
-			.Radius( radius )
-			.UseHitboxes();
-	}
+	protected override SceneTrace BulletTrace( Ray ray, float distance, float radius ) =>
+		Scene.Trace.Ray( ray, distance ).IgnoreGameObjectHierarchy( AimIgnoreRoot ).Radius( radius ).AsBullet();
 
 	TimeSince _timeSinceNoise;
 
@@ -546,7 +532,7 @@ public abstract class Weapon : BaseCombatWeapon
 		}
 	}
 
-	/// <summary>Drops the weapon below eye position, facing the same yaw as the player.</summary>
+	/// <summary>Drop in front of the player, stopping short of obstacles.</summary>
 	protected override bool OnDrop()
 	{
 		var holder = Owner;
@@ -557,8 +543,11 @@ public abstract class Weapon : BaseCombatWeapon
 		if ( holder.IsValid() )
 		{
 			var eye = holder.EyeTransform;
-			position = eye.Position + Vector3.Down * 12f;
 			rotation = Rotation.FromYaw( eye.Rotation.Yaw() );
+			var bounds = GetComponent<ModelCollider>( true )?.Model?.PhysicsBounds ?? default;
+			position = Scene.Trace.Box( bounds, eye.Position, eye.Position + eye.Forward * 48f )
+				.Rotated( rotation ).IgnoreGameObjectHierarchy( holder.GameObject )
+				.WithoutTags( "trigger", "playerclip" ).Run().EndPosition;
 			velocity = eye.Forward * 400f;
 		}
 

@@ -11,7 +11,7 @@ public sealed class RicochetBullet : Projectile
 	protected override GameObject FlightIgnoreRoot => null;
 
 	internal override SceneTrace FlightHull( SceneTrace trace ) =>
-		trace.WithCollisionRules( "bullet" ).WithoutTags( "playercontroller" );
+		trace.AsBullet();
 
 	protected override void Hit( SceneTraceResult contact )
 	{

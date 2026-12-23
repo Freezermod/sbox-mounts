@@ -1,5 +1,4 @@
 import sbox.surface.v1;
-#include "sbox/view.slangh"
 #include "color_adjustment.slangh"
 #include "surface_layers.slangh"
 #include "refraction.slangh"
@@ -98,20 +97,6 @@ public struct SimpleLiquid : ISurface
 	float CubeRefractBrightness = 1;
 	float RefractRoughnessMultiplier = 1;
 
-	float3 LiquidUp( float alpha )
-	{
-		if ( UseTestValues )
-			return any( TestGravityDir ) ? -normalize( TestGravityDir ) : float3( 0, 0, 1 );
-
-		// The draw alpha stores the gravity direction as two four-bit coordinates.
-		uint packed = uint( saturate( alpha ) * 255 );
-		uint2 codes = uint2( packed & 15, packed >> 4 );
-		float2 coordinates = float2( codes.x ? codes.x + 1 : 0, codes.y ? codes.y + 1 : 0 ) / 8.0 - 1;
-		float angle = coordinates.x * 3.14159265;
-		float2 circle = floor( float2( sin( angle ), cos( angle ) ) * 10000 ) * 0.0001;
-		return -normalize( float3( coordinates.y, circle * sqrt( 1 - coordinates.y * coordinates.y ) ) );
-	}
-
 	public void Vertex( inout WorldVertexInput v, inout Varyings b )
 	{
 		b.Uv = RotateTextureUv( v.Uv * TexCoordScale - TexCoordCenter, TexCoordRotation )
@@ -123,19 +108,13 @@ public struct SimpleLiquid : ISurface
 		float3 local = v.ObjectPosition - LiquidCenterOffset;
 		float3 center = v.TangentU * dot( LiquidCenterOffset, v.ObjectTangent.xyz )
 			+ v.TangentV * dot( LiquidCenterOffset, bitangent ) + v.Normal * dot( LiquidCenterOffset, v.ObjectNormal );
-		b.FromCenter = v.Position - v.ObjectOrigin - center;
+		// The material's fill heights are in model units. Keep world orientation at any prop scale.
+		float3 offset = v.Position - v.ObjectOrigin;
+		b.FromCenter = offset * (length( v.ObjectPosition ) / max( length( offset ), 1e-6 )) - center;
 		b.BackRadius = length( float3( local.xy, local.z * LiquidBackCylinderOrSphere ) );
 	}
 
-	float2 LiquidPlane( float3 fromCenter, float3 up )
-	{
-		float2 down = Vector3WsToVs( -up ).xy;
-		down *= rsqrt( max( dot( down, down ), 1e-12 ) );
-		float2 position = Vector3WsToVs( fromCenter ).xy;
-		return float2( dot( position, float2( down.y, -down.x ) ), dot( position, down ) );
-	}
-
-	float WobbleHeight( float2 plane, float tilt, float normalUp, float grazing, float agitation, float time )
+	float WobbleHeight( float2 plane, float tilt, float normalUp, float agitation, float time )
 	{
 		float strength = agitation * agitation + 0.01;
 		float orientation = lerp( 0.5, 1, abs( tilt ) );
@@ -150,7 +129,7 @@ public struct SimpleLiquid : ISurface
 			+ uv.y * float4( 13.642074, 14.642074, -13.642074, -20.642074 )
 			+ phase * float4( 0.104, -0.104, 0.104, -0.104 );
 		crest *= exp( (1 - normalUp) * dot( sin( ripples ), float4( 0.14, 0.13, 0.1, 0.08 ) ) );
-		return crest * LiquidWobbleScale * strength * strength * orientation * 15 * (1.5 - grazing) - strength * 0.25;
+		return crest * LiquidWobbleScale * strength * strength * orientation * 15 - strength * 0.25;
 	}
 
 	void AddBubble( float2 uv, float radius, float edge, float3 inner, float3 outer, inout BottleBubbles bubbles )
@@ -186,7 +165,8 @@ public struct SimpleLiquid : ISurface
 
 	LiquidLayer Fill( SurfaceInput<Varyings> i, float mask, float grazing, float3 packed, float3 normal )
 	{
-		float3 up = LiquidUp( i.VertexTint.a );
+		// Mounted props supply an ordinary draw tint. Gravity and agitation aren't packed into it.
+		float3 up = UseTestValues && any( TestGravityDir ) ? -normalize( TestGravityDir ) : float3( 0, 0, 1 );
 		float tilt = dot( normalize( i.Varyings.BottleUp ), up );
 		float3 levels = lerp( LiquidLevelDownwardsMinMidMax, LiquidLevelSidewardsMinMidMax, saturate( tilt + 1 ) );
 		levels = lerp( levels, LiquidLevelUpwardsMinMidMax, saturate( tilt ) );
@@ -194,29 +174,29 @@ public struct SimpleLiquid : ISurface
 		float fill = LiquidLevelHeight * lerp( 1 - LiquidLevelHeightDelta, 1, tint.r );
 		float height = lerp( lerp( levels.x, levels.y, saturate( 2 * fill ) ), levels.z, saturate( 2 * fill - 1 ) );
 		float viewUp = dot( i.View, up );
-		float normalUp = length( normal * up );
+		float normalUp = abs( dot( normal, up ) );
 		float time = frac( (i.Time + tint.r) / 200 ) * 200;
-		float agitation = UseTestValues ? TestAgitation : tint.b;
-		float2 plane = LiquidPlane( i.Varyings.FromCenter, up );
-		float wobble = WobbleHeight( plane, tilt, normalUp, grazing, agitation, time );
-		height += wobble;
-		float meniscus = (grazing * lerp( 0.25, 1, normalUp ) + 0.8 * pow( grazing, 5 )) * SurfaceTension;
-		float tiltOffset = min( 0.3, saturate( 1 - abs( up.z ) ) ) * (grazing - 0.2) * 1.5;
-		float distance = dot( i.Varyings.FromCenter, up ) - height - meniscus;
+		float agitation = UseTestValues ? TestAgitation : 0;
+		float3 offset = i.Varyings.FromCenter;
+		float wobble = WobbleHeight( offset.xy, tilt, normalUp, agitation, time );
+		float elevation = dot( offset, up );
+		float distance = elevation - height - wobble;
 		float radius = 1.5 * BubbleScale * lerp( BubblesMinimum, BubblesMaximum, pow( agitation, 9 ) + tint.g * 0.25 )
 			/ (1 + abs( distance * BubbleDepthFalloff ));
 		float bubbleTime = time * (0.015 * floor( LiquidWobbleSpeed * 200 ));
-		BottleBubbles bubbles = ReadBubbles( plane, packed, radius, wobble, bubbleTime );
-		distance += 0.05 * abs( viewUp ) - tiltOffset - 0.025 * bubbles.Coverage;
+		float2 bubblePlane = float2( atan2( offset.y, offset.x ) * length( offset.xy ), -elevation );
+		BottleBubbles bubbles = ReadBubbles( bubblePlane, packed, radius, wobble, bubbleTime );
 		float sharpness = LiquidSharpness * mask * lerp( 1, 0.2, pow( packed.z, 1.5 ) );
 		float face = (1 - grazing) * (1 - grazing);
-		float waterline = (1 - saturate( abs( distance - 0.05 ) * face * sharpness )) * face * WaterLineStrength;
+		// Grazing angles affect the highlight on the glass, never the liquid level.
+		float meniscus = (grazing * lerp( 0.25, 1, normalUp ) + 0.8 * pow( grazing, 5 )) * SurfaceTension;
+		float waterline = (1 - saturate( abs( distance - meniscus - 0.05 ) * face * sharpness )) * face * WaterLineStrength;
 		float front = 1 - saturate( distance * sharpness * 0.25 );
 		float depth = 1.5 * LiquidBackOffset * pow( saturate( viewUp ), 2 ) * (1 - grazing) * i.Varyings.BackRadius;
 		float back = 1 - saturate( (distance - depth) * sharpness * 0.125 );
 		// The meniscus affects the liquid highlight beneath the glass.
 		float surface = saturate( (back - front) * 2 );
-		float rim = (1 - saturate( abs( distance - 0.09 ) * face * sharpness )) * face * WaterLineStrength;
+		float rim = (1 - saturate( abs( distance - meniscus - 0.09 ) * face * sharpness )) * face * WaterLineStrength;
 		float roughness = lerp( lerp( packed.z, saturate( LiquidRoughness ), surface ), 0.75, rim * 2 );
 		float backFade = 1 - saturate( saturate( distance / max( depth, 1e-5 ) ) * LiquidBackFade * 0.5 );
 		back *= backFade;
@@ -229,7 +209,7 @@ public struct SimpleLiquid : ISurface
 			* coverage * interfaceMask * (0.25 + backFade * (2.0 / 3));
 		LiquidLayer layer;
 		layer.Fill = coverage;
-		float depthBelowSurface = max( -distance - meniscus - tiltOffset, 0 );
+		float depthBelowSurface = max( -distance, 0 );
 		layer.InnerGlow = LiquidInnerGlow * LiquidBrightness * face * (1 - grazing) / (1 + depthBelowSurface);
 		layer.Tint = i.Varyings.LiquidTint * (1 - saturate( waterline ))
 			* lerp( 1, bubbles.Color * 4, saturate( BubbleOpacity * bubbles.Coverage * front ) );

@@ -371,8 +371,7 @@ public sealed class TurretNpc : BaseNpc
 		var muzzle = Muzzle;
 		var spread = BulletWeapon.SampleSpreadDisk() * cone;
 		var ray = new Ray( muzzle.Position, (aim.Forward + aim.Right * spread.x + aim.Up * spread.y).Normal );
-		var trace = Scene.Trace.Ray( ray, 16384 ).IgnoreGameObjectHierarchy( GameObject )
-			.WithCollisionRules( "bullet" ).WithoutTags( "playercontroller" ).UseHitboxes().Run();
+		var trace = Scene.Trace.Ray( ray, 16384 ).IgnoreGameObjectHierarchy( GameObject ).AsBullet().Run();
 		BaseCombatWeapon.ShootBullet( trace, ShotDamage, Prefabs.Weapons.BulletImpulse * DamageForce.PushScale, GameObject, GameObject, BulletTags );
 
 		_lastShot = 0;
