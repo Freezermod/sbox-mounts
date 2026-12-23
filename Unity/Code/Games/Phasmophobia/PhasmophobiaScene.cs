@@ -728,11 +728,27 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 				// Native attenuation saturates at roughly 100 units. Move the
 				// near clamp to one Unity metre. Scaling both coefficients
 				// keeps the inverse-square tail and range cutoff unchanged.
-				const float ratio = 100f / UnityCoordinates.UnitsPerMeter;
-				const float scale = ratio * ratio;
+				const float scale = LocalLightScale;
 				if ( light is SpotLight spot ) spot.Attenuation = scale;
 				if ( light is PointLight point ) point.Attenuation = scale;
 				light.Intensity = input.Intensity * (input.Kind == 1 ? 1 : scale);
+				// Unity blends shadow visibility with full light. Split the energy
+				// only for partially shadowed point lights. Both follow the same switch.
+				if ( light is PointLight pointSource && input.Shadows && input.ShadowStrength < 0.999f )
+				{
+					var fill = Point( new GameObject( lamp, true, "Shadow fill" ), radius );
+					fill.Shadows = false;
+					fill.FogMode = Light.FogInfluence.Disabled;
+					fill.LightColor = light.LightColor;
+					fill.Attenuation = pointSource.Attenuation;
+					fill.Enabled = light.Enabled;
+					var blend = lamp.AddComponent<MountedShadowBlend>();
+					blend.Source = light;
+					blend.Fill = fill;
+					blend.Ratio = (1 - input.ShadowStrength) / input.ShadowStrength;
+					light.Intensity *= input.ShadowStrength;
+					fill.Intensity = light.Intensity * blend.Ratio;
+				}
 				if ( input.Kind != 1 && scene.LightPulses.TryGetValue( id, out var pulse ) )
 				{
 					var flicker = lamp.AddComponent<MountedLightPulse>();
@@ -896,6 +912,8 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 				}
 			}
 		}
+
+		const float LocalLightScale = (100f / UnityCoordinates.UnitsPerMeter) * (100f / UnityCoordinates.UnitsPerMeter);
 
 		static PointLight Point( GameObject obj, float radius )
 		{

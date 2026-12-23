@@ -60,6 +60,7 @@ internal sealed class UnityScene
 	public SerializedFile File { get; }
 	public Dictionary<long, Node> Nodes { get; } = [];
 	public Dictionary<long, Placement> Placements { get; } = [];
+	public HashSet<long> EnabledAnimators { get; } = [];
 	public Dictionary<long, ObjectRef> Animators { get; } = [];
 	public Dictionary<long, Hinge> Hinges { get; } = [];
 	public Dictionary<long, Body> Rigidbodies { get; } = [];
@@ -214,7 +215,8 @@ internal sealed class UnityScene
 					break;
 				case UnityClass.Animator:
 					var animated = reader.Reference().Id;
-					reader.Skip( 16 ); // Enabled flag and avatar
+					if ( reader.ReadBoolean() ) EnabledAnimators.Add( animated );
+					reader.Skip( 15 ); // Alignment and avatar
 					Animators[animated] = reader.Reference();
 					break;
 				case UnityClass.MeshFilter:
@@ -350,7 +352,7 @@ internal sealed class UnityScene
 						ReadFingerprintRenderer( reader, entry );
 						break;
 					}
-					if ( !enabled || script is not ("DOTweenAnimation" or "Candlebra" or "HingeDoor" or "SlideDoor" or "Drawer" or "InteractEffects" or "Toilet" or "FuseBox" or "GarageDoorAnimator" or
+					if ( !enabled || script is not ("FixedEventTrigger" or "DOTweenAnimation" or "Candlebra" or "HingeDoor" or "SlideDoor" or "Drawer" or "InteractEffects" or "Toilet" or "FuseBox" or "GarageDoorAnimator" or
 						"ClothDoor" or "LightSwitch" or "LightSource" or "Noise" or "InteractEffects2" or "HouseAmbientSoundController" or
 						"RandomAudioClip" or "InteractEffectsAudioController" or "PlayOneshotAudioByTime" or "EnvironmentEffects" or
 						"VolumetricFog" or "FogVoid" or "FogPointLight" or "AzureSkyRenderController" or "AzureEnvironmentController" or "AzureWeatherController" or "AzureTimeController" or "AudioGroupOverride" or "LevelRoom" or "RandomWeather" or "WeatherObject" or "FogManager" or "AzureEffectsController") ) break;

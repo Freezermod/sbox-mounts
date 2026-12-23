@@ -27,6 +27,7 @@ internal sealed partial class PhasmophobiaScene
 
 		void PrepareFixtureAnimations()
 		{
+			var reveals = ReadReveals();
 			foreach ( var (id, reference) in scene.Animators )
 			{
 				var group = WeatherModelGroup( id );
@@ -36,7 +37,10 @@ internal sealed partial class PhasmophobiaScene
 				var vise = node.Name.StartsWith( "Lighthouse-Maintenance-Room-Vice", StringComparison.Ordinal );
 				var controlId = train ? FindTrainControl( id ) : id;
 				var control = controls.GetValueOrDefault( controlId );
-				if ( (!group.IsValid() && !control.IsValid()) || Content.Resolve( scene.File, reference, UnityClass.AnimatorController ) is not { } controller ) continue;
+				var triggered = !control.IsValid() && !group.IsValid() && reveals.ContainsKey( id );
+				var ambient = !triggered && !control.IsValid() && scene.EnabledAnimators.Contains( id ) &&
+					objects.Role( id ) == ObjectRole.World && objects.MovableOwner( id ) == 0;
+				if ( (!triggered && !ambient && !control.IsValid()) || Content.Resolve( scene.File, reference, UnityClass.AnimatorController ) is not { } controller ) continue;
 
 				var clipName = train ? "TRAIN_EXPORT_ARMATURE|Action" : vise ? "Vice TGL" : node.Name;
 				UnityTransformAnimation closing = null;
@@ -44,16 +48,36 @@ internal sealed partial class PhasmophobiaScene
 				try
 				{
 					using var reader = controller.File.Open();
-					if ( group.IsValid() )
+					if ( ambient )
 					{
-						// Ambient weather controllers have one looping transform clip.
+						// A single clip can still be gated by a second idle state.
+						// Only autoplay one-layer, one-state controllers without transitions.
 						var entry = controller.Entry;
-						if ( entry.Size < 32 ) continue;
+						if ( entry.Size < 96 ) continue;
+						reader.At( entry );
+						reader.SkipBlob();
+						reader.Skip( 4 ); // Controller size
+						if ( reader.ReadInt32() != 1 ) continue;
+						reader.Skip( 40 ); // Unity 6 layer
+						if ( reader.ReadInt32() != 1 || reader.ReadInt32() != 1 || reader.ReadInt32() != 0 ) continue;
 						reader.BaseStream.Position = entry.Offset + entry.Size - 32;
 						if ( reader.ReadInt32() != 1 ||
 							Content.Resolve( controller.File, reader.Reference(), UnityClass.AnimationClip ) is not { } motion ) continue;
 						clip = UnityTransformAnimation.Read( motion );
 						if ( !clip.Loop ) continue;
+					}
+					else if ( triggered )
+					{
+						var entry = controller.Entry;
+						if ( entry.Size < 44 ) continue;
+						reader.BaseStream.Position = entry.Offset + entry.Size - 44;
+						if ( reader.ReadInt32() != 2 ||
+							Content.Resolve( controller.File, reader.Reference(), UnityClass.AnimationClip ) is not { } first ||
+							Content.Resolve( controller.File, reader.Reference(), UnityClass.AnimationClip ) is not { } second ) continue;
+						clip = UnityTransformAnimation.Read( first );
+						closing = UnityTransformAnimation.Read( second );
+						if ( clip.Loop == closing.Loop ) continue;
+						if ( clip.Loop ) (clip, closing) = (closing, clip);
 					}
 					else if ( !train && !vise )
 					{
@@ -107,16 +131,17 @@ internal sealed partial class PhasmophobiaScene
 				if ( reverse != null && !bindings.Keys.ToHashSet().SetEquals( reverse.Keys ) ) continue;
 				var animation = new GameObject( group ?? root, false, $"{node.Name} animation" );
 				var player = animation.AddComponent<MountedFixtureAnimation>();
+				if ( triggered ) BindReveal( player, reveals[id] );
 				player.Control = control;
 				player.Duration = train ? clip.Duration * (clip.Intervals + 1) / clip.Intervals : clip.Duration;
-				player.Autoplay = group.IsValid();
+				player.Autoplay = ambient;
 				player.Loop = train || player.Autoplay;
 				player.CloseDuration = closing?.Duration ?? 0;
 				var rig = new Rig( player, clip, bindings, reverse is null ? null : new Rig( player, closing, reverse ) );
 				foreach ( var animated in bindings.Keys ) rigs[animated] = rig;
 				animation.Enabled = true;
 
-				if ( train )
+				if ( train && control.IsValid() )
 				{
 					var engine = bindings.Keys.FirstOrDefault( bone => scene.Nodes[bone].Name == "center_bogey" );
 					if ( engine != 0 )
@@ -281,7 +306,12 @@ public sealed class MountedFixtureAnimation : Component
 	[Property] public MountedInteraction Control { get; set; }
 	[Property] public float Duration { get; set; }
 	[Property] public float CloseDuration { get; set; }
+	[Property] public GameObject RevealVolume { get; set; }
+	[Property] public Vector3 HalfSize { get; set; }
+	[Property] public MountedParticles StopEmitter { get; set; }
+	bool revealed, floating;
 	internal bool Closing => CloseDuration > 0 && Control.IsValid() && Control.Running;
+	internal bool SecondTrack => floating || Closing;
 	[Property] public bool Autoplay { get; set; }
 	[Property] public bool Loop { get; set; }
 	internal float Progress { get; private set; }
@@ -289,6 +319,32 @@ public sealed class MountedFixtureAnimation : Component
 	protected override void OnUpdate()
 	{
 		if ( Duration <= 0 ) return;
+		if ( RevealVolume.IsValid() )
+		{
+			if ( !revealed )
+			{
+				if ( !Scene.Camera.IsValid() ) return;
+				// Approximate the local viewer's body with the camera-to-feet segment.
+				var eye = RevealVolume.WorldTransform.PointToLocal( Scene.Camera.WorldPosition );
+				if ( Math.Abs( eye.x ) > HalfSize.x || Math.Abs( eye.y ) > HalfSize.y ||
+					eye.z < -HalfSize.z || eye.z > HalfSize.z + 1.6f * UnityCoordinates.UnitsPerMeter ) return;
+				revealed = true;
+				if ( StopEmitter.IsValid() ) StopEmitter.Enabled = false;
+			}
+			if ( CloseDuration <= 0 ) return;
+			var elapsed = Time.Delta;
+			if ( !floating )
+			{
+				elapsed += Progress * Duration;
+				Progress = elapsed / Duration;
+				if ( Progress < 1 ) return;
+				elapsed -= Duration;
+				floating = true;
+				Progress = 0;
+			}
+			Progress = (Progress + elapsed / CloseDuration) % 1;
+			return;
+		}
 		if ( Autoplay )
 		{
 			Progress = (Progress + Time.Delta / Duration) % 1;
@@ -302,7 +358,7 @@ public sealed class MountedFixtureAnimation : Component
 			Math.Clamp( Progress + (Control.Running ? -step : step), 0, 1 );
 	}
 
-	protected override void OnEnabled() => Progress = Loop ? 0 : 1;
+	protected override void OnEnabled() => Progress = Loop || RevealVolume.IsValid() ? 0 : 1;
 }
 
 public sealed class MountedFixtureTrack : Component
@@ -313,6 +369,7 @@ public sealed class MountedFixtureTrack : Component
 	[Property] public Vector3[] ClosingPositions { get; set; } = [];
 	[Property] public Rotation[] ClosingRotations { get; set; } = [];
 	float last = -1;
+	bool second;
 
 	protected override void OnEnabled()
 	{
@@ -322,12 +379,13 @@ public sealed class MountedFixtureTrack : Component
 
 	protected override void OnUpdate()
 	{
-		if ( !Player.IsValid() || Positions.Length < 2 || Rotations.Length != Positions.Length || last == Player.Progress ) return;
+		if ( !Player.IsValid() || Positions.Length < 2 || Rotations.Length != Positions.Length ) return;
+		if ( last == Player.Progress && second == Player.SecondTrack ) return;
 		last = Player.Progress;
-		var closing = Player.Closing && ClosingPositions.Length >= 2 && ClosingRotations.Length == ClosingPositions.Length;
-		var positions = closing ? ClosingPositions : Positions;
-		var rotations = closing ? ClosingRotations : Rotations;
-		var frame = (closing ? 1 - last : last) * (positions.Length - 1);
+		second = Player.SecondTrack && ClosingPositions.Length >= 2 && ClosingRotations.Length == ClosingPositions.Length;
+		var positions = second ? ClosingPositions : Positions;
+		var rotations = second ? ClosingRotations : Rotations;
+		var frame = (second && Player.Closing ? 1 - last : last) * (positions.Length - 1);
 		var i = Math.Min( (int)frame, positions.Length - 2 );
 		LocalPosition = Vector3.Lerp( positions[i], positions[i + 1], frame - i );
 		LocalRotation = Rotation.Slerp( rotations[i], rotations[i + 1], frame - i );

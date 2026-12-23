@@ -69,8 +69,11 @@ public sealed class MountedWeather : Component, Component.ExecuteInEditor
 	{
 		// Azure stores heading in turns. Unity forward maps to +X and right to -Y.
 		var angle = (profile?.Scalar( "windDirection" ) ?? 0) * MathF.Tau;
+		// Wind loading varies with dynamic pressure. A light breeze should
+		// barely bend the foliage even when the wind zone is active.
+		var speed = Math.Clamp( profile?.Scalar( "windSpeed" ) ?? 0, 0, 1 );
 		wind = new Vector4( MathF.Cos( angle ), -MathF.Sin( angle ),
-			Math.Clamp( profile?.Scalar( "windSpeed" ) ?? 0, 0, 1 ), 1 / UnityCoordinates.UnitsPerMeter );
+			speed * speed, 1 / UnityCoordinates.UnitsPerMeter );
 		UpdateWind();
 		var active = 0;
 		if ( profile is not null && Sandbox.Mounting.Directory.Get( "phasmophobia" ) is PhasmophobiaMount mount &&
@@ -222,7 +225,11 @@ public sealed class MountedWeather : Component, Component.ExecuteInEditor
 		KeyLight.LocalRotation = Rotation.LookAt( -source );
 		KeyLight.LightColor = Tint( light / peak );
 		var gain = float.IsFinite( LightScale ) ? Math.Clamp( LightScale, 0, 6 ) : 1;
-		KeyLight.Intensity = profile.Scalar( "intensity" ) * peak * gain;
+		// The profile supplies the directional colour and atmospheric density
+		// separately. Use the same cloud extinction for sky and direct light.
+		var density = Math.Max( 0, profile.Scalar( "dynamicCloudsDensity" ) );
+		var transmission = MathF.Exp( -density );
+		KeyLight.Intensity = profile.Scalar( "intensity" ) * peak * gain * transmission;
 
 		var scatter = Rgb( profile.Color( "rayleighColor" ) ) * profile.Scalar( "rayleigh" );
 		var haze = Rgb( profile.Color( "mieColor" ) ) * profile.Scalar( "mie" );
@@ -230,10 +237,10 @@ public sealed class MountedWeather : Component, Component.ExecuteInEditor
 		var horizon = Rgb( profile.Fog ) + Rgb( profile.Color( "environmentEquatorColor" ) ) * 2 + haze * 0.03f;
 		// Ambient irradiance lights surfaces. Only atmospheric scattering lights the sky.
 		var zenith = scatter * 0.035f;
-		Ambient.Color = Tint( ambient + zenith * (0.15f * profile.Scalar( "environmentIntensity" )) );
+		Ambient.Color = Tint( (ambient + zenith * 0.15f) * profile.Scalar( "environmentIntensity" ) * transmission );
 
 		material.Set( "g_vWeather", new Vector4( 1, sun, moon, profile.Scalar( "starsIntensity" ) ) );
-		material.Set( "g_vWeatherLight", new Vector4( light / peak, profile.Scalar( "milkyWayIntensity" ) ) );
+		material.Set( "g_vWeatherLight", new Vector4( light, profile.Scalar( "milkyWayIntensity" ) ) );
 		material.Set( "g_vMoonDirection", new Vector4( source, 0 ) );
 		material.Set( "g_vSkyAmbient", new Vector4( zenith, 1 ) );
 		material.Set( "g_vWeatherHorizon", new Vector4( horizon, 1 ) );
@@ -241,7 +248,7 @@ public sealed class MountedWeather : Component, Component.ExecuteInEditor
 		var speed = profile.Scalar( "dynamicCloudsSpeed" ) * 0.1f;
 		material.Set( "g_vCloudMotion", new Vector4( MathF.Sin( direction ) * speed, -MathF.Cos( direction ) * speed,
 			profile.Scalar( "dynamicCloudsDensity" ), profile.Scalar( "dynamicCloudsAltitude" ) ) );
-		var cloudLight = (zenith + horizon) * 0.5f;
+		var cloudLight = (zenith + horizon) * (0.5f * transmission);
 		material.Set( "g_vCloudShade", new Vector4( Rgb( profile.Color( "dynamicCloudsColor1" ) ) * cloudLight, 1 ) );
 		material.Set( "g_vCloudLight", new Vector4( Rgb( profile.Color( "dynamicCloudsColor2" ) ) * cloudLight, 1 ) );
 

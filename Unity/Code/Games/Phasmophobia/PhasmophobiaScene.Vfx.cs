@@ -163,14 +163,23 @@ internal sealed partial class PhasmophobiaScene
 				var native = obj.AddComponent<ParticleEffect>();
 				var emitter = obj.AddComponent<MountedParticles>();
 				emitter.Effect = native;
+				if ( stopOnReveal.TryGetValue( source.Object, out var reveal ) ) reveal.StopEmitter = emitter;
 				emitter.Control = control;
 				if ( emitter.Control.IsValid() && stove )
 				{
-					var flame = obj.AddComponent<PointLight>();
-					var light = scene.Lights.Values.FirstOrDefault( x => scene.Parent( x.Object ) == source.Object );
+					var light = scene.Lights.Values.FirstOrDefault( x => x.Kind == 2 && scene.Parent( x.Object ) == source.Object );
+					var anchor = new GameObject( obj, true, "Flame light" );
+					if ( light.Object != 0 )
+						anchor.WorldPosition = UnityCoordinates.Position( scene.World( light.Object ).Matrix.Translation );
+					var flame = anchor.AddComponent<PointLight>();
 					flame.Radius = (light.Range > 0 ? light.Range : 0.76f) * UnityCoordinates.UnitsPerMeter;
 					flame.LightColor = light.Range > 0 ? LightTint( light.Color ) : new Color( 1, 0.33f, 0 );
-					flame.Intensity = light.Intensity > 0 ? light.Intensity : 0.88f;
+					// The usual one-metre attenuation clamp can exceed the entire
+					// radius of a flame. Keep inverse-square falloff over its outer half.
+					var clamp = Math.Clamp( flame.Radius * 0.5f / UnityCoordinates.UnitsPerMeter, 0.25f, 1 );
+					var falloff = LocalLightScale / (clamp * clamp);
+					flame.Attenuation = falloff;
+					flame.Intensity = (light.Intensity > 0 ? light.Intensity : 0.88f) * falloff;
 					flame.Shadows = light.Shadows;
 					// Tanglewood reuses this emitter for its blue kitchen hob.
 					if ( light.Color.Z > light.Color.X ) flameTint = light.Color;

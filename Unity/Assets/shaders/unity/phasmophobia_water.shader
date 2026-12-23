@@ -39,6 +39,8 @@ float4 g_vNormalUv < Default4( 1, 1, 0, 0 ); >;
 float4 g_vFoamUv < Default4( 1, 1, 0, 0 ); >;
 float4 g_vOptics < Default4( 1, 0, 0.04, 1 ); >;
 float4 g_vDepthFalloff < Default4( 1.6, -1.8, 1.4, -4 ); >;
+float4 g_vFlow < Default4( -0.03, 0, 0.04, 0.04 ); >;
+float4 g_vTransmission < Default4( 1, 1, 0, 0 ); >;
 float4 g_vAppearance < Default4( 1, 0, 0, 0 ); >;
 float4 g_vUnityImpact < Attribute( "UnityImpact" ); Default4( 0, 0, 0, 0 ); >;
 float g_flNormalAlpha < Default( 0 ); >;
@@ -57,8 +59,8 @@ float3 Ripple( float2 uv )
 {
 	Material m = Material::Init( i );
 	float2 uv = i.vTextureCoords.xy * g_vNormalUv.xy + g_vNormalUv.zw;
-	float3 a = Ripple( uv + g_flTime * float2( -0.03, 0 ) );
-	float3 b = Ripple( uv + g_flTime * float2( 0.04, 0.04 ) );
+	float3 a = Ripple( uv + g_flTime * g_vFlow.xy );
+	float3 b = Ripple( uv + g_flTime * g_vFlow.zw );
 	float3 wave = normalize( float3( a.xy * b.z + b.xy * a.z, a.z * b.z ) );
 	if ( g_vUnityImpact.z > 0 && g_vUnityImpact.w > 0 )
 	{
@@ -91,6 +93,18 @@ float3 Ripple( float2 uv )
 	ComputeDirectLighting( lighting, input );
 	CalculateIndirectLighting( lighting, input );
 	float3 water = m.Albedo * (lighting.vDiffuse.rgb + lighting.vIndirectDiffuse.rgb);
+	if ( g_vTransmission.z > 0 )
+	{
+		// Only the scattered portion of incident light returns as water colour.
+		// The framebuffer supplies the refracted bed, including submerged props.
+		float opacity = lerp( g_vTransmission.x, g_vTransmission.y, shallow );
+		float scatter = saturate( opacity * (1 - shallow) );
+		water *= scatter;
+		// Attenuate the view of the bed over the optical path. A constant
+		// blend would leave the bottom equally visible at every depth.
+		float path = metres / max( g_vDepthFalloff.x, 0.001 );
+		shallow = pow( max( 1 - opacity, 0.001 ), path );
+	}
 	float3 view = normalize( g_vCameraPositionWs - m.WorldPosition );
 	float specular = g_vAppearance.w > 0 ? 0.04 : max( 0.02, g_vOptics.z );
 	specular = saturate( lerp( specular, g_vAppearance.y, foam ) );
@@ -98,5 +112,8 @@ float3 Ripple( float2 uv )
 	float3 reflected = EnvMap::From( m.WorldPosition, m.ScreenPosition, m.Normal, m.Roughness.xx );
 	water += min( lighting.vSpecular.rgb, 4 ) + reflected * fresnel;
 	if ( g_bFogEnabled ) water = Fog::Apply( m.WorldPosition, m.ScreenPosition.xy, water );
-	return float4( lerp( water, bottom, shallow * (1 - fresnel) ), saturate( g_vAppearance.x ) );
+	float transmission = shallow * (1 - fresnel);
+	if ( g_vTransmission.z > 0 )
+		return float4( water + bottom * transmission, 1 );
+	return float4( lerp( water, bottom, transmission ), saturate( g_vAppearance.x ) );
 }

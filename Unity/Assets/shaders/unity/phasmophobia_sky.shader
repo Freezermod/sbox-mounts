@@ -70,6 +70,9 @@ float4 g_vCloudLight < Default4( 0, 0, 0, 0 ); >;
 	if ( weather )
 		color = lerp( g_vWeatherHorizon.rgb, ambient, sqrt( elevation ) );
 	color *= saturate( 1.0 + 0.9 * ray.z );
+	// Cloud extinction applies to the background and celestial bodies,
+	// not to light scattered by the clouds themselves.
+	float transmittance = weather ? exp( -max( 0, g_vCloudMotion.z ) ) : 1;
 
 	// Undo Unity's Y-up to Source's Z-up conversion for the starfield.
 	float4 stars = TexCube( g_tSkyTexture, float3( -ray.y, ray.z, ray.x ) );
@@ -104,6 +107,6 @@ float4 g_vCloudLight < Default4( 0, 0, 0, 0 ); >;
 		cover = smoothstep( 0.0, 0.26, noise + g_vCloudMotion.z - 1.13 );
 		cloud = lerp( g_vCloudShade.rgb, g_vCloudLight.rgb, saturate( detail + halo ) );
 	}
-	color = lerp( color, cloud, skyFade * cover * 0.94 );
+	color = lerp( color * transmittance, cloud, skyFade * cover * 0.94 );
 	return float4( Fog::ApplySky( input.world, input.position.xy, color, color ), 1 );
 }

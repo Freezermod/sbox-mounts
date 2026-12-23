@@ -519,3 +519,18 @@ public sealed class MountedLightPulse : Component
 		if ( Source.IsValid() ) Source.Intensity = BaseIntensity;
 	}
 }
+
+public sealed class MountedShadowBlend : Component
+{
+	[Property] public Light Source { get; set; }
+	[Property] public PointLight Fill { get; set; }
+	[Property] public float Ratio { get; set; }
+
+	protected override void OnUpdate()
+	{
+		if ( !Source.IsValid() || !Fill.IsValid() ) return;
+		if ( Fill.Enabled != Source.Enabled ) Fill.Enabled = Source.Enabled;
+		if ( Source.Enabled && Fill.Intensity != Source.Intensity * Ratio )
+			Fill.Intensity = Source.Intensity * Ratio;
+	}
+}

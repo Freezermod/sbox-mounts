@@ -75,7 +75,10 @@ public sealed class MountedParticles : Component
 
 	protected override void OnUpdate()
 	{
-		if ( Flame.IsValid() ) Flame.Enabled = Control.IsValid() && Control.ActiveEffect;
+		if ( !Flame.IsValid() ) return;
+		var burning = Control.IsValid() && Control.ActiveEffect;
+		if ( !burning && Flame.Enabled && Effect.IsValid() ) Effect.Clear();
+		Flame.Enabled = burning;
 	}
 
 	void Advance( float elapsed )

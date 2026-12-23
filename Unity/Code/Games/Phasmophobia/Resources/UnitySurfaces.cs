@@ -178,6 +178,17 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 			return material;
 		}
 		material.Set( "g_vDeep", deepTint );
+		if ( !basin && input.Floats.TryGetValue( "_WaterOpacity", out var opacity ) )
+		{
+			material.Set( "g_vTransmission", new Vector4( opacity, Value( "_WaterOpacityShoreline", opacity ), 1, 0 ) );
+			if ( Value( "_WaterHorizontalNormalEnable", 0 ) > 0 )
+			{
+				var speed = Value( "_WaterHorizontalNormalFlowSpeed", 0 ) * Value( "_WaterHorizontalNormalFlowStrength", 1 );
+				var u = speed / Math.Max( 1, Value( "_WaterHorizontalNormalTilingX", 1 ) );
+				var v = speed / Math.Max( 1, Value( "_WaterHorizontalNormalTilingY", 1 ) );
+				material.Set( "g_vFlow", new Vector4( -u, 0, u, v ) );
+			}
+		}
 		var foam = input.Textures.GetValueOrDefault( "_Foam" );
 		if ( content.Resolve( asset.File, foam.Texture, UnityClass.Texture2D ) is { } foamAsset &&
 			Texture( foamAsset ).Texture is { IsError: false } froth )
