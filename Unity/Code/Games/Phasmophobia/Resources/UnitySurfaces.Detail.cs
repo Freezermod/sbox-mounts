@@ -17,9 +17,15 @@ internal sealed partial class UnitySurfaces
 	}
 
 	Dictionary<Asset, int> textureSizes = [];
+	bool worldTextures;
+
+	// Cached world materials otherwise request the full streamed chain while
+	// their resident copy is uploading. Props can also be spawned independently.
+	int PreviewLimit( int limit ) => worldTextures ? Math.Min( limit, 256 ) : limit;
 
 	public void SelectDetail( UnityScene scene, PhasmophobiaObjects objects )
 	{
+		worldTextures = true;
 		if ( PhasmophobiaMount.StreamTextures ) return;
 		var limit = TextureLimit();
 		textureSizes = SurfaceDetail.Select( content, scene, objects, limit,
@@ -36,7 +42,7 @@ internal sealed partial class UnitySurfaces
 	}
 
 	readonly Dictionary<Texture, StreamedMap> streamed = [];
-	readonly Queue<Texture> pending = [];
+	readonly Queue<(Texture Texture, int Limit)> pending = [];
 	readonly Dictionary<Material, List<StreamedMap>> materialMaps = [];
 
 	internal bool HasStreamedMaps( Material material ) => materialMaps.ContainsKey( material );
@@ -47,23 +53,19 @@ internal sealed partial class UnitySurfaces
 		if ( !materialMaps.TryGetValue( material, out var maps ) ) return;
 		foreach ( var map in maps )
 		{
-			if ( resident.ContainsKey( map ) ) continue;
 			var texture = textures[map.Key].Texture;
 			if ( texture is null || !seen.Add( texture ) ) continue;
-			var width = texture.Width;
-			var height = texture.Height;
-			// A complete BC mip chain costs about 4/3 of its top level.
-			var divisor = map.Source.Header.Format is 10 or 26 ? 6 : 3;
-			while ( Math.Max( width, height ) > target || (long)width * height * 4 / divisor > budget )
+			var limit = Math.Min( requestedLimit, target );
+			while ( limit >= 256 && map.Mips.ByteCount( limit ) > budget ) limit /= 2;
+			var size = map.Mips.TopSize( limit );
+			if ( limit < 256 || size < 256 || size > limit ) continue;
+			if ( resident.TryGetValue( map, out var floor ) )
 			{
-				width >>= 1;
-				height >>= 1;
-				if ( Math.Max( width, height ) < 256 ) break;
+				if ( Math.Max( floor.Width, floor.Height ) >= size ) continue;
+				closeups[map] = size;
 			}
-			var size = Math.Max( width, height );
-			if ( size < 256 ) continue;
-			budget -= Math.Max( width, 1 ) * Math.Max( height, 1 ) * 4 / divisor;
-			result.Add( (texture, size) );
+			else result.Add( (texture, size) );
+			budget -= (int)map.Mips.ByteCount( limit );
 		}
 	}
 	int requestedLimit;
@@ -79,19 +81,21 @@ internal sealed partial class UnitySurfaces
 
 	// Scene files and prop models can outlive a map switch. Rebind the existing
 	// materials in small batches, keeping the previous texture on read failure.
-	internal bool UpdateResolution( int limit )
+	void PlanPreviews( Dictionary<StreamedMap, int> limits )
 	{
-		if ( limit != requestedLimit )
+		pending.Clear();
+		foreach ( var (texture, map) in streamed )
 		{
-			requestedLimit = limit;
-			pending.Clear();
-			foreach ( var (texture, map) in streamed )
-			{
-				if ( map.Mips.TopSize( limit ) != Math.Max( texture.Width, texture.Height ) ) pending.Enqueue( texture );
-			}
+			var limit = limits.ContainsKey( map ) ? PreviewLimit( requestedLimit ) : requestedLimit;
+			if ( map.Mips.TopSize( limit ) != Math.Max( texture.Width, texture.Height ) ) pending.Enqueue( (texture, limit) );
 		}
-		for ( var i = 0; i < 12 && pending.TryDequeue( out var previous ); i++ )
+	}
+
+	internal bool UpdateResolution()
+	{
+		for ( var i = 0; i < 12 && pending.TryDequeue( out var item ); i++ )
 		{
+			var (previous, limit) = item;
 			var map = streamed[previous];
 			try
 			{
@@ -116,6 +120,7 @@ internal sealed partial class UnitySurfaces
 	// separately registered resources keep their own material lifetimes.
 	public void ReleaseTextures()
 	{
+		ReleaseResidentMaps( owner );
 		foreach ( var entry in textures.Values ) entry.Texture?.Dispose();
 		textures.Clear();
 		streamed.Clear();

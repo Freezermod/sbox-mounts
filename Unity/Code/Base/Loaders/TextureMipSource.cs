@@ -54,6 +54,32 @@ internal sealed class TextureMipSource
 		return Math.Max( top.Width, top.Height );
 	}
 
+	public long ByteCount( int limit )
+	{
+		var last = levels[^1].Range;
+		return last.Offset + last.Size - levels[FirstLevel( limit )].Range.Offset;
+	}
+
+	// Unity stores largest first. Read only the selected tail, placing each
+	// level directly into s&box's smallest-first static upload buffer.
+	public Texture CreateResident( string name, int limit, string path, Func<string, Stream> open )
+	{
+		var first = FirstLevel( limit );
+		var top = levels[first];
+		var pixels = new byte[checked((int)ByteCount( limit ))];
+		using var stream = open( path );
+		payload.Validate( stream.Length, path );
+		var end = pixels.Length;
+		for ( var i = first; i < levels.Length; i++ )
+		{
+			var range = levels[i].Range;
+			end -= (int)range.Size;
+			range.Read( stream, pixels.AsSpan( end, (int)range.Size ), path );
+		}
+		return Texture.Create( top.Width, top.Height, format ).WithName( $"{name}/resident_{first}" )
+			.WithMips( levels.Length - first ).WithStaticUsage().WithData( pixels ).Finish();
+	}
+
 	int FirstLevel( int limit )
 	{
 		var first = 0;

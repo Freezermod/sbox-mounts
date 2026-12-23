@@ -13,39 +13,53 @@ public sealed class MountedTextureQuality : Component, Component.ExecuteInEditor
 	[ConVar( "phasmophobia_texture_prefetch", Help = "Request finer mips for nearby surfaces and props within this distance in metres (0 off, maximum 20)." )]
 	public static float Prefetch { get; set; } = 8;
 
-	[ConVar( "phasmophobia_texture_prefetch_mb", Help = "Approximate budget for nearby mip requests in MiB (0–512). The renderer manages actual residency." )]
+	[ConVar( "phasmophobia_texture_prefetch_mb", Help = "Extra compressed texture budget for close-ups and nearby streaming requests in MiB (0–512)." )]
 	public static int PrefetchMb { get; set; } = 128;
 
-	[ConVar( "phasmophobia_prop_resident_mb", Help = "Active map budget in MiB for small movable prop textures (0 streams all, maximum 128)." )]
-	public static int PropResidentMb { get; set; } = 64;
+	[ConVar( "phasmophobia_prop_resident_mb", Help = "Active map budget in MiB for movable prop textures (0 streams all, maximum 1024)." )]
+	public static int PropResidentMb { get; set; } = 320;
 
+	[ConVar( "phasmophobia_world_resident_mb", Help = "Active map budget in MiB for terrain and world textures (0 streams all, maximum 4096)." )]
+	public static int WorldResidentMb { get; set; } = 1024;
+
+	UnitySurfaces worldSurfaces;
 	UnitySurfaces propSurfaces;
 	readonly List<(Texture Texture, int Size)> requests = [];
 	TimeUntil nextCheck;
-	int appliedLimit;
 	float probeScale = -1;
 	Vector4 probeOptions;
 	bool resizing;
 
 	protected override void OnEnabled()
 	{
-		appliedLimit = 0;
 		probeScale = -1;
 		nextCheck = 0;
+	}
+
+	void ReleaseMaps()
+	{
+		worldSurfaces?.ReleaseResidentMaps( this );
+		worldSurfaces = null;
+		propSurfaces?.ReleaseResidentMaps( this );
+		propSurfaces = null;
 	}
 
 	protected override void OnDisabled()
 	{
 		requests.Clear();
-		propSurfaces?.ReleasePropMaps( this );
-		propSurfaces = null;
+		ReleaseMaps();
 	}
 
 	protected override void OnUpdate()
 	{
 		if ( string.IsNullOrEmpty( ScenePath ) ) return;
 		if ( nextCheck <= 0 || resizing ) Refresh();
-		if ( !resizing ) propSurfaces?.UploadPropMap( this );
+		if ( !resizing )
+		{
+			// Spread transfers over frames so old GPU allocations can retire.
+			worldSurfaces?.UploadResidentMaps( this, 16 * 1024 * 1024 );
+			propSurfaces?.UploadResidentMaps( this, 6 * 1024 * 1024 );
+		}
 		foreach ( var (texture, size) in requests )
 			if ( texture.IsValid() ) texture.MarkUsed( size );
 	}
@@ -57,8 +71,7 @@ public sealed class MountedTextureQuality : Component, Component.ExecuteInEditor
 		if ( Sandbox.Mounting.Directory.Get( "phasmophobia" )?.GetByPath( ScenePath ) is not PhasmophobiaScene scene )
 		{
 			requests.Clear();
-			propSurfaces?.ReleasePropMaps( this );
-			propSurfaces = null;
+			ReleaseMaps();
 			resizing = false;
 			return;
 		}
@@ -76,24 +89,23 @@ public sealed class MountedTextureQuality : Component, Component.ExecuteInEditor
 		}
 		var limit = UnitySurfaces.TextureLimit();
 		var props = Application.IsHeadless ? null : scene.MovableSurfaces;
-		if ( props != propSurfaces || appliedLimit != limit )
+		var world = Application.IsHeadless ? null : scene.WorldSurfaces;
+		if ( world != worldSurfaces || props != propSurfaces )
 		{
-			propSurfaces?.ReleasePropMaps( this );
+			ReleaseMaps();
+			worldSurfaces = world;
 			propSurfaces = props;
 		}
-		if ( appliedLimit != limit || resizing )
-		{
-			resizing = scene.UpdateResolution( limit );
-			appliedLimit = limit;
-			requests.Clear();
-			if ( resizing ) return;
-			refresh = true;
-		}
-		if ( !refresh ) return;
-		propSurfaces?.PreparePropMaps( this, Math.Clamp( PropResidentMb, 0, 128 ) * 1024 * 1024 );
+		worldSurfaces?.PrepareResidentMaps( this, limit, Math.Clamp( WorldResidentMb, 0, 4096 ) * 1024L * 1024 );
+		propSurfaces?.PrepareResidentMaps( this, limit, Math.Clamp( PropResidentMb, 0, 1024 ) * 1024L * 1024 );
+		resizing = worldSurfaces?.UpdateResolution() == true;
+		resizing |= propSurfaces?.UpdateResolution() == true;
 		requests.Clear();
-		if ( Application.IsHeadless || PrefetchMb <= 0 || !(Prefetch > 0) || Scene.Camera is not { } camera || !camera.IsValid() ) return;
-		scene.CollectMipRequests( Scene, camera, Math.Min( Prefetch, 20 ) * UnityCoordinates.UnitsPerMeter,
-			Math.Min( PrefetchMb, 512 ) * 1024 * 1024, requests );
+		if ( resizing ) return;
+		if ( !Application.IsHeadless && PrefetchMb > 0 && Prefetch > 0 && Scene.Camera is { } camera && camera.IsValid() )
+			scene.CollectMipRequests( Scene, camera, Math.Min( Prefetch, 20 ) * UnityCoordinates.UnitsPerMeter,
+				Math.Min( PrefetchMb, 512 ) * 1024 * 1024, requests );
+		worldSurfaces?.ApplyCloseups( this );
+		propSurfaces?.ApplyCloseups( this );
 	}
 }

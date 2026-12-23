@@ -614,7 +614,8 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 				{
 					try
 					{
-						texture = mips.CreateTexture( name, limit, source.Payload.Path, content.Open );
+						var preview = MountedTextureQuality.WorldResidentMb > 0 ? PreviewLimit( limit ) : limit;
+						texture = mips.CreateTexture( name, preview, source.Payload.Path, content.Open );
 						if ( texture is { IsError: false } ) streamed[texture] = new( key, source, mips, name );
 					}
 					catch ( IOException error )

@@ -76,11 +76,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 		MovableSurfaces?.UpdateReflections();
 	}
 
-	internal bool UpdateResolution( int limit )
-	{
-		var pending = surfaces?.UpdateResolution( limit ) == true;
-		return Host.PropSurfaces.GetValueOrDefault( level )?.UpdateResolution( limit ) == true || pending;
-	}
+	internal UnitySurfaces WorldSurfaces => surfaces;
 
 	protected override void OnSceneUnloaded()
 	{
