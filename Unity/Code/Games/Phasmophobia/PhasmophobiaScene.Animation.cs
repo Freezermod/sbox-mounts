@@ -25,6 +25,53 @@ internal sealed partial class PhasmophobiaScene
 		readonly Dictionary<long, long> boneOwners = [];
 		readonly Dictionary<long, FixtureBone> fixtureBones = [];
 
+		// Simple one-layer Unity controllers store a list of transitions per
+		// state followed by AnyState transitions. Ignore unsupported blend trees.
+		static (float Blend, bool Sequence) ReadTransitions( Asset controller )
+		{
+			using var r = controller.Open();
+			r.SkipBlob();
+			r.Skip( 4 );
+			if ( r.ReadInt32() != 1 ) return default;
+			r.Skip( 40 );
+			if ( r.ReadInt32() != 1 ) return default;
+			var states = r.ReadInt32();
+			if ( states is < 1 or > 3 ) return default;
+			float blend = 0;
+			var startsIdle = false;
+			var links = 0;
+			for ( var state = 0; state <= states; state++ )
+			{
+				var count = r.ReadInt32();
+				if ( count is < 0 or > 8 ) return default;
+				for ( var i = 0; i < count; i++ )
+				{
+					var conditions = r.ReadInt32();
+					if ( conditions is < 0 or > 8 ) return default;
+					r.Skip( conditions * 16 );
+					var destination = r.ReadInt32();
+					if ( destination < 0 || destination >= states ) return default;
+					r.Skip( 12 );
+					var duration = r.ReadSingle();
+					r.Skip( 9 ); // Offset, exit time, use exit time
+					var seconds = r.ReadBoolean();
+					r.Skip( 10 );
+					if ( states == 3 && destination == (state + 1) % states && state < states &&
+						(state == 2 ? conditions == 0 : conditions > 0) ) links |= 1 << state;
+					if ( conditions == 0 ) continue;
+					if ( seconds && duration is > 0 and <= 2 ) blend = duration;
+				}
+				if ( state == states ) break;
+				if ( r.ReadInt32() != 1 ) return default;
+				var motion = r.ReadInt32();
+				if ( motion is not (-1 or 0) ) return default;
+				if ( state == 0 ) startsIdle = motion == -1;
+				r.Skip( motion < 0 ? 48 : 116 );
+				if ( r.BaseStream.Position + 4 > controller.Entry.Offset + controller.Entry.Size ) return default;
+			}
+			return (blend, startsIdle && links == 7);
+		}
+
 		void PrepareFixtureAnimations()
 		{
 			var reveals = ReadReveals();
@@ -54,8 +101,10 @@ internal sealed partial class PhasmophobiaScene
 				var pulse = control.IsValid() && !control.Toggle;
 				UnityTransformAnimation closing = null;
 				UnityTransformAnimation clip;
+				var transitions = (Blend: 0f, Sequence: false);
 				try
 				{
+					if ( control.IsValid() ) transitions = ReadTransitions( controller );
 					using var reader = controller.File.Open();
 					if ( ambient )
 					{
@@ -124,7 +173,7 @@ internal sealed partial class PhasmophobiaScene
 							var secondName = Name( close );
 							// The first track plays when switched off, the second when switched on.
 							if ( secondName.Equals( firstName + " Close", StringComparison.OrdinalIgnoreCase ) ||
-								(control.Action == "Jukebox" && secondName.EndsWith( "finish playing", StringComparison.OrdinalIgnoreCase )) ||
+								transitions.Sequence ||
 								Pair( secondName, firstName ) ) (open, close) = (close, open);
 							else if ( !Pair( firstName, secondName ) ) continue;
 							clip = UnityTransformAnimation.Read( open );
@@ -162,7 +211,8 @@ internal sealed partial class PhasmophobiaScene
 				var join = player.Loop && !clip.EndsAtStart();
 				player.Duration = join ? clip.Duration * (clip.Intervals + 1) / clip.Intervals : clip.Duration;
 				player.CloseDuration = closing?.Duration ?? 0;
-				if ( pulse ) control.PulseDuration = Math.Max( control.PulseDuration, player.Duration );
+				player.BlendTime = transitions.Blend;
+				player.Sequence = transitions.Sequence && closing != null;
 				var rig = new Rig( player, clip, bindings, reverse is null ? null : new Rig( player, closing, reverse ) );
 				foreach ( var animated in bindings.Keys ) rigs[animated] = rig;
 				animation.Enabled = true;
@@ -339,6 +389,8 @@ public sealed class MountedFixtureAnimation : Component
 	[Property] public MountedParticles StopEmitter { get; set; }
 	bool revealed, floating;
 	internal bool Closing => CloseDuration > 0 && Control.IsValid() && Control.Running;
+	[Property] public float BlendTime { get; set; }
+	[Property] public bool Sequence { get; set; }
 	internal bool SecondTrack => floating || Closing;
 	[Property] public bool Autoplay { get; set; }
 	[Property] public bool Loop { get; set; }
@@ -379,9 +431,12 @@ public sealed class MountedFixtureAnimation : Component
 			return;
 		}
 		if ( !Control.IsValid() ) return;
-		if ( !Control.Toggle )
+		if ( !Control.Toggle || Sequence )
 		{
-			Progress = Math.Clamp( Control.SincePress / Duration, 0, 1 );
+			// Triggered clips always start at frame zero, even if the previous
+			// track was interrupted. Reversible toggles retain their phase.
+			Progress = Closing ? 1 - Math.Clamp( Control.SincePress / CloseDuration, 0, 1 ) :
+				Math.Clamp( Control.SincePress / Duration, 0, 1 );
 			return;
 		}
 		var step = Time.Delta / (Closing ? CloseDuration : Duration);
@@ -401,6 +456,10 @@ public sealed class MountedFixtureTrack : Component
 	[Property] public Vector3[] ClosingPositions { get; set; } = [];
 	[Property] public Rotation[] ClosingRotations { get; set; } = [];
 	float last = -1;
+	int trigger;
+	Vector3 fromPosition;
+	Rotation fromRotation;
+	bool blending;
 	bool second;
 
 	protected override void OnEnabled()
@@ -412,14 +471,31 @@ public sealed class MountedFixtureTrack : Component
 	protected override void OnUpdate()
 	{
 		if ( !Player.IsValid() || Positions.Length < 2 || Rotations.Length != Positions.Length ) return;
-		if ( last == Player.Progress && second == Player.SecondTrack ) return;
+		var control = Player.Control;
+		if ( control.IsValid() && trigger != control.Retrigger )
+		{
+			trigger = control.Retrigger;
+			blending = Player.BlendTime > 0 && last >= 0;
+			fromPosition = LocalPosition;
+			fromRotation = LocalRotation;
+		}
+		if ( !blending && last == Player.Progress && second == Player.SecondTrack ) return;
 		last = Player.Progress;
 		second = Player.SecondTrack && ClosingPositions.Length >= 2 && ClosingRotations.Length == ClosingPositions.Length;
 		var positions = second ? ClosingPositions : Positions;
 		var rotations = second ? ClosingRotations : Rotations;
 		var frame = (second && Player.Closing ? 1 - last : last) * (positions.Length - 1);
 		var i = Math.Min( (int)frame, positions.Length - 2 );
-		LocalPosition = Vector3.Lerp( positions[i], positions[i + 1], frame - i );
-		LocalRotation = Rotation.Slerp( rotations[i], rotations[i + 1], frame - i );
+		var position = Vector3.Lerp( positions[i], positions[i + 1], frame - i );
+		var rotation = Rotation.Slerp( rotations[i], rotations[i + 1], frame - i );
+		if ( blending && control.IsValid() )
+		{
+			var t = Math.Clamp( control.SincePress / Player.BlendTime, 0, 1 );
+			blending = t < 1;
+			position = Vector3.Lerp( fromPosition, position, t );
+			rotation = Rotation.Slerp( fromRotation, rotation, t );
+		}
+		LocalPosition = position;
+		LocalRotation = rotation;
 	}
 }

@@ -158,6 +158,7 @@ float4 g_vUnityTint < Default4( 1, 1, 1, 1 ); >;
 float4 g_vUnityUv < Default4( 1, 1, 0, 0 ); >;
 float g_flUnitySSR < Default( 0 ); >;
 float g_flUnityWorldTile < Default( 0 ); >;
+float g_flGrassTransmission < Default( 0 ); >;
 float g_flUnityPbrMode < Default( 0 ); >;
 float g_flNormalMode < Default( 0 ); >;
 float g_flNormalStrength < Default( 1 ); >;
@@ -265,7 +266,7 @@ float3 ProbeIrradiance( float3 position, float3 normal, float3 geometric )
 	// Unlayered ceilings can span an indoor and an outdoor probe row.
 	// Sample the row below the surface instead of blending through the roof.
 	if ( g_vUnityProbeOptions.y < 0 )
-		cell.y = lerp( cell.y, floor( cell.y ), smoothstep( 0.85, 0.99, -geometric.z ) );
+		cell.y = lerp( cell.y, floor( cell.y ), smoothstep( 0.06, 0.45, -geometric.z ) );
 	float3 uvw = (float3( tile ) + cell + 0.5) / float3( width, height, depth );
 	float3 irradiance = g_tUnityProbes.SampleLevel( g_sClamp, uvw, 0 ).rgb;
 	if ( g_vUnityProbeOptions.x > 0 )
@@ -286,7 +287,7 @@ float4 ShadeUnityLit( PixelInput i, Material m, float3 specularMap )
 	m.WorldPositionWithOffset = i.vPositionWithOffsetWs;
 	m.WorldPosition = i.vPositionWithOffsetWs + g_vHighPrecisionLightingOffsetWs.xyz;
 	m.ScreenPosition = i.vPositionSs;
-	if ( !i.face ) m.GeometricNormal = -m.GeometricNormal;
+	if ( !i.face && g_flGrassTransmission == 0 ) m.GeometricNormal = -m.GeometricNormal;
 	if ( DepthNormals::WantsDepthNormals() )
 		return DepthNormals::Output( m.Normal, m.Roughness, m.Opacity );
 
@@ -296,6 +297,7 @@ float4 ShadeUnityLit( PixelInput i, Material m, float3 specularMap )
 #endif
 	CombinerInput input = ShadingModelStandard::MaterialToCombinerInput( m );
 	unityNormal = m.Normal;
+	unityTransmission = g_flGrassTransmission;
 	unityView = normalize( g_vCameraPositionWs - m.WorldPosition );
 	// Unity smoothness is perceptual. Square its complement for the GGX width.
 	unityAlpha = max( 0.0078125, m.Roughness * m.Roughness );
@@ -431,6 +433,19 @@ float4 ShadeUnityLit( PixelInput i, Material m, float3 specularMap )
 		color.rgb = lerp( color.rgb, dyed, mask );
 	}
 	m.Albedo = color.rgb;
+#if S_UNITY_LIT
+	// Thin grass cards use the same upward-biased lighting on both faces.
+	// Skip the opaque surface's normal, gloss and occlusion map samples.
+	if ( g_flGrassTransmission > 0 )
+	{
+		m.GeometricNormal = m.Normal = normalize( float3( i.vNormalWs.xy * 0.25, 1 ) );
+		m.Roughness = 1;
+		m.Opacity = 1;
+		m.WorldTangentU = i.vTangentUWs;
+		m.WorldTangentV = i.vTangentVWs;
+		return ShadeUnityLit( i, m, 0 );
+	}
+#endif
 	m.GeometricNormal = m.Normal = normalize( i.vNormalWs );
 	if ( g_flNormalMode > 0 )
 	{

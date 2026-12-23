@@ -340,7 +340,10 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 		// shadow face. Keep floors and opaque vegetation in the caster set.
 		if ( input.Name.Contains( "Grass", StringComparison.OrdinalIgnoreCase ) &&
 			values.GetValueOrDefault( "_Cull", 2 ) == 0 && material.GetFeature( "F_ALPHA_TEST" ) != 0 )
+		{
 			grassCards.Add( material );
+			material.Set( "g_flGrassTransmission", Math.Clamp( values.GetValueOrDefault( "_TransShadow", 0.5f ), 0, 1 ) );
+		}
 		if ( !values.ContainsKey( "_EnableWind" ) && !values.ContainsKey( "_WindQuality" ) &&
 			!values.ContainsKey( "_WindStrength" ) && !values.ContainsKey( "_WindEnable" ) &&
 			!values.ContainsKey( "_WindColorThreshold" ) && !values.ContainsKey( "_WindEnableType" ) ) return;

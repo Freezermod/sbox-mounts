@@ -46,6 +46,7 @@ internal sealed partial class PhasmophobiaScene
 				var world = scene.World( id ).Matrix;
 				var movable = placedProps.TryGetValue( objects.MovableOwner( id ), out var obj );
 				var center = Vector3.Zero;
+				BoxCollider aimTarget = null;
 				if ( movable && input.Action is "Turn" or "Tilt" or "Swing" ) continue;
 				if ( !movable )
 				{
@@ -67,11 +68,13 @@ internal sealed partial class PhasmophobiaScene
 						}
 						box.Scale += Vector3.One * 0.35f;
 						center = box.Center;
+						if ( input.Action == "Honk" ) aimTarget = box;
 					}
 				}
 				if ( obj.GetComponent<MountedInteraction>().IsValid() ) continue;
 				var control = obj.AddComponent<MountedInteraction>();
 				control.Center = center;
+				control.AimTarget = aimTarget;
 				control.Action = input.Action;
 				control.Sequential = input.Sequential;
 				control.AccentSamples = input.Accent.Select( x => Path( x, false ) ).ToArray();

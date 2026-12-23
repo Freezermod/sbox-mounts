@@ -253,7 +253,7 @@ public sealed class MountedClothDoor : Component, Component.IPressable
 		settling = 0.7f;
 	}
 
-	sealed class ClothPanel
+	internal sealed class ClothPanel
 	{
 		readonly record struct Edge( int A, int B, float Length );
 		readonly MountedClothPanel data;
@@ -267,7 +267,9 @@ public sealed class MountedClothDoor : Component, Component.IPressable
 		readonly Vector3[] skinPose;
 		readonly List<Edge> edges = [];
 
-		public ClothPanel( MountedClothPanel panel, SceneWorld world )
+		public Vector3[] Positions => current;
+
+		public ClothPanel( MountedClothPanel panel, SceneWorld world, bool buildEdges = true )
 		{
 			data = panel;
 			current = new Vector3[panel.Rest.Length];
@@ -280,7 +282,7 @@ public sealed class MountedClothDoor : Component, Component.IPressable
 			drawVertices = new Vertex[draws.Length][];
 			skinPose = new Vector3[current.Length];
 			var seen = new HashSet<(int, int)>();
-			for ( var p = 0; p < draws.Length; p++ )
+			for ( var p = 0; buildEdges && p < draws.Length; p++ )
 			{
 				var surface = panel.Surfaces[p];
 				var indices = surface.Indices;
@@ -298,7 +300,7 @@ public sealed class MountedClothDoor : Component, Component.IPressable
 			// These meshes often model the lining as a second sheet sewn only at
 			// the perimeter. Keep the faces together when they fold over.
 			const float thickness = 0.015f * Resources.UnityCoordinates.UnitsPerMeter;
-			for ( var a = 0; a < current.Length; a++ )
+			for ( var a = 0; buildEdges && a < current.Length; a++ )
 			for ( var b = 0; b < a; b++ )
 				if ( (current[a] - current[b]).LengthSquared < thickness * thickness ) AddEdge( a, b );
 

@@ -6,6 +6,7 @@ static float3 unityNormal, unityView;
 static float unityAlpha, unityAlphaSquared;
 static float3 unityDiffuseLight = 0;
 static float3 unitySpecularLight = 0;
+static float unityTransmission = 0;
 static float unityLightWeight = 1;
 
 void SurfaceLightScale( float weight ) { unityLightWeight = weight; }
@@ -14,7 +15,8 @@ float3 SurfaceLightTotal() { return float3( 0, 0, 0 ); }
 
 void SurfaceLightHook( float3 direction, float3 color, float attenuation, float visibility, bool sun )
 {
-	float cosine = saturate( dot( unityNormal, direction ) );
+	float incidence = dot( unityNormal, direction );
+	float cosine = saturate( max( incidence, -incidence * unityTransmission ) );
 	float3 incident = color * (cosine * attenuation * visibility * unityLightWeight);
 	float3 sum = direction + unityView;
 	float3 halfway = sum * rsqrt( max( dot( sum, sum ), 1e-8 ) );

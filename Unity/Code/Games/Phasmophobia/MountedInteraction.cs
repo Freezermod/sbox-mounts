@@ -28,7 +28,9 @@ public sealed class MountedInteraction : Component, Component.IPressable
 	[Sync] public int Variant { get; set; }
 	[Property] public float StartDelay { get; set; }
 	[Property] public float StopDelay { get; set; }
-	[Property] public float PulseDuration { get; set; }
+	[Property] public BoxCollider AimTarget { get; set; }
+	internal int Retrigger { get; private set; }
+	SoundHandle sample, accentSound;
 	[Property] public float[] PlayTimes { get; set; } = [];
 	float nextPress, finishAt, startAt;
 	bool pendingPower;
@@ -39,21 +41,40 @@ public sealed class MountedInteraction : Component, Component.IPressable
 	SoundHandle sound;
 	bool started;
 	internal TimeSince SincePress { get; private set; } = 1000;
-	internal bool ActiveEffect => Running || SincePress < 0.8f;
+	internal bool ActiveEffect => Running || (!Toggle && SincePress < 0.8f);
+
+	// Compound player collision can surround a small interaction volume.
+	// Continue the original use ray through that shell to the local box.
+	bool AimedAt( IPressable.Event e )
+	{
+		if ( !AimTarget.IsValid() ) return true;
+		var aim = e.Ray;
+		if ( !aim.HasValue && e.Source is PlayerController player )
+			aim = new Ray( player.EyeTransform.Position, player.EyeTransform.Rotation.Forward );
+		if ( aim is not { } ray ) return false;
+		var half = AimTarget.Scale * 0.5f;
+		var origin = WorldTransform.PointToLocal( ray.Position ) - AimTarget.Center;
+		var direction = WorldRotation.Inverse * ray.Forward.Normal;
+		return new BBox( -half, half ).Trace( new Ray( origin, direction ), 128, out _ );
+	}
+
+	bool IPressable.CanPress( IPressable.Event e ) => AimedAt( e );
 
 	IPressable.Tooltip? IPressable.GetTooltip( IPressable.Event e )
 	{
-		var title = PlayTimes.Length > 0 ? Action : Toggle ? (Running ? "Turn off" : "Turn on") : Action;
+		if ( !AimedAt( e ) ) return null;
+		var title = Toggle ? (Running ? "Turn off" : "Turn on") : Action;
 		if ( Action == "Blind" ) title = Running ? "Lower blind" : "Raise blind";
 		else if ( Action == "Vise" ) title = Running ? "Loosen vise" : "Tighten vise";
 		else if ( Action == "Garage" ) title = Running ? "Close garage" : "Open garage";
 		else if ( Action is "Turn" or "Tilt" ) title = Running ? "Straighten" : Action;
-		else if ( PlayTimes.Length == 0 && Toggle && Action != "Use" ) title += " " + Action.ToLowerInvariant();
+		else if ( Toggle && Action != "Use" ) title += " " + Action.ToLowerInvariant();
 		return new( title, "touch_app", null );
 	}
 
 	bool IPressable.Press( IPressable.Event e )
 	{
+		if ( !AimedAt( e ) ) return false;
 		Use();
 		return true;
 	}
@@ -61,9 +82,9 @@ public sealed class MountedInteraction : Component, Component.IPressable
 	[Rpc.Host]
 	void Use()
 	{
-		if ( Time.Now < nextPress || pendingPower || finishAt > 0 ) return;
+		if ( Time.Now < nextPress || pendingPower ) return;
 		var delay = Running ? StopDelay : StartDelay;
-		nextPress = Time.Now + Math.Max( delay, Math.Max( PulseDuration, Action == "Flush" ? 3 : 0.2f ) );
+		nextPress = Time.Now + delay;
 		if ( PowerLever.IsValid() )
 		{
 			pendingPower = true;
@@ -76,11 +97,7 @@ public sealed class MountedInteraction : Component, Component.IPressable
 		{
 			if ( !Running && Loops.Length > 0 ) Variant = Random.Shared.Next( Loops.Length );
 			Running = !Running;
-			if ( Running && (uint)Variant < PlayTimes.Length )
-			{
-				finishAt = Time.Now + delay + PlayTimes[Variant];
-				nextPress = finishAt;
-			}
+			finishAt = Running && (uint)Variant < PlayTimes.Length ? Time.Now + delay + PlayTimes[Variant] : 0;
 		}
 		var on = !Toggle || Running;
 		var count = on || OffSamples.Length == 0 ? OnSamples.Length : OffSamples.Length;
@@ -93,14 +110,17 @@ public sealed class MountedInteraction : Component, Component.IPressable
 	[Rpc.Broadcast( NetFlags.HostOnly )]
 	void Play( bool on, int index, int accent )
 	{
-		if ( !Toggle ) SincePress = 0;
+		SincePress = 0;
+		Retrigger++;
 		if ( on ) startAt = Time.Now + StartDelay;
 		var samples = on || OffSamples.Length == 0 ? OnSamples : OffSamples;
 		var position = WorldTransform.PointToWorld( Center );
+		sample?.Stop();
+		accentSound?.Stop();
 		if ( (uint)index < samples.Length )
-			MountedAudio.Play( samples[index], position, 0.5f, 1, 1, Action == "Play" ? 750 : 450 );
+			sample = MountedAudio.Play( samples[index], position, 0.5f, 1, 1, Action == "Play" ? 750 : 450 );
 		if ( (uint)accent < AccentSamples.Length )
-			MountedAudio.Play( AccentSamples[accent], AudioAnchor.IsValid() ? AudioAnchor.WorldPosition : position, 0.55f, 1, 1, 650 );
+			accentSound = MountedAudio.Play( AccentSamples[accent], AudioAnchor.IsValid() ? AudioAnchor.WorldPosition : position, 0.55f, 1, 1, 650 );
 	}
 
 	protected override void OnUpdate()
@@ -152,7 +172,12 @@ public sealed class MountedInteraction : Component, Component.IPressable
 		}
 	}
 
-	protected override void OnDisabled() => Stop();
+	protected override void OnDisabled()
+	{
+		sample?.Stop();
+		accentSound?.Stop();
+		Stop();
+	}
 
 	void Stop()
 	{

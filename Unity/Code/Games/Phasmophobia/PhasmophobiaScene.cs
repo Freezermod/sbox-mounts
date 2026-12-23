@@ -498,10 +498,27 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 				}
 			}
 
-			foreach ( var (line, points, width, scale) in scene.Ribbons )
+			foreach ( var (line, sourcePoints, width, scale) in scene.Ribbons )
 			{
 				var (world, active) = scene.World( line.Object );
+				var points = sourcePoints;
 				if ( !active || objects.Role( line.Object ) != ObjectRole.World ) continue;
+				// A line can sit above the repeated meshes it attaches to.
+				// Use the parent collider to locate the top of each copy.
+				var support = scene.Parent( line.Object );
+				var anchor = scene.Colliders.FirstOrDefault( c => c.Object == support && c.Kind == UnityClass.BoxCollider );
+				if ( anchor.Size.Y > width && !anchor.Trigger )
+				{
+					var mesh = scene.Renderers().FirstOrDefault( x => x.Data.Object == support ).Mesh;
+					var seat = anchor.Center + NVector3.UnitY * (anchor.Size.Y * 0.5f - width * 0.4f);
+					points = points.ToArray();
+					foreach ( var copy in scene.Renderers().Where( x => x.Mesh == mesh ) )
+					{
+						var target = NVector3.Transform( seat, scene.World( copy.Data.Object ).Matrix );
+						for ( var j = 0; j < points.Length; j++ )
+							if ( NVector3.Distance( target, points[j] ) < width * 2 ) points[j] = target;
+					}
+				}
 				Cell( line.CastsShadows ? cells : nonCastingCells, world ).AddRibbon( RendererMaterial( line, 0 ), points, width, scale );
 			}
 

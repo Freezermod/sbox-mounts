@@ -65,7 +65,7 @@ public sealed class MountedCallBell : Component, Component.IPressable
 	[Property] public string[] Samples { get; set; } = [];
 	[Property] public GameObject Button { get; set; }
 	[Property] public Vector3 Rest { get; set; }
-	float nextRing;
+	SoundHandle ring;
 	float stroke = 1;
 
 	protected override void OnUpdate()
@@ -86,8 +86,6 @@ public sealed class MountedCallBell : Component, Component.IPressable
 	[Rpc.Host]
 	void Ring()
 	{
-		if ( Time.Now < nextRing ) return;
-		nextRing = Time.Now + 0.2f;
 		PlayRing();
 	}
 
@@ -95,7 +93,8 @@ public sealed class MountedCallBell : Component, Component.IPressable
 	void PlayRing()
 	{
 		stroke = 0;
-		MountedAudio.PlayVariant( Samples, WorldPosition, 0.6f, 500 );
+		ring?.Stop();
+		ring = MountedAudio.PlayVariant( Samples, WorldPosition, 0.6f, 500 );
 	}
 }
 

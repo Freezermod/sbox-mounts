@@ -60,19 +60,28 @@ internal sealed partial class PhasmophobiaScene
 				LocalPosition = UnityCoordinates.Position( NVector3.Transform( new NVector3( 0, top, 0 ), world ) ),
 				LocalRotation = UnityCoordinates.Orientation( rotation )
 			};
-			var strands = new GameObject[strips.Count];
-			var material = RendererMaterial( renderer, 0 );
-			for ( var i = 0; i < strips.Count; i++ )
+			var local = NMatrix.CreateTranslation( 0, -top, 0 ) * NMatrix.CreateScale( scale );
+			if ( ReadClothPanel( skin, scene.Cloth[renderer.Object], [], local ) is not { } panel )
 			{
-				var pivot = (bounds[i].Min + bounds[i].Max) * 0.5f;
-				pivot.Y = top;
-				var geometry = new UnityGeometry();
-				geometry.AddVisual( mesh, strips[i].ToArray(), material, NMatrix.CreateTranslation( -pivot ) * NMatrix.CreateScale( scale ), renderer.LightmapUv );
-				pivot.Y = 0;
-				strands[i] = new GameObject( group, true, "Strand" ) { LocalPosition = UnityCoordinates.Position( pivot * scale ) };
-				Attach( strands[i], geometry, $"cloth_{renderer.Id}_{i}", false );
+				group.Destroy();
+				return;
 			}
-			group.AddComponent<MountedStrandCurtain>().Strands = strands;
+			// Weld UV seams, then keep each cross-section together while the
+			// vertical links bend. The source mesh determines the resolution.
+			var links = new List<MountedStrandLink>();
+			foreach ( var strip in strips )
+			{
+				var parent = -1;
+				foreach ( var row in strip.Select( i => panel.VertexMap[i] ).Distinct()
+					.GroupBy( i => panel.Rest[i].z ).OrderByDescending( row => row.Key ) )
+				{
+					links.Add( new() { Parent = parent, Particles = row.ToArray() } );
+					parent = links.Count - 1;
+				}
+			}
+			var curtain = group.AddComponent<MountedStrandCurtain>();
+			curtain.Panel = panel;
+			curtain.Links = links.ToArray();
 			group.Enabled = true;
 		}
 
@@ -170,7 +179,7 @@ internal sealed partial class PhasmophobiaScene
 
 		MountedClothPanel ReadClothPanel( UnityScene.Skin skin, ObjectEntry cloth, long[] grabBones, NMatrix inverse )
 		{
-			if ( skin.Renderer.PartCount != 0 || skin.Bones.Length == 0 ||
+			if ( skin.Renderer.PartCount != 0 || (skin.Bones.Length == 0 && grabBones.Length > 0) ||
 				Content.Resolve( scene.File, skin.Mesh, UnityClass.Mesh ) is not { } asset ||
 				ReadMesh( asset ) is not { } mesh || mesh.BindPoses.Length != skin.Bones.Length || cloth.Size < 88 ) return null;
 
@@ -223,6 +232,11 @@ internal sealed partial class PhasmophobiaScene
 				weld.Add( position, particle );
 				vertexMap[v] = particle;
 
+				if ( bones.Length == 0 )
+				{
+					positions[particle] = UnityCoordinates.Position( NVector3.Transform( position, inverse ) );
+					continue;
+				}
 				var indices = mesh.BoneIndices?[v] ?? new System.Numerics.Vector4( mesh.RigidBones?[v] ?? 0, 0, 0, 0 );
 				var blend = mesh.BoneWeights?[v] ?? System.Numerics.Vector4.UnitX;
 				var skinned = NVector3.Zero;
@@ -239,7 +253,7 @@ internal sealed partial class PhasmophobiaScene
 				if ( maxDistances[particle] == 0 ) weights[particle] = weights[particle] >= 0.5f ? 1 : 0;
 			}
 
-			if ( weld.Count != count || !maxDistances.Any( value => value == 0 ) || !weights.Any( weight => weight > 0.5f ) ) return null;
+			if ( weld.Count != count || !maxDistances.Any( value => value == 0 ) || (bones.Length != 0 && !weights.Any( weight => weight > 0.5f )) ) return null;
 			var parts = new MountedClothSurface[mesh.Parts.Length];
 			var materials = new Material[parts.Length];
 			var template = new UnityGeometry();
