@@ -8,6 +8,9 @@ public sealed class MountedEquipment : BaseCombatWeapon
 	[ConVar( "phasmophobia_flashlight_self_shadow", Help = "Keep the local first-person body shadow while using a mounted light." )]
 	public static bool SelfShadow { get; set; }
 
+	[ConVar( "phasmophobia_flashlight_offset", Min = 0, Max = 1, Help = "First-person light origin from eye (0) to held emitter (1)." )]
+	public static float FlashlightOffset { get; set; } = 1;
+
 	[Property] public Vector3 Emitter { get; set; }
 	[Property] public Rotation Direction { get; set; }
 	[Property] public Light Beam { get; set; }
@@ -159,13 +162,23 @@ public sealed class MountedEquipment : BaseCombatWeapon
 		if ( !Beam.Enabled ) return;
 		var eye = Owner.EyeTransform;
 		var aim = AimRay;
-		// Keep the local spotlight coaxial with the view. Converging from the
-		// hand onto a ray hit makes the beam jump across depth discontinuities.
-		// Players opting into body shadows still need clearance in front.
 		if ( Beam is SpotLight && !IsProxy && !Owner.ThirdPerson && !SelfShadow )
 		{
-			Beam.WorldPosition = eye.Position;
-			Beam.WorldRotation = Rotation.LookAt( aim.Forward );
+			// Aim at a fixed distance so crossing a doorway never changes aim.
+			// Constrain only the origin when the overlay mesh crosses a wall.
+			var hand = Vector3.Zero;
+			if ( FlashlightOffset > 0 && ViewModel.IsValid() &&
+				ViewModel.GetComponent<BaseWeaponModel>()?.Renderer is { IsValid: true } model )
+				hand = eye.Rotation * model.LocalTransform.PointToWorld( Emitter ) * FlashlightOffset;
+			var origin = eye.Position;
+			if ( hand.LengthSquared > 0.001f )
+			{
+				var trace = Scene.Trace.FromTo( origin, origin + hand ).Radius( 2 )
+					.IgnoreGameObjectHierarchy( Owner.GameObject.Root ).Run();
+				if ( !trace.StartedSolid ) origin = trace.EndPosition;
+			}
+			Beam.WorldPosition = origin;
+			Beam.WorldRotation = Rotation.LookAt( aim.Forward * 120 - hand );
 			return;
 		}
 

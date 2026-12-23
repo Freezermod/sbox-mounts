@@ -63,6 +63,7 @@ public sealed class MountedTextureQuality : Component, Component.ExecuteInEditor
 			return;
 		}
 
+		if ( refresh ) scene.UpdateReflections();
 		var scale = MountedPostProcessing.Limit( PhasmophobiaMount.ProbeLighting );
 		if ( MountedWeather.WeatherProbes && GameObject.Components.TryGet<MountedWeather>( out var weather ) )
 			scale *= weather.ProbeScale;

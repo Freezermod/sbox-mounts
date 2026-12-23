@@ -53,7 +53,7 @@ public sealed class MountedDoorAudio : Component
 public sealed class MountedLight : Component
 {
 	[Property] public Light Source { get; set; }
-	[Sync] public bool IsOn { get; set; }
+	[Property, Sync] public bool IsOn { get; set; }
 
 	[Property] public MountedInteraction Breaker { get; set; }
 	internal bool Powered => IsOn && (!Breaker.IsValid() || Breaker.Running);

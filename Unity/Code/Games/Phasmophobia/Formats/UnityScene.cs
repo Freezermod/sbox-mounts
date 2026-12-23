@@ -23,6 +23,7 @@ internal sealed class UnityScene
 		NVector3 Center, float Radius = 0, float Height = 0, int Axis = 0 );
 	public readonly record struct Light( long Object, bool Enabled, int Kind, NVector4 Color, float Intensity, float Range, float Outer, float Inner, int ShadowMode, float ShadowStrength, float ShadowNear, ObjectRef Cookie )
 	{
+		public bool BakedOnly { get; init; }
 		public bool Shadows => ShadowMode != 0 && ShadowStrength > 0;
 	}
 	public readonly record struct Behaviour( long Object, string Type, byte[] Data )
@@ -353,7 +354,7 @@ internal sealed class UnityScene
 						ReadFingerprintRenderer( reader, entry );
 						break;
 					}
-					if ( !enabled || script is not ("ItemSpawner" or "PCSocket" or "TierSocket" or "FixedEventTrigger" or "DOTweenAnimation" or "Candlebra" or "HingeDoor" or "SlideDoor" or "Drawer" or "InteractEffects" or "Toilet" or "FuseBox" or "GarageDoorAnimator" or
+					if ( !enabled || script is not ("ItemSpawner" or "PCSocket" or "TierSocket" or "FixedEventTrigger" or "VolumetricLightBeamHD" or "DOTweenRotate" or "DOTweenAnimation" or "Candlebra" or "HingeDoor" or "SlideDoor" or "Drawer" or "InteractEffects" or "Toilet" or "FuseBox" or "GarageDoorAnimator" or
 						"ClothDoor" or "LightSwitch" or "LightSource" or "Noise" or "InteractEffects2" or "HouseAmbientSoundController" or
 						"RandomAudioClip" or "InteractEffectsAudioController" or "PlayOneshotAudioByTime" or "EnvironmentEffects" or
 						"VolumetricFog" or "FogVoid" or "FogPointLight" or "AzureSkyRenderController" or "AzureEnvironmentController" or "AzureWeatherController" or "AzureTimeController" or "AudioGroupOverride" or "LevelRoom" or "RandomWeather" or "WeatherObject" or "FogManager" or "AzureEffectsController") ) break;
@@ -741,7 +742,15 @@ internal sealed class UnityScene
 			reader.Skip( 68 ); // Culling matrix and override
 			cookie = reader.Reference();
 		}
-		return new( owner, enabled, kind, color, intensity, range, outer, inner, shadows, strength, near, cookie );
+		// Unity 6 Light.m_Lightmapping follows the baking output, flare,
+		// render mode, culling mask and rendering layer mask.
+		var bakedOnly = false;
+		if ( entry.Size == 272 )
+		{
+			reader.Skip( kind == 0 ? 48 : 128 );
+			bakedOnly = reader.ReadInt32() == 2;
+		}
+		return new( owner, enabled, kind, color, intensity, range, outer, inner, shadows, strength, near, cookie ) { BakedOnly = bakedOnly };
 	}
 
 	void ReadLods( UnityReader reader )

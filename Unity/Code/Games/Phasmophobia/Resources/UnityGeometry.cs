@@ -60,6 +60,25 @@ internal sealed class UnityGeometry
 	string roundSurface;
 	string terrainSurface;
 
+	public void AddVolume( Material material, Vector3 center, Vector3 half )
+	{
+		var surface = new Surface( material );
+		surfaces.Add( material, surface );
+		foreach ( var normal in new[] { Vector3.Forward, Vector3.Backward, Vector3.Left, Vector3.Right, Vector3.Up, Vector3.Down } )
+		{
+			var tangent = normal.z == 0 ? Vector3.Up : Vector3.Left;
+			var bitangent = Vector3.Cross( normal, tangent );
+			var i = surface.Vertices.Count;
+			foreach ( var corner in new[] { -tangent - bitangent, tangent - bitangent, tangent + bitangent, bitangent - tangent } )
+				surface.Vertices.Add( new MapVertex
+				{
+					Position = center + (normal + corner) * half,
+					Normal = normal, Tangent = new Vector4( tangent, 1 ), Color = Color.White
+				} );
+			surface.Indices.AddRange( [i, i + 1, i + 2, i, i + 2, i + 3] );
+		}
+	}
+
 	byte SurfaceIndex( string name )
 	{
 		var index = physicsSurfaces.IndexOf( name );

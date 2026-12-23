@@ -114,6 +114,8 @@ internal sealed record PhasmophobiaParticles( UnityParticles.Source Source, Unit
 				!material.Textures.TryGetValue( "_ParticleMask", out image ) ) continue;
 			if ( content.Resolve( asset.File, image.Texture, UnityClass.Texture2D ) is not { } texture ) continue;
 			var tint = material.Colors.GetValueOrDefault( hasBaseMap ? "_BaseColor" : "_TintColor", NVector4.One );
+			var lit = content.Resolve( asset.File, material.Shader, UnityClass.Shader ) is { } shader &&
+				content.ShaderName( shader ) is "Universal Render Pipeline/Particles/Lit" or "Universal Render Pipeline/Particles/Simple Lit";
 			var blend = material.Floats.GetValueOrDefault( "_Blend" );
 			var emission = material.Keywords.Contains( "_EMISSION" ) && material.Colors.TryGetValue( "_EmissionColor", out var emissive )
 				? emissive : NVector4.Zero;
@@ -122,10 +124,11 @@ internal sealed record PhasmophobiaParticles( UnityParticles.Source Source, Unit
 			{
 				tint = new NVector4( emission.X, emission.Y, emission.Z, tint.W );
 				additive = true;
+				lit = false;
 			}
 			var feather = material.Keywords.Contains( "_SOFTPARTICLES_ON" )
 				? material.Floats.GetValueOrDefault( "_SoftParticlesFarFadeDistance", 0.3f ) : 0;
-			return new( source, draw, texture, tint, additive, false, feather );
+			return new( source, draw, texture, tint, additive, lit, feather );
 		}
 		return null;
 	}
@@ -238,8 +241,8 @@ internal sealed partial class PhasmophobiaScene
 					Time = burst.Time, Count = ParticleValue( burst.Count ), Cycles = burst.Cycles,
 					Interval = burst.Interval, Chance = burst.Chance
 				} ).ToArray();
-				emitter.Turbulence = UnityCoordinates.Size( source.Turbulence ) * 1.5f;
-				emitter.NoiseFrequency = Math.Clamp( source.Frequency, 0.1f, 5 );
+				emitter.Turbulence = UnityCoordinates.Size( source.Turbulence );
+				emitter.NoiseFrequency = Math.Clamp( source.Frequency, 0.1f, 15 );
 
 				if ( instance.Texture is { } texture )
 				{
@@ -291,7 +294,6 @@ internal sealed partial class PhasmophobiaScene
 					emitter.SpriteRenderer.Additive = fireflies;
 					native.InitialScale = ParticleValue( source.StartSize, UnityCoordinates.UnitsPerMeter * (fireflies ? 2.4f : 1.4f) );
 					native.Tint = fireflies ? new Color( instance.Tint.X * 4, instance.Tint.Y * 4, instance.Tint.Z * 4 ) : new Color( 0.18f, 0.15f, 0.12f );
-					emitter.Turbulence *= MathF.Tau * emitter.NoiseFrequency * 0.5f;
 					if ( fireflies ) AddFireflyLights( obj, source, native );
 				}
 				if ( sink && streams.TryGetValue( source.Object, out var tap ) )
@@ -299,17 +301,19 @@ internal sealed partial class PhasmophobiaScene
 					obj.WorldPosition = tap.Start;
 					var speed = TapSpeed( source ) * UnityCoordinates.UnitsPerMeter;
 					native.InitialVelocity = Vector3.Down * speed;
-					native.InitialScale = new ParticleFloat( 0.48f, 0.68f );
+					// Scripts initialize the zero-size water sprite. Use the nozzle
+					// footprint and span successive emissions along the flow.
+					var width = source.Shape.Radius * Math.Max( source.Shape.Scale.X, source.Shape.Scale.Z ) * UnityCoordinates.UnitsPerMeter;
+					native.InitialScale = source.StartSize.Max > 0 ? native.InitialScale : Math.Max( 0.1f, width * 2 );
 					native.Scale = 1;
 					native.Gradient = Color.White;
 					native.Lifetime = tap.Duration;
 					native.Tint = new Color( 0.72f, 0.84f, 0.93f, 0.9f );
-					emitter.Rate = 185;
 					emitter.Speed = 0;
 					if ( emitter.SpriteRenderer.IsValid() )
 					{
 						emitter.SpriteRenderer.FaceVelocity = true;
-						emitter.SpriteRenderer.StretchTime = 0.023f;
+						emitter.SpriteRenderer.StretchTime = 1 / Math.Max( 1, source.Rate.Mean );
 						emitter.SpriteRenderer.Additive = false;
 						emitter.SpriteRenderer.DepthFeather = 0.08f;
 					}
@@ -322,9 +326,7 @@ internal sealed partial class PhasmophobiaScene
 				{
 					obj.WorldPosition = flow.Start;
 					obj.WorldRotation = Rotation.LookAt( flow.Direction );
-					AddShowerTrails( obj );
 					// Keep the original Rain_c spray and size-over-life curve.
-					emitter.Rate = ParticleValue( source.Rate, 1.5f );
 					native.InitialScale = ParticleValue( source.StartSize, UnityCoordinates.UnitsPerMeter * 0.48f );
 					if ( emitter.SpriteRenderer.IsValid() ) emitter.SpriteRenderer.FaceVelocity = true;
 					emitter.Radius = flow.Radius * UnityCoordinates.UnitsPerMeter;

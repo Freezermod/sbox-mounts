@@ -171,11 +171,17 @@ public sealed class MountedParticles : Component
 
 	void Drift( Particle particle, float _ )
 	{
-		var phase = particle.Age * NoiseFrequency * MathF.Tau;
-		var offset = particle.Rand( 791, 100 ) * MathF.Tau;
-		var direction = new Vector3( MathF.Sin( phase + offset ), MathF.Sin( 1.16f * phase + 3 * offset ),
-			MathF.Sin( 0.81f * phase - 2 * offset ) );
-		particle.Position += direction * Turbulence * noiseTime;
+		// Noise strength is displacement in metres. Integrating it as
+		// velocity made high-frequency emitters almost stationary.
+		var seed = particle.Rand( 791, 100 ) * MathF.Tau;
+		Vector3 Offset( float age )
+		{
+			var phase = age * NoiseFrequency * MathF.Tau;
+			return new Vector3( MathF.Sin( phase + seed ), MathF.Sin( 1.16f * phase + 3 * seed ),
+				MathF.Sin( 0.81f * phase - 2 * seed ) );
+		}
+		var age = particle.Age;
+		particle.Position += (Offset( age ) - Offset( Math.Max( 0, age - noiseTime ) )) * Turbulence;
 	}
 
 	static float Fraction() => Random.Shared.NextSingle() - 0.5f;

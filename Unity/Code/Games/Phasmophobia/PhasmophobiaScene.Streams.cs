@@ -161,23 +161,6 @@ internal sealed partial class PhasmophobiaScene
 			}
 		}
 
-		// Use short, faint streaks behind the spray to keep the shower cone readable.
-		static void AddShowerTrails( GameObject obj )
-		{
-			var trail = obj.AddComponent<ParticleTrailRenderer>();
-			trail.PointDistance = 0.35f;
-			trail.MaxPoints = 8;
-			trail.LifeTime = 0.045f;
-			trail.TintFromParticle = false;
-			trail.ScaleFromParticle = false;
-			trail.CastShadows = false;
-			trail.Opaque = true;
-			var width = UnityCoordinates.UnitsPerMeter * 0.0028f;
-			trail.Width = new Curve( new Curve.Frame( 0, width ), new Curve.Frame( 1, width * 0.3f ) );
-			trail.Color = new Gradient(
-				new Gradient.ColorFrame( 0, new Color( 0.31f, 0.38f, 0.43f, 1 ) ),
-				new Gradient.ColorFrame( 1, new Color( 0.18f, 0.235f, 0.28f, 1 ) ) );
-		}
 	}
 }
 
@@ -204,6 +187,9 @@ public sealed class MountedTapStream : Component
 		return true;
 	}
 
+	[ConVar( "phasmophobia_sink_fill_seconds", Help = "Seconds to fill an empty sink while the tap runs (1–120)." )]
+	public static float FillSeconds { get; set; } = 8;
+
 	float fill;
 	bool flowing;
 
@@ -213,7 +199,7 @@ public sealed class MountedTapStream : Component
 		if ( !Surface.IsValid() || (running == flowing && (!running || fill >= 1)) ) return;
 		flowing = running;
 		// A closed tap stops the waves but leaves the plug in place.
-		if ( running ) fill = Math.Min( fill + Time.Delta / 8, 1 );
+		if ( running ) fill = Math.Min( fill + Time.Delta / (float.IsFinite( FillSeconds ) ? Math.Clamp( FillSeconds, 1, 120 ) : 8), 1 );
 		Surface.Enabled = fill > 0;
 		Surface.LocalPosition = Rest + Travel * fill;
 		var impact = Spray.IsValid() ? WorldPosition : Surface.WorldPosition;

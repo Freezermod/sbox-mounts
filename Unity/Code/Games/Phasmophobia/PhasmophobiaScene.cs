@@ -70,6 +70,12 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 		Host.PropSurfaces.GetValueOrDefault( level )?.SetProbeLighting( scale, options );
 	}
 
+	internal void UpdateReflections()
+	{
+		surfaces?.UpdateReflections();
+		MovableSurfaces?.UpdateReflections();
+	}
+
 	internal bool UpdateResolution( int limit )
 	{
 		var pending = surfaces?.UpdateResolution( limit ) == true;
@@ -691,6 +697,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 						glowing.Add( renderer.Object );
 			}
 			var fogLights = ReadFogLights();
+			var beams = scene.Behaviours.Values.Where( x => x.Type == "VolumetricLightBeamHD" ).ToLookup( x => x.Object );
 			foreach ( var (id, input) in scene.Lights )
 			{
 				var (world, active) = scene.World( input.Object );
@@ -727,11 +734,14 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 				if ( weatherLight ) BindWeather( lamp, mask );
 				// Keep the authored shadow flag as the camera moves. The renderer
 				// budgets and caches local maps based on their size in each view.
-				light.Shadows = input.Shadows;
-				RegisterShadowPlane( light, input );
+				// The proxy for an inactive, baked-only emissive fixture supplies
+				// diffuse spill. Realtime shadows here imprint moving grass on it.
+				var bakedProxy = independent && !input.Enabled && input.BakedOnly;
+				light.Shadows = input.Shadows && !bakedProxy;
+				if ( light.Shadows ) RegisterShadowPlane( light, input );
 				// A zero hardness selects the default kernel width. Positive values
 				// below one widen it for fixtures authored with soft shadows.
-				if ( input.Shadows && input.Kind != 1 )
+				if ( light.Shadows && input.Kind != 1 )
 					light.ShadowHardness = input.ShadowMode == 1 ? 1f : 0.45f;
 				// Unity serializes inspector colours in sRGB. SceneLight consumes linear RGB.
 				light.LightColor = LightTint( input.Color );
@@ -744,7 +754,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 				light.Intensity = input.Intensity * (input.Kind == 1 ? 1 : scale);
 				// Unity blends shadow visibility with full light. Split the energy
 				// only for partially shadowed point lights. Both follow the same switch.
-				if ( light is PointLight pointSource && input.Shadows && input.ShadowStrength < 0.999f )
+				if ( light is PointLight pointSource && light.Shadows && input.ShadowStrength < 0.999f )
 				{
 					var fill = Point( new GameObject( lamp, true, "Shadow fill" ), radius );
 					fill.Shadows = false;
@@ -773,6 +783,8 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 					flicker.Amount = Math.Min( range / mean, pulse.Renderer.Id == 0 ? 0.105f : 0.032f );
 				}
 				light.FogStrength = fogLights.GetValueOrDefault( input.Object, input.Kind == 1 ? 0.08f : 0 );
+				if ( light is SpotLight source )
+					foreach ( var beam in beams[input.Object] ) AddBeam( source, beam );
 				light.FogMode = light.FogStrength > 0 ? Light.FogInfluence.Enabled : Light.FogInfluence.Disabled;
 				if ( controlled )
 				{

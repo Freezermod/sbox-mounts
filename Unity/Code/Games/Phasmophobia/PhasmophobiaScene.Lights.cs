@@ -33,6 +33,43 @@ internal sealed partial class PhasmophobiaScene
 		readonly Dictionary<long, MountedInteraction> breakerPanels = [];
 		readonly Dictionary<long, MountedInteraction> breakerFixtures = [];
 
+		void AddBeam( SpotLight source, UnityScene.Behaviour beam )
+		{
+			// VLB HD 2.2 stores the resolved length and angle independently
+			// of the spotlight range, even when they are linked in Unity.
+			var data = beam.Data;
+			if ( data.Length != 296 || BitConverter.ToInt32( data, 0 ) != 20200 ) return;
+			var intensity = BitConverter.ToSingle( data, 196 );
+			var angle = BitConverter.ToSingle( data, 208 );
+			var meters = BitConverter.ToSingle( data, 228 );
+			if ( !(intensity > 0 && float.IsFinite( intensity ) && angle > 0 && angle < 175 && meters > 0 && meters <= 500) ) return;
+			var length = meters * UnityCoordinates.UnitsPerMeter;
+			var radius = length * MathF.Tan( angle * MathF.PI / 360 );
+			var tint = LightTint( new( BitConverter.ToSingle( data, 12 ), BitConverter.ToSingle( data, 16 ), BitConverter.ToSingle( data, 20 ), 1 ) );
+			var material = Material.Create( $"{host.ResourcePrefix}/beam/{beam.Object}", "shaders/unity/phasmophobia_beam.shader" );
+			material.SetFeature( "F_TRANSLUCENT", 1 );
+			material.SetFeature( "F_DOUBLE_SIDED", 1 );
+			material.Set( "g_vBeamColor", new Vector4( tint.r, tint.g, tint.b, intensity / UnityCoordinates.UnitsPerMeter ) );
+			var geometry = new UnityGeometry();
+			geometry.AddVolume( material, Vector3.Forward * (length / 2), new( length / 2, radius, radius ) );
+			var lamp = source.GameObject;
+			Attach( lamp, geometry, $"beam_{beam.Object}", false, ModelRenderer.ShadowRenderType.Off );
+			var volume = lamp.AddComponent<MountedBeam>();
+			volume.Volume = lamp.GetComponent<ModelRenderer>( true );
+			volume.Source = source;
+			volume.Length = length;
+			volume.Radius = radius;
+			volume.Start = lamp.LocalPosition;
+			volume.Orientation = lamp.LocalRotation;
+			var parent = scene.Parent( beam.Object );
+			var tween = scene.Behaviours.Values.FirstOrDefault( x => x.Object == parent && x.Type == "DOTweenRotate" );
+			if ( tween.Data is not { Length: >= 20 } || BitConverter.ToInt32( tween.Data, 0 ) != 1 || BitConverter.ToInt32( tween.Data, 4 ) != 1 ) return;
+			var yaw = BitConverter.ToSingle( tween.Data, 12 );
+			if ( !float.IsFinite( yaw ) ) return;
+			volume.Pivot = UnityCoordinates.Position( scene.World( parent ).Matrix.Translation );
+			volume.Speed = yaw;
+		}
+
 		void PrepareBreakers()
 		{
 			foreach ( var input in scene.Behaviours.Values )

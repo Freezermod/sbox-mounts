@@ -326,8 +326,22 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 			material.GetFeature( "F_ALPHA_TEST" ) != 0 ? Math.Clamp( flutter, 0, 0.25f ) : 0, 0, 0 ) );
 	}
 
+	readonly List<Material> reflectiveSurfaces = [];
+	bool screenSpace = MountedReflections.ScreenSpace;
+
+	internal void UpdateReflections()
+	{
+		if ( screenSpace == MountedReflections.ScreenSpace ) return;
+		screenSpace = MountedReflections.ScreenSpace;
+		foreach ( var material in reflectiveSurfaces )
+			if ( material.IsValid() ) material.Set( "g_flUnitySSR", screenSpace ? 1f : 0f );
+	}
+
 	void BindSurface( Material material, Asset asset, SurfaceAsset input )
 	{
+		reflectiveSurfaces.Add( material );
+		material.Set( "g_flUnitySSR", screenSpace ? 1f : 0f );
+
 		TextureBinding FindTexture( params string[] properties )
 		{
 			foreach ( var property in properties )

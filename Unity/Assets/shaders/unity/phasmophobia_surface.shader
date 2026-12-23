@@ -156,6 +156,7 @@ float4 g_vUnityShadeBulb < Attribute( "UnityShadeBulb" ); Default4( 0, 0, 0, 0 )
 float4 g_vUnityShadeBulbColor < Attribute( "UnityShadeBulbColor" ); Default4( 0, 0, 0, 0 ); >;
 float4 g_vUnityTint < Default4( 1, 1, 1, 1 ); >;
 float4 g_vUnityUv < Default4( 1, 1, 0, 0 ); >;
+float g_flUnitySSR < Default( 0 ); >;
 float g_flUnityWorldTile < Default( 0 ); >;
 float g_flUnityPbrMode < Default( 0 ); >;
 float g_flNormalMode < Default( 0 ); >;
@@ -289,6 +290,9 @@ float4 ShadeUnityLit( PixelInput i, Material m, float3 specularMap )
 #if S_MODE_DEPTH
 	clip( i.vShadowClip );
 #endif
+	// Keep the box-projected probe contribution on Unity materials. This
+	// affects only the current pixel, including the generic shading path.
+	s_bScreenReflectionsDropped = g_flUnitySSR < 0.5;
 	float2 baseUv = i.vTextureCoords.xy;
 	if ( g_flUnityWorldTile > 0 )
 	{
