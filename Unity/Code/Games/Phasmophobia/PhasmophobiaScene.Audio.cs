@@ -176,6 +176,18 @@ internal sealed partial class PhasmophobiaScene
 				ambience = root.AddComponent<MountedAmbience>();
 				ambience.Outside = mixer.Outside;
 				ambience.Snapshots = mixer.Snapshots;
+				foreach ( var zone in scene.ReverbZones )
+				{
+					var (world, active) = scene.World( zone.Object );
+					if ( !active ) continue;
+					ambience.Reverbs.Add( new()
+					{
+						Center = UnityCoordinates.Position( world.Translation ),
+						Inner = zone.Inner * UnityCoordinates.UnitsPerMeter,
+						Outer = zone.Outer * UnityCoordinates.UnitsPerMeter,
+						Send = zone.Send
+					} );
+				}
 				foreach ( var (box, snapshot, priority) in mixer.Zones )
 				{
 					var world = scene.World( box.Object ).Matrix;
@@ -240,7 +252,7 @@ internal sealed partial class PhasmophobiaScene
 				};
 				var ambient = obj.AddComponent<MountedAmbientLoop>();
 				ambient.Sample = sample;
-				if ( !controlled ) Route( ambient, input );
+				Route( ambient, input );
 				ambient.WeatherControlled = mask != UnityWeatherEvents.All;
 				ambient.Power = fixture.Power;
 				ambient.Volume = controlled ? fixture.Volume : input.Volume;

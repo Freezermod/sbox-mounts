@@ -49,6 +49,7 @@ internal sealed class UnityScene
 	readonly HashSet<long> equipmentComponents = [];
 	readonly List<Collider> colliders = [];
 	public Dictionary<long, Collider> BoxColliders { get; } = [];
+	public List<UnityAudio.ReverbZone> ReverbZones { get; } = [];
 	public Dictionary<long, UnityAudio.Source> AudioSources { get; } = [];
 	readonly List<Renderer> renderers = [];
 	readonly List<Skin> skinned = [];
@@ -284,6 +285,9 @@ internal sealed class UnityScene
 					{
 						// A particle renderer may use a different serialized layout.
 					}
+					break;
+				case UnityClass.AudioReverbZone:
+					if ( entry.Size == 80 && UnityAudio.ReadReverb( reader ) is { } zone ) ReverbZones.Add( zone );
 					break;
 				case UnityClass.AudioSource:
 					try

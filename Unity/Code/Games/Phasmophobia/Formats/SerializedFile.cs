@@ -32,6 +32,7 @@ internal enum UnityClass
 	TagManager = 78,
 	AudioSource = 82,
 	AudioClip = 83,
+	AudioReverbZone = 167,
 	AudioMixer = 241,
 	AudioMixerGroup = 243,
 	Cubemap = 89,

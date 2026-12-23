@@ -55,6 +55,17 @@ public static class MountedAudio
 		// distance settings replace this default immediately after creation.
 		sound.MinDistance = Math.Min( distance, 64 );
 		sound.OcclusionEnabled = blend >= 0.95f;
+		if ( blend > 0 && Game.ActiveScene is { } scene )
+		{
+			foreach ( var ambience in scene.GetAllComponents<MountedAmbience>() )
+			{
+				if ( ambience.Spatial() is not { } mixer ) continue;
+				sound.ReverbEnabled = true;
+				sound.Reverb = 1;
+				sound.TargetMixer = mixer;
+				break;
+			}
+		}
 		return sound;
 	}
 

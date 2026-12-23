@@ -13,10 +13,30 @@ public sealed class MountedAudioZone
 	[Property] public int Snapshot { get; set; }
 	[Property] public bool Priority { get; set; }
 
-	public bool Contains( Vector3 listener )
+	public Vector3 OffsetToBox( Vector3 listener )
 	{
 		var p = Rotation.Inverse * (listener - Center);
-		return Math.Abs( p.x ) <= HalfSize.x && Math.Abs( p.y ) <= HalfSize.y && Math.Abs( p.z ) <= HalfSize.z;
+		var nearest = Vector3.Min( HalfSize, Vector3.Max( -HalfSize, p ) );
+		return Rotation * (nearest - p);
+	}
+
+	public float DistanceSquared( Vector3 listener ) => OffsetToBox( listener ).LengthSquared;
+	public bool Contains( Vector3 listener ) => DistanceSquared( listener ) == 0;
+}
+
+public sealed class MountedReverbZone
+{
+	[Property] public Vector3 Center { get; set; }
+	[Property] public float Inner { get; set; }
+	[Property] public float Outer { get; set; }
+	[Property] public float Send { get; set; }
+
+	public float Level( Vector3 listener )
+	{
+		var distance = listener.Distance( Center );
+		if ( distance <= Inner ) return Send;
+		if ( distance >= Outer ) return 0;
+		return Send * (Outer - distance) / (Outer - Inner);
 	}
 }
 
@@ -34,6 +54,24 @@ public sealed class MountedAmbience : Component
 {
 	[ConVar( "phasmophobia_room_audio", Help = "Use the map's listener zones, mixer levels and low-pass filters for environmental loops." )]
 	public static bool RoomAudio { get; set; } = true;
+
+	[ConVar( "phasmophobia_room_reverb", Min = 0, Max = 3, Help = "Reverb send for mounted spatial sounds inside Unity reverb zones." )]
+	public static float ReverbScale { get; set; } = 1;
+	[Property] public List<MountedReverbZone> Reverbs { get; set; } = [];
+	public float ReverbLevel { get; private set; }
+	Mixer spatial;
+
+	internal Mixer Spatial()
+	{
+		if ( Reverbs.Count == 0 || !Active || Application.IsHeadless ) return null;
+		if ( spatial is null )
+		{
+			spatial = Mixer.Master.AddChild();
+			spatial.Name = "Phasmophobia spatial sounds";
+		}
+		spatial.Reverb = ReverbLevel;
+		return spatial;
+	}
 
 	[Property] public List<MountedAudioZone> Zones { get; set; } = [];
 	[Property] public List<MountedAudioBus> Buses { get; set; } = [];
@@ -60,23 +98,61 @@ public sealed class MountedAmbience : Component
 	{
 		if ( Application.IsHeadless || !Scene.Camera.IsValid() ) return;
 		var listener = WorldTransform.PointToLocal( Scene.Camera.WorldPosition );
-		Current = Outside;
+		Current = ListenerSnapshot( listener );
+		var amount = 1 - MathF.Exp( -Time.Delta * 6 );
+		var wet = 0f;
+		if ( RoomAudio && float.IsFinite( ReverbScale ) )
+		{
+			// Overlapping spheres frequently describe the same room.
+			foreach ( var zone in Reverbs ) wet = Math.Max( wet, zone.Level( listener ) );
+			wet = Math.Clamp( wet * ReverbScale, 0, 1 );
+		}
+		ReverbLevel += (wet - ReverbLevel) * amount;
+		if ( spatial is not null ) spatial.Reverb = ReverbLevel;
+		foreach ( var bus in Buses )
+			if ( bus.Output is not null ) UpdateBus( bus, amount );
+	}
+
+	internal int ListenerSnapshot( Vector3 listener )
+	{
+		var chosen = Outside;
 		var smallest = float.MaxValue;
 		var priority = false;
+		// Adjacent room colliders can stop at opposite faces of a door
+		// frame. Bridge short gaps only when rooms flank the listener.
+		const float reach = 0.2f * Resources.UnityCoordinates.UnitsPerMeter;
+		var nearest = reach * reach;
+		MountedAudioZone edge = null;
 		foreach ( var zone in Zones )
 		{
-			if ( priority && !zone.Priority || !zone.Contains( listener ) ) continue;
+			if ( priority && !zone.Priority ) continue;
+			var distance = zone.DistanceSquared( listener );
+			if ( distance > 0 )
+			{
+				if ( !zone.Priority && distance < nearest )
+				{
+					nearest = distance;
+					edge = zone;
+				}
+				continue;
+			}
 			var half = zone.HalfSize;
 			var volume = half.x * half.y * half.z;
 			if ( priority == zone.Priority && volume >= smallest ) continue;
 			priority = zone.Priority;
 			smallest = volume;
-			Current = zone.Snapshot;
+			chosen = zone.Snapshot;
 		}
 
-		var amount = 1 - MathF.Exp( -Time.Delta * 6 );
-		foreach ( var bus in Buses )
-			if ( bus.Output is not null ) UpdateBus( bus, amount );
+		if ( smallest < float.MaxValue || edge is null ) return chosen;
+		var offset = edge.OffsetToBox( listener );
+		foreach ( var zone in Zones )
+		{
+			if ( zone.Priority || zone == edge ) continue;
+			var other = zone.OffsetToBox( listener );
+			if ( other.LengthSquared <= reach * reach && Vector3.Dot( offset, other ) < 0 ) return edge.Snapshot;
+		}
+		return Outside;
 	}
 
 	void UpdateBus( MountedAudioBus bus, float amount )
@@ -84,12 +160,16 @@ public sealed class MountedAmbience : Component
 		var index = Current < 0 ? Outside : Current;
 		var gain = RoomAudio ? bus.Gain[index] : 1;
 		var cutoff = RoomAudio ? bus.Cutoff[index] : 22000;
+		if ( Reverbs.Count > 0 ) bus.Output.Reverb = ReverbLevel;
 		bus.Output.Volume += (gain - bus.Output.Volume) * amount;
 		bus.Filter.Frequency += (cutoff - bus.Filter.Frequency) * amount;
 	}
 
 	protected override void OnDisabled()
 	{
+		spatial?.Destroy();
+		spatial = null;
+		ReverbLevel = 0;
 		foreach ( var bus in Buses )
 		{
 			bus.Output?.Destroy();

@@ -14,6 +14,25 @@ internal static class UnityAudio
 	internal readonly record struct Door( ObjectRef[] Close, ObjectRef[] Open, float CloseVolume, ObjectRef LoopSource );
 	internal readonly record struct Region( ObjectRef Box, ObjectRef[] Clips, bool RandomHeight, float MinInterval, float MaxInterval );
 
+	internal readonly record struct ReverbZone( long Object, float Inner, float Outer, float Send );
+
+	internal static ReverbZone? ReadReverb( UnityReader reader )
+	{
+		var owner = reader.Reference().Id;
+		if ( !reader.ReadBoolean() ) return null;
+		reader.Align();
+		var inner = reader.ReadSingle();
+		var outer = reader.ReadSingle();
+		var preset = reader.ReadInt32();
+		var room = reader.ReadInt32();
+		reader.Skip( 20 ); // HF level, decay, HF ratio, reflections and delay
+		var late = reader.ReadInt32();
+		if ( preset == 0 || !float.IsFinite( inner + outer ) || inner < 0 || outer < inner || outer <= 0 ) return null;
+		// Unity stores room and relative late reverb levels in millibels.
+		var send = MathF.Pow( 10, Math.Clamp( room + (float)late, -10000, 0 ) / 2000 );
+		return new( owner, inner, outer, send );
+	}
+
 	internal static ObjectRef[] ReadClipArray( UnityReader reader, long end )
 	{
 		if ( end - reader.BaseStream.Position < 4 ) return null;
