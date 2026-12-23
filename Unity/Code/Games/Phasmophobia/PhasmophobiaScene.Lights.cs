@@ -48,6 +48,37 @@ internal sealed partial class PhasmophobiaScene
 			}
 		}
 
+		readonly List<(Light Source, float Near)> shadowPlanes = [];
+
+		void RegisterShadowPlane( Light light, UnityScene.Light input )
+		{
+			if ( input.Shadows && input.Kind is 0 or 2 && float.IsFinite( input.ShadowNear ) &&
+				input.ShadowNear > 0 && input.ShadowNear < input.Range )
+				shadowPlanes.Add( (light, input.ShadowNear * UnityCoordinates.UnitsPerMeter) );
+		}
+
+		void BindShadowPlanes( ModelRenderer renderer, UnityGeometry geometry, BBox bounds )
+		{
+			// Geometry can contain an entire static cell. Prefer the lights with
+			// the most nearby vertices when several fixtures share a draw.
+			List<(Light Source, float Near, int Count)> matches = null;
+			var transform = renderer.WorldTransform;
+			foreach ( var (source, near) in shadowPlanes )
+			{
+				var center = transform.PointToLocal( source.WorldPosition );
+				if ( !bounds.Grow( near ).Contains( center ) ) continue;
+				var count = geometry.ShadowOverlap( center, near );
+				if ( count == 0 ) continue;
+				(matches ??= []).Add( (source, near, count) );
+			}
+			if ( matches is null ) return;
+			matches.Sort( (a, b) => b.Count.CompareTo( a.Count ) );
+			var planes = renderer.GameObject.AddComponent<MountedShadowPlanes>();
+			planes.Renderer = renderer;
+			planes.Sources = matches.Select( m => m.Source ).ToArray();
+			planes.Distances = matches.Select( m => m.Near ).ToArray();
+		}
+
 		void ConnectBreaker( long id, MountedInteraction control )
 		{
 			control.Running = true;
@@ -532,5 +563,48 @@ public sealed class MountedShadowBlend : Component
 		if ( Fill.Enabled != Source.Enabled ) Fill.Enabled = Source.Enabled;
 		if ( Source.Enabled && Fill.Intensity != Source.Intensity * Ratio )
 			Fill.Intensity = Source.Intensity * Ratio;
+	}
+}
+
+// Only the depth pass reads these parameters. The forward pass, collisions,
+// and unrelated lights all retain the complete mesh.
+public sealed class MountedShadowPlanes : Component
+{
+	[Property] public ModelRenderer Renderer { get; set; }
+	[Property] public Light[] Sources { get; set; } = [];
+	[Property] public float[] Distances { get; set; } = [];
+	// Match the surface shader's depth parameters. A static cell may span
+	// multiple rooms, whereas most standalone fixtures need just one slot.
+	static readonly string[] Slots = Enumerable.Range( 0, 12 ).Select( i => $"UnityShadowSource{i}" ).ToArray();
+	readonly Vector4[] previous = new Vector4[Slots.Length];
+
+	int occupied;
+
+	protected override void OnDisabled()
+	{
+		if ( Renderer.IsValid() )
+			for ( var i = 0; i < occupied; i++ ) Set( i, Vector4.Zero );
+		occupied = 0;
+	}
+
+	protected override void OnUpdate()
+	{
+		if ( !Renderer.IsValid() ) return;
+		var slot = 0;
+		for ( var i = 0; i < Sources.Length && i < Distances.Length && slot < Slots.Length; i++ )
+		{
+			var light = Sources[i];
+			if ( !light.IsValid() || (Sources.Length > Slots.Length && !light.Active) ) continue;
+			Set( slot++, new Vector4( light.WorldPosition, Distances[i] ) );
+		}
+		for ( var i = slot; i < occupied; i++ ) Set( i, Vector4.Zero );
+		occupied = slot;
+	}
+
+	void Set( int slot, Vector4 value )
+	{
+		if ( previous[slot] == value ) return;
+		Renderer.Attributes.Set( Slots[slot], value );
+		previous[slot] = value;
 	}
 }

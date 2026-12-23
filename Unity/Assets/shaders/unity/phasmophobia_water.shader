@@ -85,7 +85,16 @@ float3 Ripple( float2 uv )
 	float2 bent = saturate( screen + wave.xy * g_vOptics.y * shallow );
 	if ( Depth::Get( bent * g_vViewportSize + g_vViewportOffset ) > i.vPositionSs.z ) bent = screen;
 	float3 bottom = g_tScene.SampleLevel( g_sBilinearClamp, bent * g_vCopy.zw, 0 ).rgb;
-	m.Albedo = lerp( lerp( g_vDeep.rgb, g_vShallow.rgb, shallow ), 1, foam );
+	// Approximate the colour of the water column using surface scatter
+	// plus the transmitted contribution from the bed. Keep the falloff
+	// offset separate from the distance used for refraction.
+	float tintWeight = shallow;
+	if ( g_vTransmission.z > 0 )
+	{
+		float surface = saturate( pow( max( g_vTransmission.w, 1 ), g_vDepthFalloff.y ) );
+		tintWeight = lerp( surface, 1, shallow );
+	}
+	m.Albedo = lerp( lerp( g_vDeep.rgb, g_vShallow.rgb, tintWeight ), 1, foam );
 	m.Metalness = g_vAppearance.w > 0 ? saturate( g_vOptics.z ) : 0;
 	m.Roughness = max( 0.08, 1 - saturate( lerp( g_vOptics.w, g_vAppearance.z, foam ) ) );
 	CombinerInput input = ShadingModelStandard::MaterialToCombinerInput( m );

@@ -180,7 +180,8 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 		material.Set( "g_vDeep", deepTint );
 		if ( !basin && input.Floats.TryGetValue( "_WaterOpacity", out var opacity ) )
 		{
-			material.Set( "g_vTransmission", new Vector4( opacity, Value( "_WaterOpacityShoreline", opacity ), 1, 0 ) );
+			material.Set( "g_vTransmission", new Vector4( opacity, Value( "_WaterOpacityShoreline", opacity ),
+				1, Value( "_WaterDepthOffset", Value( "_WaterDepth", 1.6f ) ) ) );
 			if ( Value( "_WaterHorizontalNormalEnable", 0 ) > 0 )
 			{
 				var speed = Value( "_WaterHorizontalNormalFlowSpeed", 0 ) * Value( "_WaterHorizontalNormalFlowStrength", 1 );

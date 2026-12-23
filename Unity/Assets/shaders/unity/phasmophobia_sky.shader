@@ -105,7 +105,16 @@ float4 g_vCloudLight < Default4( 0, 0, 0, 0 ); >;
 	{
 		float noise = broad * 0.74 + detail * 0.26;
 		cover = smoothstep( 0.0, 0.26, noise + g_vCloudMotion.z - 1.13 );
-		cloud = lerp( g_vCloudShade.rgb, g_vCloudLight.rgb, saturate( detail + halo ) );
+		cloud = lerp( g_vCloudShade.rgb, g_vCloudLight.rgb, detail );
+		// Forward scattering also lights the cloud layer facing the source.
+		// Preserve the disc under broken cloud and fade the halo through dense banks.
+		cloud += light * halo * (1 - cover * 0.75);
+		cover *= 1 - disc.a * step( 0.99, facing ) * saturate( moonGain );
+		// A grazing ray travels farther through the lower atmosphere. Attenuate
+		// the background and cloud layer together before applying fog.
+		float horizon = smoothstep( 0, 0.32, elevation );
+		color *= lerp( 1 - saturate( g_vCloudMotion.z ), 1, horizon );
+		cloud *= lerp( 1 - saturate( g_vCloudMotion.z ), 1, horizon );
 	}
 	color = lerp( color * transmittance, cloud, skyFade * cover * 0.94 );
 	return float4( Fog::ApplySky( input.world, input.position.xy, color, color ), 1 );

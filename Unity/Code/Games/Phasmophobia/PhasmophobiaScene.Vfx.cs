@@ -181,6 +181,7 @@ internal sealed partial class PhasmophobiaScene
 					flame.Attenuation = falloff;
 					flame.Intensity = (light.Intensity > 0 ? light.Intensity : 0.88f) * falloff;
 					flame.Shadows = light.Shadows;
+					RegisterShadowPlane( flame, light );
 					// Tanglewood reuses this emitter for its blue kitchen hob.
 					if ( light.Color.Z > light.Color.X ) flameTint = light.Color;
 					flame.Enabled = false;

@@ -19,7 +19,7 @@ internal sealed partial class PhasmophobiaScene
 	{
 		sealed record Rig( MountedFixtureAnimation Player, UnityTransformAnimation Clip,
 			Dictionary<long, UnityTransformAnimation.Binding[]> Bindings, Rig Closing = null );
-		sealed record FixtureBone( GameObject Object, NMatrix Inverse, UnityGeometry Geometry );
+		sealed record FixtureBone( GameObject Object, NMatrix Inverse, UnityGeometry Geometry, MountedFixtureTrack Track );
 
 		readonly Dictionary<long, Rig> rigs = [];
 		readonly Dictionary<long, long> boneOwners = [];
@@ -255,7 +255,7 @@ internal sealed partial class PhasmophobiaScene
 				track.Rotations[^1] = track.Rotations[0];
 			}
 
-			return fixtureBones[id] = new( target, inverse, new() );
+			return fixtureBones[id] = new( target, inverse, new(), track );
 		}
 
 		NMatrix FixturePose( Rig rig, long id, float time )
@@ -295,6 +295,7 @@ internal sealed partial class PhasmophobiaScene
 			foreach ( var (id, bone) in fixtureBones )
 			{
 				if ( bone.Geometry.HasGeometry ) Attach( bone.Object, bone.Geometry, $"animated_{id}", false );
+				AlignWaterReveal( bone.Track, bone.Geometry );
 				bone.Object.Enabled = true;
 			}
 		}

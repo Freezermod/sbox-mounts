@@ -719,6 +719,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 				// Keep the authored shadow flag as the camera moves. The renderer
 				// budgets and caches local maps based on their size in each view.
 				light.Shadows = input.Shadows;
+				RegisterShadowPlane( light, input );
 				// A zero hardness selects the default kernel width. Positive values
 				// below one widen it for fixtures authored with soft shadows.
 				if ( input.Shadows && input.Kind != 1 )
@@ -1023,6 +1024,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 				var renderer = obj.AddComponent<ModelRenderer>();
 				renderer.Model = model;
 				renderer.RenderType = shadows;
+				if ( shadows != ModelRenderer.ShadowRenderType.Off ) BindShadowPlanes( renderer, geometry, model.Bounds );
 				if ( geometry.HasWind && weather.IsValid() ) weather.Vegetation.Add( renderer );
 			}
 			if ( model.Physics is not null )

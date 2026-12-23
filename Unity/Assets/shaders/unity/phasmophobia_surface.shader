@@ -29,6 +29,7 @@ struct PixelInput
 {
 	#include "sbox/common_pixel_input.slangh"
 	float2 vUnityLightmapUv : TEXCOORD16;
+	float vShadowClip : TEXCOORD17;
 };
 
 #if PROGRAM == VFX_PROGRAM_VS
@@ -38,6 +39,27 @@ struct PixelInput
 float4 g_vUnityWind < Attribute( "UnityWind" ); Default4( 0, 0, 0, 0 ); >;
 float4 g_vUnityVegetation < Default4( 0, 0, 0, 0 ); >;
 #endif
+
+float4 g_vShadowSource0 < Attribute( "UnityShadowSource0" ); Default4( 0, 0, 0, 0 ); >;
+float4 g_vShadowSource1 < Attribute( "UnityShadowSource1" ); Default4( 0, 0, 0, 0 ); >;
+float4 g_vShadowSource2 < Attribute( "UnityShadowSource2" ); Default4( 0, 0, 0, 0 ); >;
+float4 g_vShadowSource3 < Attribute( "UnityShadowSource3" ); Default4( 0, 0, 0, 0 ); >;
+float4 g_vShadowSource4 < Attribute( "UnityShadowSource4" ); Default4( 0, 0, 0, 0 ); >;
+float4 g_vShadowSource5 < Attribute( "UnityShadowSource5" ); Default4( 0, 0, 0, 0 ); >;
+float4 g_vShadowSource6 < Attribute( "UnityShadowSource6" ); Default4( 0, 0, 0, 0 ); >;
+float4 g_vShadowSource7 < Attribute( "UnityShadowSource7" ); Default4( 0, 0, 0, 0 ); >;
+float4 g_vShadowSource8 < Attribute( "UnityShadowSource8" ); Default4( 0, 0, 0, 0 ); >;
+float4 g_vShadowSource9 < Attribute( "UnityShadowSource9" ); Default4( 0, 0, 0, 0 ); >;
+float4 g_vShadowSource10 < Attribute( "UnityShadowSource10" ); Default4( 0, 0, 0, 0 ); >;
+float4 g_vShadowSource11 < Attribute( "UnityShadowSource11" ); Default4( 0, 0, 0, 0 ); >;
+
+float ShadowNear( float4 source )
+{
+	// Only the light that owns this projection maps its origin to (0,0,w=0).
+	// Other lamps, the sun and the player camera keep their original casters.
+	float4 origin = Position3WsToPs( source.xyz );
+	return dot( origin.xyw, origin.xyw ) < 0.001 ? source.w : 0;
+}
 
 [shader( "vertex" )] PixelInput MainVs( VertexInput v )
 {
@@ -54,6 +76,22 @@ float4 g_vUnityVegetation < Default4( 0, 0, 0, 0 ); >;
 	float bend = v.vBend.r * g_vUnityVegetation.x * g_vUnityWind.z;
 	i.vPositionWs.xy += bend * (direction * gust + float2( -direction.y, direction.x ) * flutter);
 	i.vPositionPs = Position3WsToPs( i.vPositionWs );
+#endif
+	i.vShadowClip = 1;
+#if S_MODE_DEPTH
+	if ( g_vShadowSource0.w > 0 )
+	{
+		float nearPlane = max( ShadowNear( g_vShadowSource0 ), ShadowNear( g_vShadowSource1 ) );
+		if ( g_vShadowSource2.w > 0 )
+			nearPlane = max( nearPlane, max( ShadowNear( g_vShadowSource2 ), ShadowNear( g_vShadowSource3 ) ) );
+		if ( g_vShadowSource4.w > 0 )
+			nearPlane = max( nearPlane, max( max( ShadowNear( g_vShadowSource4 ), ShadowNear( g_vShadowSource5 ) ),
+				max( ShadowNear( g_vShadowSource6 ), ShadowNear( g_vShadowSource7 ) ) ) );
+		if ( g_vShadowSource8.w > 0 )
+			nearPlane = max( nearPlane, max( max( ShadowNear( g_vShadowSource8 ), ShadowNear( g_vShadowSource9 ) ),
+				max( ShadowNear( g_vShadowSource10 ), ShadowNear( g_vShadowSource11 ) ) ) );
+		i.vShadowClip = i.vPositionPs.w - nearPlane;
+	}
 #endif
 	return FinalizeVertex( i );
 }
@@ -241,6 +279,9 @@ float4 ShadeUnityLit( PixelInput i, Material m )
 
 [shader( "pixel" )] float4 MainPs( PixelInput i ) : SV_Target0
 {
+#if S_MODE_DEPTH
+	clip( i.vShadowClip );
+#endif
 	float2 baseUv = i.vTextureCoords.xy;
 	if ( g_flUnityWorldTile > 0 )
 	{

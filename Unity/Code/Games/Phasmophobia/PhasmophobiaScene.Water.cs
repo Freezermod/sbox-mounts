@@ -17,6 +17,7 @@ internal sealed partial class PhasmophobiaScene
 		readonly Dictionary<Asset, bool> waterMaterials = [];
 		readonly HashSet<long> waterSurfaces = [];
 		float? oceanElevation;
+		readonly List<(BBox Box, Rotation Rotation)> waterPlanes = [];
 		readonly Dictionary<long, ModelRenderer> fountains = [];
 
 		bool TryPlaceFountain( UnityScene.Renderer renderer, ObjectRef reference, NMatrix world )
@@ -77,6 +78,7 @@ internal sealed partial class PhasmophobiaScene
 			if ( WaterRectangle( mesh, waterParts, matrix, world ) is not { } footprint ) return true;
 
 			var (box, rotation) = footprint;
+			waterPlanes.Add( (box, rotation) );
 			var width = Math.Min( box.Size.x, box.Size.y );
 			var ocean = width > 1000 * UnityCoordinates.UnitsPerMeter;
 			var waterObject = new GameObject( root, false, name )
@@ -102,6 +104,31 @@ internal sealed partial class PhasmophobiaScene
 			water.Depth = ocean ? 2048 : Math.Clamp( width * 0.2f, 16, water.Depth );
 			waterObject.Enabled = true;
 			return true;
+		}
+
+		// Animated reveals can be authored against a displaced water surface.
+		// Fit the loop to the mounted plane only when the rise crosses that plane.
+		void AlignWaterReveal( MountedFixtureTrack track, UnityGeometry geometry )
+		{
+			if ( !track.Player.RevealVolume.IsValid() || track.ClosingPositions.Length == 0 ) return;
+			var start = track.Positions[0];
+			var end = track.ClosingPositions[0];
+			foreach ( var (box, rotation) in waterPlanes )
+			{
+				var point = rotation.Inverse * end;
+				var level = box.Center.z;
+				if ( start.z >= level || end.z <= level || !box.Contains( point.WithZ( level ) ) ) continue;
+				var (bottom, top) = geometry.VerticalRange( track.ClosingRotations[0] );
+				if ( end.z + bottom <= level || top <= bottom ) continue;
+
+				// Leave the upper face visible and immerse the lower third.
+				var offset = level - end.z - bottom - (top - bottom) / 3;
+				for ( var i = 0; i < track.Positions.Length; i++ )
+					track.Positions[i].z += offset * Math.Clamp( (track.Positions[i].z - start.z) / (end.z - start.z), 0, 1 );
+				for ( var i = 0; i < track.ClosingPositions.Length; i++ )
+					track.ClosingPositions[i].z += offset;
+				break;
+			}
 		}
 
 		static (BBox Bounds, Rotation Rotation)? WaterRectangle( UnityMesh mesh, List<UnityMesh.Part> parts, NMatrix matrix, NMatrix world )

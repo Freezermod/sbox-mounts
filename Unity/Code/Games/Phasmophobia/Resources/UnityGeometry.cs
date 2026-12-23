@@ -79,6 +79,32 @@ internal sealed class UnityGeometry
 
 	static readonly int[] boxIndices = [0, 2, 1, 1, 2, 3, 4, 5, 6, 5, 7, 6, 0, 1, 4, 1, 5, 4, 2, 6, 3, 3, 6, 7, 0, 4, 2, 2, 4, 6, 1, 3, 5, 3, 7, 5];
 
+	public (float Bottom, float Top) VerticalRange( Rotation rotation )
+	{
+		float bottom = float.MaxValue, top = float.MinValue;
+		foreach ( var surface in surfaces.Values )
+		foreach ( var vertex in surface.Vertices )
+		{
+			var z = (rotation * vertex.Position).z;
+			bottom = Math.Min( bottom, z );
+			top = Math.Max( top, z );
+		}
+		return (bottom, top);
+	}
+
+	public int ShadowOverlap( Vector3 center, float radius )
+	{
+		var count = 0;
+		foreach ( var surface in surfaces.Values )
+		foreach ( var vertex in surface.Vertices )
+		{
+			var delta = vertex.Position - center;
+			if ( Math.Abs( delta.x ) <= radius && Math.Abs( delta.y ) <= radius && Math.Abs( delta.z ) <= radius )
+				count++;
+		}
+		return count;
+	}
+
 	public void AddCover( PrecipitationCover cover )
 	{
 		foreach ( var surface in surfaces.Values )
