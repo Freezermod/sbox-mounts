@@ -491,13 +491,18 @@ internal sealed class UnityScene
 		}
 	}
 
-	// Socket tiers start hidden. Re-evaluate the hierarchy before the map
-	// builder enumerates renderers so the selected hooks accompany the tools.
-	public void ActivateSockets( IEnumerable<long> roots )
+	// Keep the tier roots inactive for normal scene import. Only the hook
+	// renderers under each root are switched with the live truck loadout.
+	public IEnumerable<(long Root, Renderer Data, ObjectRef Mesh)> SocketRenderers( HashSet<long> roots )
 	{
-		foreach ( var id in roots )
-			Nodes[id] = Nodes[id] with { Active = true };
-		world.Clear();
+		foreach ( var data in renderers )
+		{
+			if ( !data.Enabled || data.ShadowsOnly || lowerLods.Contains( data.Id ) || hiddenRenderers.Contains( data.Id ) ||
+				World( data.Object ).Active || !filters.TryGetValue( data.Object, out var mesh ) || mesh.Id == 0 ) continue;
+			var owner = data.Object;
+			while ( owner != 0 && Nodes.GetValueOrDefault( owner ).Active ) owner = Parent( owner );
+			if ( roots.Contains( owner ) ) yield return (owner, data, mesh);
+		}
 	}
 
 	public long Parent( long obj ) => Placements.TryGetValue( obj, out var node ) ? transformObjects.GetValueOrDefault( node.Parent ) : 0;

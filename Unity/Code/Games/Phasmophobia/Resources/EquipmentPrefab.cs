@@ -17,7 +17,7 @@ internal abstract class EquipmentLoader : ResourceLoader<PhasmophobiaMount>
 	}
 }
 
-internal sealed class EquipmentModel( string path, Rotation rotation, bool view ) : EquipmentLoader
+internal sealed class EquipmentModel( string path, Rotation rotation, Vector3? grip, bool view ) : EquipmentLoader
 {
 	protected override object Load()
 	{
@@ -31,12 +31,15 @@ internal sealed class EquipmentModel( string path, Rotation rotation, bool view 
 			var renderer = new GameObject( root, true, "Model" ).AddComponent<SkinnedModelRenderer>();
 			renderer.Model = model;
 			renderer.LocalRotation = rotation;
+			if ( grip.HasValue ) renderer.LocalPosition = -grip.Value;
 			if ( view )
 			{
 				// Static pickup meshes have no first-person rig. Frame the grip on
 				// the lower right and leave the centre of the view unobstructed.
 				var distance = Math.Max( 14, model.Bounds.Size.Length );
-				renderer.LocalPosition = new Vector3( distance, -distance * 0.51f, -distance * 0.50f ) - rotation * model.Bounds.Center;
+				renderer.LocalPosition = grip.HasValue
+					? new Vector3( 11, -6, -6.5f ) - grip.Value.WithZ( grip.Value.z * 0.25f )
+					: new Vector3( distance, -distance * 0.51f, -distance * 0.50f ) - rotation * model.Bounds.Center;
 				renderer.RenderOptions.Game = false;
 				renderer.RenderOptions.Overlay = true;
 				renderer.RenderType = ModelRenderer.ShadowRenderType.Off;
@@ -49,7 +52,8 @@ internal sealed class EquipmentModel( string path, Rotation rotation, bool view 
 
 public sealed class EquipmentPresentation : BaseWeaponModel { }
 
-internal sealed class EquipmentPrefab( string title, string path, string parts, UnityScene.Light beam, string cookie, UnityEquipment.Key key ) : EquipmentLoader
+internal sealed class EquipmentPrefab( string title, string path, string parts, UnityScene.Light beam, string cookie, UnityEquipment.Key key,
+	string on, string off, float duration, Vector3 emitter, Rotation direction ) : EquipmentLoader
 {
 	protected override object Load()
 	{
@@ -75,7 +79,16 @@ internal sealed class EquipmentPrefab( string title, string path, string parts, 
 			item.WorldModelPrefab = GameObject.GetPrefab( $"{parts}_world.prefab" );
 			item.UsesAmmo = item.UsesClips = item.PrimaryAutomatic = item.UsableByNpcs = false;
 			item.PrimaryDelay = 0.2f;
-			if ( beam.Range > 0 ) item.Beam = CreateBeam( root );
+			if ( beam.Range > 0 )
+			{
+				item.Beam = CreateBeam( root );
+				item.Emitter = emitter;
+				item.Direction = direction;
+				item.StartSample = on;
+				item.StopSample = off;
+				item.GlowDuration = duration;
+				item.DeployTime = 0.25f;
+			}
 		}
 		return prefab = builder.Create();
 	}

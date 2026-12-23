@@ -13,7 +13,7 @@ namespace UnityMount.Phasmophobia;
 
 public sealed partial class PhasmophobiaMount
 {
-	[ConVar( "phasmophobia_truck_equipment", Help = "Stock truck on map load. 0 empty, 1–3 fixed tier, 4 mixed tiers." )]
+	[ConVar( "phasmophobia_truck_equipment", Help = "Live truck stock. 0 empty, 1–3 fixed tier, 4 mixed tiers." )]
 	public static int TruckEquipment { get; set; }
 
 	readonly Dictionary<Key, string> equipment = [];
@@ -25,6 +25,13 @@ public sealed partial class PhasmophobiaMount
 		if ( registeredCookies.Add( path ) )
 			context.Add( ResourceType.Texture, path, new SpotCookieLoader( cookie, light.Inner, light.Outer ) );
 		return $"mount://{Ident}/{path}.vtex";
+	}
+
+	string EquipmentSound( MountContext context, Asset? source )
+	{
+		if ( source is not { } clip ) return null;
+		RegisterSound( context, clip, false );
+		return $"mount://{Ident}/{AudioLoader.ResourcePath( clip, false )}.vsnd";
 	}
 
 	void RegisterEquipment( MountContext context, UnityScene scene )
@@ -68,16 +75,20 @@ public sealed partial class PhasmophobiaMount
 				var beam = item.Script is "Torch" or "Glowstick" ?
 					lights[id].FirstOrDefault( l => l.Kind is 0 or 2 && l.Range > 0 ) : default;
 				var rotation = Rotation.Identity;
+				var emitter = Vector3.Zero;
 				if ( beam is { Kind: 0, Range: > 0 } )
 				{
 					var local = scene.World( beam.Object ).Matrix * inverse;
+					emitter = UnityCoordinates.Position( local.Translation );
 					var forward = UnityCoordinates.Direction( System.Numerics.Vector3.TransformNormal( System.Numerics.Vector3.UnitZ, local ) );
 					rotation = Rotation.LookAt( forward.Normal, Math.Abs( forward.Normal.z ) > 0.99f ? Vector3.Backward : Vector3.Up ).Inverse;
 				}
+				Vector3? grip = item.Grip != 0 ? rotation * UnityCoordinates.Position( (scene.World( item.Grip ).Matrix * inverse).Translation ) : null;
 				var parts = $"entities/parts/{name}";
-				context.Add( ResourceType.PrefabFile, $"{parts}_view.prefab", new EquipmentModel( path, rotation, true ) );
-				context.Add( ResourceType.PrefabFile, $"{parts}_world.prefab", new EquipmentModel( path, rotation, false ) );
-				var loader = new EquipmentPrefab( title, path, $"mount://{Ident}/{parts}", beam, RegisterCookie( context, scene, beam ), item.Key );
+				context.Add( ResourceType.PrefabFile, $"{parts}_view.prefab", new EquipmentModel( path, rotation, grip, true ) );
+				context.Add( ResourceType.PrefabFile, $"{parts}_world.prefab", new EquipmentModel( path, rotation, grip, false ) );
+				var loader = new EquipmentPrefab( title, path, $"mount://{Ident}/{parts}", beam, RegisterCookie( context, scene, beam ), item.Key,
+					EquipmentSound( context, item.On ), EquipmentSound( context, item.Off ), item.Duration, emitter, rotation.Inverse );
 				loader.Tags.Add( "weapon" );
 				var prefab = $"entities/weapons/{name}.prefab";
 				context.Add( ResourceType.PrefabFile, prefab, loader );
@@ -90,29 +101,45 @@ public sealed partial class PhasmophobiaMount
 		}
 	}
 
-	internal void StockTruck( UnityScene scene )
+	internal string EquipmentPath( Key key ) => equipment.GetValueOrDefault( key );
+}
+
+internal sealed partial class PhasmophobiaScene
+{
+	sealed partial class SceneBuilder
 	{
-		if ( TruckEquipment is < 1 or > 4 ) return;
-		try
+		void BuildTruck()
 		{
-			var hooks = new List<long>();
-			foreach ( var slot in UnityEquipment.Sockets( Content, scene ) )
+			UnityEquipment.Socket[] slots;
+			try { slots = UnityEquipment.Sockets( Content, scene ).ToArray(); }
+			catch ( Exception error ) when ( error is IOException or InvalidDataException or ArgumentOutOfRangeException )
 			{
-				var tier = TruckEquipment == 4 ? slot.Index % 3 + 1 : TruckEquipment;
-				if ( slot.Key.Tier != tier || !equipment.TryGetValue( slot.Key, out var path ) ) continue;
-				var prefab = GameObject.GetPrefab( path );
-				if ( !prefab.IsValid() ) continue;
-				var pose = new Transform( UnityCoordinates.Position( scene.World( slot.Attach ).Matrix.Translation ),
-					UnityCoordinates.Orientation( scene.WorldRotation( slot.Attach ) ) );
-				var instance = prefab.Clone( pose );
-				instance.GetComponent<Rigidbody>().MotionEnabled = false;
-				hooks.Add( slot.Root );
+				Log.Warning( $"Could not read equipment sockets. {error.Message}" );
+				return;
 			}
-			if ( hooks.Count > 0 ) scene.ActivateSockets( hooks );
-		}
-		catch ( Exception error ) when ( error is IOException or InvalidDataException or ArgumentOutOfRangeException )
-		{
-			Log.Warning( $"Could not read equipment sockets. {error.Message}" );
+			if ( slots.Length == 0 ) return;
+			var rack = root.AddComponent<MountedRack>();
+			var groups = new Dictionary<long, UnityGeometry>();
+			var hooks = new Dictionary<(int Tier, int Mixed), (GameObject Object, UnityGeometry Mesh)>();
+			foreach ( var slot in slots )
+			{
+				if ( host.Host.EquipmentPath( slot.Key ) is not { } path ) continue;
+				var key = (slot.Key.Tier, Mixed: slot.Index % 3 + 1);
+				if ( !hooks.TryGetValue( key, out var group ) )
+					hooks[key] = group = (new GameObject( root, false, "Equipment hooks" ), new UnityGeometry());
+				groups[slot.Root] = group.Mesh;
+				rack.Slots.Add( new()
+				{
+					Path = path, Tier = key.Tier, Mixed = key.Mixed, Hooks = group.Object,
+					Position = UnityCoordinates.Position( scene.World( slot.Attach ).Matrix.Translation ),
+					Rotation = UnityCoordinates.Orientation( scene.WorldRotation( slot.Attach ) )
+				} );
+			}
+
+			foreach ( var (owner, renderer, mesh) in scene.SocketRenderers( groups.Keys.ToHashSet() ) )
+				PlaceRenderer( renderer, mesh, scene.World( renderer.Object ).Matrix, groups[owner] );
+			foreach ( var (key, group) in hooks )
+				if ( group.Mesh.HasGeometry ) Attach( group.Object, group.Mesh, $"hooks_{key.Tier}_{key.Mixed}", true );
 		}
 	}
 }

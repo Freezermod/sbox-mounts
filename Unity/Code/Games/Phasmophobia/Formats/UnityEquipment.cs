@@ -9,7 +9,7 @@ namespace UnityMount.Formats;
 internal static class UnityEquipment
 {
 	public readonly record struct Key( int Family, int Tier );
-	public readonly record struct Item( Key Key, string Name, long Root, string Script );
+	public readonly record struct Item( Key Key, string Name, long Root, string Script, long Grip, Asset? On, Asset? Off, float Duration );
 	public readonly record struct Socket( Key Key, int Index, long Root, long Attach );
 
 	static (Key Key, string Name)? Store( Workspace content, SerializedFile file, ObjectRef reference )
@@ -57,6 +57,43 @@ internal static class UnityEquipment
 		}
 	}
 
+	// StoreItem features follow the three localized strings, pricing and icons.
+	static float Duration( Asset asset )
+	{
+		using var reader = asset.Open();
+		reader.Skip( 28 );
+		reader.SkipBlob();
+		reader.Skip( 8 );
+		for ( var i = 0; i < 3; i++ ) reader.SkipBlob();
+		reader.Skip( 60 );
+		var count = reader.Count( 32 );
+		for ( var i = 0; i < count; i++ )
+		{
+			reader.Skip( 4 );
+			var name = reader.Text();
+			reader.Skip( 16 );
+			var value = reader.ReadSingle();
+			reader.Skip( 4 );
+			if ( name == "EquipmentFeature_Duration_Seconds" && value is > 0 and <= 3600 ) return value;
+		}
+		return 0;
+	}
+
+	static long RightGrip( Workspace content, UnityScene scene, ObjectRef[] components )
+	{
+		foreach ( var component in components )
+		{
+			if ( content.Resolve( scene.File, component, UnityClass.MonoBehaviour ) is not { } asset || asset.Entry.Size < 92 ) continue;
+			using var reader = asset.Open();
+			reader.Skip( 16 );
+			if ( content.ScriptName( scene.File, reader.Reference() ) != "VRGrabbable" ) continue;
+			// The two hand targets are in the fixed tail, after the variable grab list.
+			reader.BaseStream.Position = asset.Entry.Offset + asset.Entry.Size - 60;
+			return scene.TransformOwner( reader.Reference() );
+		}
+		return 0;
+	}
+
 	public static IEnumerable<Item> Items( Workspace content, UnityScene scene )
 	{
 		var file = scene.File;
@@ -66,7 +103,8 @@ internal static class UnityEquipment
 		{
 			if ( !scene.IsGrabbable( id ) || scene.Nodes.GetValueOrDefault( scene.Parent( id ) ).Name != "ObjectPooler" ) continue;
 			reader.At( file.Objects[id] );
-			foreach ( var component in reader.References() )
+			var components = reader.References();
+			foreach ( var component in components )
 			{
 				if ( content.Resolve( file, component, UnityClass.MonoBehaviour ) is not { } script || script.Entry.Size < 340 ) continue;
 				reader.At( script.Entry );
@@ -81,7 +119,35 @@ internal static class UnityEquipment
 					reader.BaseStream.Position = offset;
 					var reference = reader.Reference();
 					if ( reference.File <= 0 || Store( content, file, reference ) is not { } item ) continue;
-					if ( seen.Add( item.Key ) ) yield return new( item.Key, item.Name, id, type );
+					if ( !seen.Add( item.Key ) ) break;
+					var grip = 0L;
+					Asset? on = null, off = null;
+					var duration = 0f;
+					if ( type is "Torch" or "Glowstick" )
+					{
+						grip = RightGrip( content, scene, components );
+						// Audio fields follow the common equipment data. Glowstick
+						// stores its shake sound separately beside its animator.
+						Asset? Clip( int delta )
+						{
+							if ( offset + delta + 12 > end ) return null;
+							reader.BaseStream.Position = offset + delta;
+							return content.Resolve( file, reader.Reference(), UnityClass.AudioClip );
+						}
+						// Optional references precede the pair. Validate the two
+						// resolved clip types rather than assuming an array length.
+						for ( var start = 252; start <= 300; start += 12 )
+						{
+							if ( Clip( start ) is not { } first ) continue;
+							var second = Clip( start + (type == "Glowstick" ? 268 : 12) );
+							if ( second is null ) continue;
+							(on, off) = (first, second);
+							break;
+						}
+						if ( type == "Glowstick" && content.Resolve( file, reference, UnityClass.MonoBehaviour ) is { } store )
+							duration = Duration( store );
+					}
+					yield return new( item.Key, item.Name, id, type, grip, on, off, duration );
 					break;
 				}
 			}

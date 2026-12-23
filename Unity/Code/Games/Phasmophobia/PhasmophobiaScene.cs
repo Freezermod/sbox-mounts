@@ -59,7 +59,6 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 				Log.Warning( $"Could not read {Title} probe lighting. {error.Message}" );
 			}
 		}
-		Host.StockTruck( scene );
 		var builder = new SceneBuilder( this, scene, root, Host.MovableProps( level ), Host.MapParticles( level ) );
 		builder.Build();
 		surfaces.ClearMeshes();
@@ -160,6 +159,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 			PrepareFixtureAnimations();
 			foreach ( var id in scene.Variants.Keys ) layouts[id] = new();
 			BuildVisuals();
+			BuildTruck();
 			if ( !Application.IsHeadless && weather.IsValid() && host.Host.PrecipitationFor( host.MapIndex ) is { Layers.Count: > 0 } rain )
 			{
 				var cover = new PrecipitationCover( rain.Layers[0] );
