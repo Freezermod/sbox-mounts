@@ -28,6 +28,9 @@ internal sealed partial class PhasmophobiaScene
 		void PrepareFixtureAnimations()
 		{
 			var reveals = ReadReveals();
+			// The pressable and animator frequently live on different objects.
+			var linked = host.Effects.Where( e => e.Value.Animator != 0 && controls.ContainsKey( e.Key ) )
+				.ToLookup( e => e.Value.Animator, e => e.Key );
 			ILookup<long, long> children = null;
 			foreach ( var (id, reference) in scene.Animators )
 			{
@@ -37,6 +40,7 @@ internal sealed partial class PhasmophobiaScene
 				if ( placedProps.ContainsKey( objects.MovableOwner( id ) ) ) continue;
 				var train = node.Name == "Train Set And Table Track A";
 				var controlId = train ? FindTrainControl( id ) : id;
+				if ( !controls.ContainsKey( controlId ) && linked[id].Count() == 1 ) controlId = linked[id].First();
 				var control = controls.GetValueOrDefault( controlId );
 				var triggered = !control.IsValid() && !group.IsValid() && reveals.ContainsKey( id );
 				// A momentary control may live above its animated child.
@@ -118,7 +122,10 @@ internal sealed partial class PhasmophobiaScene
 									b.Replace( " Reverse ", " ", StringComparison.OrdinalIgnoreCase ).Equals( a, StringComparison.OrdinalIgnoreCase ));
 							var firstName = Name( open );
 							var secondName = Name( close );
-							if ( Pair( secondName, firstName ) ) (open, close) = (close, open);
+							// The first track plays when switched off, the second when switched on.
+							if ( secondName.Equals( firstName + " Close", StringComparison.OrdinalIgnoreCase ) ||
+								(control.Action == "Jukebox" && secondName.EndsWith( "finish playing", StringComparison.OrdinalIgnoreCase )) ||
+								Pair( secondName, firstName ) ) (open, close) = (close, open);
 							else if ( !Pair( firstName, secondName ) ) continue;
 							clip = UnityTransformAnimation.Read( open );
 							closing = UnityTransformAnimation.Read( close );
@@ -140,7 +147,12 @@ internal sealed partial class PhasmophobiaScene
 				if ( bindings.Count == 0 ) continue;
 
 				var reverse = closing is null ? null : Bind( closing );
-				if ( reverse != null && !bindings.Keys.ToHashSet().SetEquals( reverse.Keys ) ) continue;
+				// A one-shot may animate extra parts that return to rest.
+				if ( reverse != null && !bindings.Keys.ToHashSet().SetEquals( reverse.Keys ) )
+				{
+					if ( !closing.EndsAtStart() || !bindings.Keys.All( reverse.ContainsKey ) ) continue;
+					foreach ( var bone in reverse.Keys ) bindings.TryAdd( bone, [] );
+				}
 				var animation = new GameObject( group ?? root, false, $"{node.Name} animation" );
 				var player = animation.AddComponent<MountedFixtureAnimation>();
 				if ( triggered ) BindReveal( player, reveals[id] );

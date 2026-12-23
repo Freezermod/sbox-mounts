@@ -254,10 +254,34 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 			new( repeatX, repeatY, tileOffset.X * repeatX, tileOffset.Y * repeatY ), strength, roughness, metalness );
 	}
 
+	readonly Dictionary<Material, float> paintedGround = [];
+
+	internal float GroundProjection( Material material, UnityMesh mesh, ReadOnlySpan<int> triangles )
+	{
+		if ( !paintedGround.TryGetValue( material, out var repeats ) ) return 0;
+		// Some painted pavement has UV islands collapsed to lines. Use a
+		// metric projection for these surfaces, preserving layer ratios.
+		float total = 0, collapsed = 0;
+		for ( var i = 0; i + 2 < triangles.Length; i += 3 )
+		{
+			var a = triangles[i];
+			var b = triangles[i + 1];
+			var c = triangles[i + 2];
+			var p = mesh.Positions;
+			var area = System.Numerics.Vector3.Cross( p[b] - p[a], p[c] - p[a] ).Length();
+			total += area;
+			var x = mesh.Uvs[b] - mesh.Uvs[a];
+			var y = mesh.Uvs[c] - mesh.Uvs[a];
+			if ( Math.Abs( x.X * y.Y - x.Y * y.X ) < area * 1e-6f ) collapsed += area;
+		}
+		return collapsed > total * 0.1f ? 1f / repeats : 0;
+	}
+
 	void BindPaintedGround( Material material, Asset asset, SurfaceAsset input, TextureBinding layers, Asset baseArray )
 	{
 		var packedArray = content.Resolve( asset.File, input.Textures.GetValueOrDefault( "_Metallic_Texture_Array" ).Texture, UnityClass.Texture2DArray );
 		var world = input.Floats.GetValueOrDefault( "_Use_World_UVs" ) > 0.5f;
+		if ( !world ) paintedGround[material] = Math.Max( 1, input.Floats.GetValueOrDefault( "_Tiling_Amount_TS1", 1 ) );
 		if ( world )
 			material.Set( "g_flGroundWorldUv", Math.Max( 0.01f, input.Floats.GetValueOrDefault( "_World_UV_Scale", 1 ) ) / UnityCoordinates.UnitsPerMeter );
 		var packedModes = new Vector4();

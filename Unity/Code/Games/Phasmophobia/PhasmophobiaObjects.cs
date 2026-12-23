@@ -31,6 +31,16 @@ internal sealed class PhasmophobiaObjects( UnityScene scene )
 		return role;
 	}
 
+	public bool HasWorldCollision( long obj )
+	{
+		if ( Role( obj ) == ObjectRole.World ) return true;
+		// Some levels keep player collision alongside their navigation data.
+		// Keep these boxes subject to the regular player layer and trigger filters.
+		for ( var id = obj; scene.Nodes.TryGetValue( id, out var node ); id = scene.Parent( id ) )
+			if ( node.Name == "---NAV---" ) return true;
+		return false;
+	}
+
 	public long MovableOwner( long obj )
 	{
 		if ( obj == 0 ) return 0;

@@ -18,6 +18,8 @@ internal sealed partial class PhasmophobiaScene
 
 		sealed record Switch( GameObject Object, MountedLightSwitch Control, NMatrix Inverse, ObjectRef[] Sources )
 		{
+			public ObjectRef[] Probes { get; set; } = [];
+			public float[] Weights { get; set; } = [];
 			public long LeverObject { get; init; }
 			public NMatrix LeverInverse { get; init; }
 			public UnityGeometry LeverGeometry { get; init; }
@@ -221,8 +223,10 @@ internal sealed partial class PhasmophobiaScene
 
 			try
 			{
-				reader.SkipArray( 12 ); // Reflection probes
-				reader.SkipArray( 4 ); // Reflection probe weights
+				entry.Probes = reader.References();
+				var count = reader.Count( 4 );
+				entry.Weights = new float[count];
+				for ( var i = 0; i < count; i++ ) entry.Weights[i] = reader.ReadSingle();
 				reader.Skip( 24 ); // State, motion sensor and fuse-box settings
 				var lever = scene.TransformOwner( reader.Reference() );
 				if ( lever == 0 || lever == behaviour.Object || SwitchOwner( lever ) != behaviour.Object ) return;

@@ -2,6 +2,13 @@ using Sandbox;
 
 namespace UnityMount.Phasmophobia;
 
+public sealed class MountedProbeLink
+{
+	[Property] public int Index { get; set; }
+	[Property] public MountedLightSwitch Switch { get; set; }
+	[Property] public float Weight { get; set; }
+}
+
 public sealed class MountedReflections : Component, Component.ExecuteInEditor
 {
 	[ConVar( "phasmophobia_reflections", Help = "Baked reflection intensity (0 off, 0.25 night default, 1 original probe intensities, 2 maximum)." )]
@@ -15,16 +22,41 @@ public sealed class MountedReflections : Component, Component.ExecuteInEditor
 
 	[Property] public EnvmapProbe[] Probes { get; set; } = [];
 	[Property] public float[] Intensities { get; set; } = [];
-	float applied;
+	[Property] public MountedProbeLink[] Links { get; set; } = [];
+	float[] weights, applied;
 
-	protected override void OnEnabled() => applied = -1;
+	void ResetWeights()
+	{
+		weights = new float[Probes.Length];
+		applied = new float[Probes.Length];
+		System.Array.Fill( applied, -1 );
+		System.Array.Fill( weights, 1 );
+	}
 
 	protected override void OnUpdate()
 	{
+		if ( weights?.Length != Probes.Length ) ResetWeights();
 		var scale = MountedPostProcessing.Limit( Strength );
-		if ( scale == applied ) return;
+		// Multiple circuits can light the same capture. Use the strongest
+		// active contribution without multiplying a shared baked image.
+		foreach ( var link in Links )
+			if ( (uint)link.Index < weights.Length ) weights[link.Index] = 0;
+		foreach ( var link in Links )
+		{
+			if ( (uint)link.Index >= weights.Length || !link.Switch.IsValid() ) continue;
+			foreach ( var light in link.Switch.Lights )
+			{
+				if ( !light.IsValid() || !light.Powered ) continue;
+				weights[link.Index] = System.Math.Max( weights[link.Index], link.Weight );
+				break;
+			}
+		}
 		for ( var i = 0; i < Probes.Length && i < Intensities.Length; i++ )
-			if ( Probes[i].IsValid() ) Probes[i].TintColor = Color.White * (scale * Intensities[i]);
-		applied = scale;
+		{
+			var intensity = scale * Intensities[i] * weights[i];
+			if ( applied[i] == intensity || !Probes[i].IsValid() ) continue;
+			Probes[i].TintColor = Color.White * intensity;
+			applied[i] = intensity;
+		}
 	}
 }

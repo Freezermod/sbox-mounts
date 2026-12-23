@@ -13,6 +13,7 @@ internal sealed record PhasmophobiaEffect( string Action, Asset[] On, Asset[] Of
 {
 	public bool Sequential { get; init; }
 	public Asset[] Accent { get; init; } = [];
+	public long Animator { get; init; }
 	public long LoopSource { get; init; }
 	public long ShakeObject { get; init; }
 
@@ -33,17 +34,18 @@ internal sealed record PhasmophobiaEffect( string Action, Asset[] On, Asset[] Of
 		return reader.ReadInt32() != 0;
 	}
 
-	static IEnumerable<(int Start, int End)> PlayerActionRanges( UnityScene.Behaviour effect )
+	static IEnumerable<(int Start, int End, string Kind)> PlayerActionRanges( UnityScene.Behaviour effect )
 	{
 		var data = effect.Data;
 		if ( effect.Type != "InteractEffects2" )
 		{
-			yield return (0, data.Length);
+			yield return (0, data.Length, "");
 			yield break;
 		}
 
 		using var reader = effect.Open();
 		var start = -1;
+		var kind = "";
 		var found = false;
 		for ( var offset = 64; offset <= data.Length - 44; offset += 4 )
 		{
@@ -53,20 +55,21 @@ internal sealed record PhasmophobiaEffect( string Action, Asset[] On, Asset[] Of
 			var length = BinaryPrimitives.ReadInt32LittleEndian( data.AsSpan( offset ) );
 			if ( length < 18 || length > 96 || offset + (length + 3) / 4 * 4 + 40 > data.Length ) continue;
 			reader.BaseStream.Position = offset;
-			reader.SkipBlob();
+			var action = reader.Text();
 			if ( reader.ReadInt32() != 0 || reader.ReadInt32() != 15 ||
 				!data.AsSpan( (int)reader.BaseStream.Position ).StartsWith( "Assembly-CSharp"u8 ) ) continue;
 			reader.Skip( 16 ); // Assembly name and alignment
 
-			if ( start >= 0 ) yield return (start, offset - 8); // Next record's reference ID
+			if ( start >= 0 ) yield return (start, offset - 8, kind); // Next record's reference ID
 			reader.Skip( 4 ); // Ghost action
 			var player = reader.ReadInt32() == 1;
 			reader.Skip( 4 ); // Fuse box action
+			kind = action;
 			start = player ? (int)reader.BaseStream.Position : -1;
 			found = true;
 		}
-		if ( start >= 0 ) yield return (start, data.Length);
-		else if ( !found ) yield return (0, data.Length);
+		if ( start >= 0 ) yield return (start, data.Length, kind);
+		else if ( !found ) yield return (0, data.Length, "");
 	}
 
 	// UnityEvent persistent calls store the target PPtr, assembly-qualified type
@@ -141,9 +144,12 @@ internal sealed record PhasmophobiaEffect( string Action, Asset[] On, Asset[] Of
 			Asset[] bank = [];
 			var ordered = false;
 			var sources = new List<long>();
+			var loopClips = new HashSet<Asset>();
+			long animator = 0;
+			long loopSource = 0;
 			// Only accept references whose file and class match. The newer
 			// behaviour keeps player and ghost effects in separate actions.
-			foreach ( var (start, end) in PlayerActionRanges( input ) )
+			foreach ( var (start, end, kind) in PlayerActionRanges( input ) )
 			for ( var i = start; i <= end - 12; i += 4 )
 			{
 				var file = BinaryPrimitives.ReadInt32LittleEndian( data.AsSpan( i ) );
@@ -155,6 +161,11 @@ internal sealed record PhasmophobiaEffect( string Action, Asset[] On, Asset[] Of
 					if ( !scene.File.Objects.TryGetValue( key, out var entry ) ) continue;
 					if ( input.Type is "InteractEffects" or "InteractEffects2" )
 					{
+						if ( entry.Class == UnityClass.Animator )
+						{
+							reader.At( entry );
+							animator = reader.Reference().Id;
+						}
 						if ( scene.Behaviours.TryGetValue( key, out var target ) )
 						{
 							if ( bank.Length == 0 && target.Type is ("RandomAudioClip" or "InteractEffectsAudioController") )
@@ -163,7 +174,11 @@ internal sealed record PhasmophobiaEffect( string Action, Asset[] On, Asset[] Of
 							{
 								using var noise = target.Open();
 								var sound = noise.Reference();
-								if ( sound.File == 0 && scene.AudioSources.ContainsKey( sound.Id ) ) sources.Add( sound.Id );
+								if ( sound.File == 0 && scene.AudioSources.ContainsKey( sound.Id ) )
+								{
+									sources.Add( sound.Id );
+									if ( kind == "InteractEffects2/LoopSound" ) loopSource = sound.Id;
+								}
 							}
 						}
 						else if ( entry.Class == UnityClass.AudioSource && scene.AudioSources.ContainsKey( key ) )
@@ -183,8 +198,11 @@ internal sealed record PhasmophobiaEffect( string Action, Asset[] On, Asset[] Of
 				if ( content.Resolve( scene.File, reference, UnityClass.AudioClip ) is not { } asset ) continue;
 				using var clip = asset.Open();
 				var label = clip.Text().ToLowerInvariant();
-				if ( label.Contains( "servostruggle" ) || label.Contains( "ghost" ) || label.Contains( "creepy" ) || label.Contains( "_gst_" ) ||
+				// Player music can have "ghost" in the song title.
+				var loop = kind == "InteractEffects2/LoopSound";
+				if ( label.Contains( "servostruggle" ) || (!loop && label.Contains( "ghost" )) || label.Contains( "creepy" ) || label.Contains( "_gst_" ) ||
 					label.StartsWith( "impact_" ) || label.Contains( "neon_click" ) ) continue;
+				if ( loop ) loopClips.Add( asset );
 				clips.Add( (asset, label) );
 				i += 8;
 			}
@@ -199,14 +217,14 @@ internal sealed record PhasmophobiaEffect( string Action, Asset[] On, Asset[] Of
 			var loops = new HashSet<Asset>();
 			var accent = new List<Asset>();
 			var train = name.StartsWith( "Model Train Controller", StringComparison.Ordinal );
-			long loopSource = 0;
 			foreach ( var (asset, label) in clips )
 			{
 				// Some looping tracks (including the vinyl song) have no naming
 				// convention. Match the actual AudioSource clip and loop flag.
 				var source = sources.FirstOrDefault( id => scene.AudioSources[id].Loop &&
 					content.Resolve( scene.File, scene.AudioSources[id].Clip, UnityClass.AudioClip ) == asset );
-				if ( source != 0 )
+				if ( loopClips.Contains( asset ) ) loops.Add( asset );
+				else if ( source != 0 )
 				{
 					loops.Add( asset );
 					loopSource = source;
@@ -217,7 +235,7 @@ internal sealed record PhasmophobiaEffect( string Action, Asset[] On, Asset[] Of
 					label.Contains( "radioalarm_ring_player" ) || label is "radio static noise" or "electric fan spin" or "metronome 60bpm" or "radio alarm buzzer" )
 					loops.Add( asset );
 				else if ( label.Contains( "_off" ) || label.EndsWith( " off" ) || label.Contains( "turnoff_" ) ||
-					label.Contains( "blinds_aggressive_release" ) || label.Contains( "slamclose" ) || label.Contains( "register_close" ) || label.EndsWith( "_lock" ) || label == "beartrap open" )
+					label.Contains( "blinds_aggressive_release" ) || label.Contains( "slamclose" ) || label.Contains( "register_close" ) || label.Contains( "_end_" ) || label.EndsWith( "_lock" ) || label == "beartrap open" )
 					off.Add( asset );
 				else on.Add( asset );
 			}
@@ -239,6 +257,8 @@ internal sealed record PhasmophobiaEffect( string Action, Asset[] On, Asset[] Of
 				"Record Player" => "Record player",
 				_ when name.StartsWith( "Lighthouse-Maintenance-Room-Vice", StringComparison.Ordinal ) => "Vise",
 				"CashRegister" => "Cash register",
+				"Jukebox" => "Jukebox",
+				_ when clips.Any( c => c.Name.Contains( "_horn_" ) ) => "Honk",
 				"Laptop" or "Laptop WIL" => "Laptop",
 				_ => breaker ? "Power" : "Use"
 			};
@@ -246,6 +266,7 @@ internal sealed record PhasmophobiaEffect( string Action, Asset[] On, Asset[] Of
 			// occupy the direct array, while player keystrokes use the event bank.
 			result[id] = new( action, bank.Length > 0 ? bank : on.ToArray(), off.ToArray(), loops.ToArray(), visuals.ToArray(), breaker )
 			{
+				Animator = animator,
 				Sequential = ordered,
 				Accent = accent.ToArray(),
 				LoopSource = loopSource

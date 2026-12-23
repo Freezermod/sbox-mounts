@@ -144,7 +144,7 @@ internal sealed class UnityGeometry
 	public void AddVisual( UnityMesh mesh, UnityMesh.Part part, Material material, NMatrix transform, NVector4 lightmapUv, NVector2 offset = default, bool batched = false )
 		=> AddVisual( mesh, mesh.Triangles( part ), material, transform, lightmapUv, offset, batched );
 
-	public void AddVisual( UnityMesh mesh, ReadOnlySpan<int> indices, Material material, NMatrix transform, NVector4 lightmapUv, NVector2 offset = default, bool batched = false )
+	public void AddVisual( UnityMesh mesh, ReadOnlySpan<int> indices, Material material, NMatrix transform, NVector4 lightmapUv, NVector2 offset = default, bool batched = false, float groundProjection = 0 )
 	{
 		if ( indices.Length == 0 || !NMatrix.Invert( transform, out var inverse ) ) return;
 		var normalMatrix = NMatrix.Transpose( inverse );
@@ -185,6 +185,7 @@ internal sealed class UnityGeometry
 				var baked = mesh.LightmapUvs[index];
 				var paint = mesh.Paint?[index] ?? NVector4.Zero;
 				var position = NVector3.Transform( mesh.Positions[index], transform );
+				if ( groundProjection > 0 ) uv = new( position.X * groundProjection, position.Z * groundProjection );
 				if ( wind )
 				{
 					var fraction = (position.Y - bottom) / height;

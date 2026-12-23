@@ -217,6 +217,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 		{
 			var probes = new List<EnvmapProbe>();
 			var intensities = new List<float>();
+			var links = new List<MountedProbeLink>();
 			foreach ( var input in scene.Probes )
 			{
 				var (matrix, active) = scene.World( input.Object );
@@ -237,12 +238,22 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 				probe.Feathering = input.Blend * UnityCoordinates.UnitsPerMeter;
 				probe.Priority = input.Priority;
 				probe.TintColor = Color.White * (MountedPostProcessing.Limit( MountedReflections.Strength ) * input.Intensity);
+				foreach ( var entry in switches.Values )
+				for ( var i = 0; i < entry.Probes.Length; i++ )
+				{
+					var reference = entry.Probes[i];
+					if ( reference.File != 0 || reference.Id != input.Id || entry.Control.Lights.Length == 0 ) continue;
+					var weight = i < entry.Weights.Length ? entry.Weights[i] : 1f;
+					if ( !float.IsFinite( weight ) || weight < 0 ) continue;
+					links.Add( new() { Index = probes.Count, Switch = entry.Control, Weight = weight } );
+				}
 				probes.Add( probe );
 				intensities.Add( input.Intensity );
 				obj.Enabled = true;
 			}
 			if ( probes.Count == 0 ) return;
 			var reflections = root.AddComponent<MountedReflections>();
+			reflections.Links = links.ToArray();
 			reflections.Probes = probes.ToArray();
 			reflections.Intensities = intensities.ToArray();
 		}
@@ -424,8 +435,31 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 
 		void BuildVisuals()
 		{
+			// A fixture can export its mesh on both the animated transform
+			// and its LOD0 child. Keep the child only for matching geometry.
+			var duplicates = new HashSet<long>();
+			var animated = scene.Renderers().Where( x => FixtureBoneOwner( x.Data.Object ) != 0 )
+				.ToLookup( x => x.Data.Object );
+			foreach ( var group in animated )
+			{
+				var id = group.Key;
+				var parent = scene.Parent( id );
+				if ( parent == 0 || !animated.Contains( parent ) ||
+					scene.Nodes[id].Name != scene.Nodes[parent].Name + "_LOD0" ||
+					scene.World( id ).Matrix != scene.World( parent ).Matrix ) continue;
+				foreach ( var child in group )
+				foreach ( var other in animated[parent] )
+				{
+					if ( child.Data.Materials.SequenceEqual( other.Data.Materials ) &&
+						Content.Resolve( scene.File, child.Mesh, UnityClass.Mesh ) is { } a &&
+						Content.Resolve( scene.File, other.Mesh, UnityClass.Mesh ) is { } b &&
+						ReadMesh( a ) is { } first && ReadMesh( b ) is { } second &&
+						first.Positions.AsSpan().SequenceEqual( second.Positions ) ) duplicates.Add( other.Data.Id );
+				}
+			}
 			foreach ( var (renderer, reference) in scene.Renderers( includeShadowCasters: true, includeVariants: true ) )
 			{
+				if ( duplicates.Contains( renderer.Id ) ) continue;
 				if ( weatherModels.ContainsKey( renderer.Object ) ) continue;
 				var role = objects.Role( renderer.Object );
 				if ( role == ObjectRole.World && (objects.IsOcclusionProxy( renderer.Object ) ||
@@ -553,7 +587,9 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 			for ( var i = 0; i < count; i++ )
 			{
 				var material = RendererMaterial( renderer, i );
-				destination.AddVisual( mesh, mesh.Parts[first + i], material, transform, renderer.LightmapUv, offset, batched );
+				var indices = mesh.Triangles( mesh.Parts[first + i] );
+				var projection = Surfaces.GroundProjection( material, mesh, indices );
+				destination.AddVisual( mesh, indices, material, transform, renderer.LightmapUv, offset, batched, projection );
 				if ( !renderer.ShadowsOnly && Surfaces.HasStreamedMaps( material ) ) host.placements.Add( (position, material) );
 			}
 		}
@@ -600,10 +636,23 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 				destination.AddBoxCollision( (min + max) * 0.5f, max - min, transform, host.FootstepSurface( material ), primitive: true );
 			}
 
+			// Preserve the actual hit surface for mesh-operated devices. A horn
+			// inside a closed cabin needs its vehicle shell to forward use.
+			var meshOwners = scene.LayoutColliders.Where( c => !c.Trigger && c.Mesh.Id != 0 ).Select( c => c.Object ).ToHashSet();
+			var hitTargets = new Dictionary<long, (MountedInteraction Control, UnityGeometry Geometry, NMatrix Inverse)>();
+			foreach ( var (id, control) in controls )
+			{
+				var owner = control.Action == "Honk" ? scene.Parent( id ) : id;
+				if ( owner == 0 || (control.Action != "Honk" && !meshOwners.Contains( id )) ) continue;
+				var pose = NMatrix.CreateFromQuaternion( scene.WorldRotation( id ) ) *
+					NMatrix.CreateTranslation( scene.World( id ).Matrix.Translation );
+				if ( NMatrix.Invert( pose, out var inverse ) ) hitTargets[owner] = (control, new(), inverse);
+			}
+
 			foreach ( var shape in scene.LayoutColliders )
 			{
 				if ( shape.Trigger || clothGrabObjects.Contains( shape.Object ) || objects.IsTruckExitBlocker( shape.Object ) ||
-					objects.Role( shape.Object ) != ObjectRole.World || waterSurfaces.Contains( shape.Object ) ||
+					!objects.HasWorldCollision( shape.Object ) || waterSurfaces.Contains( shape.Object ) ||
 					placedProps.ContainsKey( objects.MovableOwner( shape.Object ) ) ||
 					(shape.Mesh.Id == 0 && (switches.ContainsKey( shape.Object ) || soundControls.Contains( shape.Object ))) || !scene.Nodes.TryGetValue( shape.Object, out var node ) ||
 					(node.Layer is >= 0 and < 32 && (collisionMask & (1u << node.Layer)) == 0 && DoorOwner( shape.Object ) == 0) )
@@ -627,7 +676,19 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 					destination = bone.Geometry;
 					transform = world * bone.Inverse;
 				}
-				else destination = Destination( shape.Object, world, out transform, material );
+				else
+				{
+					var owner = shape.Object;
+					while ( owner != 0 && !hitTargets.ContainsKey( owner ) ) owner = scene.Parent( owner );
+					if ( owner != 0 && DoorOwner( shape.Object ) == 0 &&
+						(owner == shape.Object || hitTargets[owner].Control.Action == "Honk") )
+					{
+						var target = hitTargets[owner];
+						destination = target.Geometry;
+						transform = world * target.Inverse;
+					}
+					else destination = Destination( shape.Object, world, out transform, material );
+				}
 				var surface = host.FootstepSurface( material );
 				switch ( shape.Kind )
 				{
@@ -644,6 +705,8 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 						break;
 				}
 			}
+			foreach ( var (id, target) in hitTargets )
+				if ( target.Geometry.HasGeometry ) Attach( target.Control.GameObject, target.Geometry, $"interaction_{id}", true );
 		}
 
 		void BuildTerrain()
@@ -708,6 +771,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 						glowing.Add( renderer.Object );
 			}
 			var fogLights = ReadFogLights();
+			var rotations = scene.Behaviours.Values.Where( x => x.Type == "DOTweenAnimation" ).ToLookup( x => x.Object );
 			var beams = scene.Behaviours.Values.Where( x => x.Type == "VolumetricLightBeamHD" ).ToLookup( x => x.Object );
 			foreach ( var (id, input) in scene.Lights )
 			{
@@ -752,6 +816,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 				};
 				light.Enabled = active && (direct || independent || input.Enabled);
 				if ( weatherLight ) BindWeather( lamp, mask );
+				foreach ( var tween in rotations[input.Object] ) MountedWeatherRotation.Bind( lamp, scene, tween );
 				// Keep the authored shadow flag as the camera moves. The renderer
 				// budgets and caches local maps based on their size in each view.
 				// The proxy for an inactive, baked-only emissive fixture supplies
