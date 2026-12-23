@@ -44,6 +44,15 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 				if ( content.Resolve( file.File, input.Shader, UnityClass.Shader ) is { } shader &&
 					content.ShaderName( shader ) == "Shader Graphs/UV_Light_Reveal" )
 					return materials[(source, baked, renderingLayers)] = Reveal( name, file, ResolveSurface( shader, input ) ?? input );
+				if ( input.Floats.TryGetValue( "_RefractionIOR", out var ior ) && ior is > 1 and < 4 &&
+					content.Resolve( file.File, input.Shader, UnityClass.Shader ) is { } glass &&
+					content.ShaderName( glass ).Contains( "Alpha Blend Refractive", StringComparison.Ordinal ) )
+				{
+					material = Sandbox.Material.Create( name, "shaders/unity/phasmophobia_refraction.shader" );
+					material.Set( "g_flIor", ior );
+					material.Set( "g_flSmoothness", Math.Clamp( input.Floats.GetValueOrDefault( "_Smoothness", 0.95f ), 0, 1 ) );
+					return materials[(source, baked, renderingLayers)] = material;
+				}
 				var layers = input.Textures.GetValueOrDefault( "_Base_Color_Texture_Array" );
 				var painted = input.Floats.ContainsKey( "_Texture_Array_Index_TS1" )
 					? content.Resolve( file.File, layers.Texture, UnityClass.Texture2DArray )
@@ -321,9 +330,17 @@ internal sealed partial class UnitySurfaces( Workspace content, string prefix, A
 		material.Set( $"g_vGroundSurface{index}", new Vector4( normalMode, strength, roughness, metalness ) );
 	}
 
-	static void BindVegetation( Material material, SurfaceAsset input )
+	readonly HashSet<Material> grassCards = [];
+	public bool IsGrassCard( Material material ) => grassCards.Contains( material );
+
+	void BindVegetation( Material material, SurfaceAsset input )
 	{
 		var values = input.Floats;
+		// Small two-sided grass cutouts otherwise render into every local
+		// shadow face. Keep floors and opaque vegetation in the caster set.
+		if ( input.Name.Contains( "Grass", StringComparison.OrdinalIgnoreCase ) &&
+			values.GetValueOrDefault( "_Cull", 2 ) == 0 && material.GetFeature( "F_ALPHA_TEST" ) != 0 )
+			grassCards.Add( material );
 		if ( !values.ContainsKey( "_EnableWind" ) && !values.ContainsKey( "_WindQuality" ) &&
 			!values.ContainsKey( "_WindStrength" ) && !values.ContainsKey( "_WindEnable" ) &&
 			!values.ContainsKey( "_WindColorThreshold" ) && !values.ContainsKey( "_WindEnableType" ) ) return;

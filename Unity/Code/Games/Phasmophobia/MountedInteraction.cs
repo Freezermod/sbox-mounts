@@ -26,7 +26,13 @@ public sealed class MountedInteraction : Component, Component.IPressable
 	[Property] public Vector3 Center { get; set; }
 	[Property, Sync] public bool Running { get; set; }
 	[Sync] public int Variant { get; set; }
-	float nextPress;
+	[Property] public float StartDelay { get; set; }
+	[Property] public float StopDelay { get; set; }
+	[Property] public float PulseDuration { get; set; }
+	[Property] public float[] PlayTimes { get; set; } = [];
+	float nextPress, finishAt, startAt;
+	bool pendingPower;
+	float powerAt;
 	float? leverTravel;
 	float retryAt;
 	int nextNote;
@@ -37,12 +43,12 @@ public sealed class MountedInteraction : Component, Component.IPressable
 
 	IPressable.Tooltip? IPressable.GetTooltip( IPressable.Event e )
 	{
-		var title = Toggle ? (Running ? "Turn off" : "Turn on") : Action;
+		var title = PlayTimes.Length > 0 ? Action : Toggle ? (Running ? "Turn off" : "Turn on") : Action;
 		if ( Action == "Blind" ) title = Running ? "Lower blind" : "Raise blind";
 		else if ( Action == "Vise" ) title = Running ? "Loosen vise" : "Tighten vise";
 		else if ( Action == "Garage" ) title = Running ? "Close garage" : "Open garage";
 		else if ( Action is "Turn" or "Tilt" ) title = Running ? "Straighten" : Action;
-		else if ( Toggle && Action != "Use" ) title += " " + Action.ToLowerInvariant();
+		else if ( PlayTimes.Length == 0 && Toggle && Action != "Use" ) title += " " + Action.ToLowerInvariant();
 		return new( title, "touch_app", null );
 	}
 
@@ -55,12 +61,26 @@ public sealed class MountedInteraction : Component, Component.IPressable
 	[Rpc.Host]
 	void Use()
 	{
-		if ( Time.Now < nextPress ) return;
-		nextPress = Time.Now + (Action == "Flush" ? 3 : 0.2f);
+		if ( Time.Now < nextPress || pendingPower || finishAt > 0 ) return;
+		var delay = Running ? StopDelay : StartDelay;
+		nextPress = Time.Now + Math.Max( delay, Math.Max( PulseDuration, Action == "Flush" ? 3 : 0.2f ) );
+		if ( PowerLever.IsValid() )
+		{
+			pendingPower = true;
+			powerAt = Time.Now + 0.16f;
+			nextPress = powerAt + 0.16f;
+			Play( !Running, 0, -1 );
+			return;
+		}
 		if ( Toggle )
 		{
 			if ( !Running && Loops.Length > 0 ) Variant = Random.Shared.Next( Loops.Length );
 			Running = !Running;
+			if ( Running && (uint)Variant < PlayTimes.Length )
+			{
+				finishAt = Time.Now + delay + PlayTimes[Variant];
+				nextPress = finishAt;
+			}
 		}
 		var on = !Toggle || Running;
 		var count = on || OffSamples.Length == 0 ? OnSamples.Length : OffSamples.Length;
@@ -74,6 +94,7 @@ public sealed class MountedInteraction : Component, Component.IPressable
 	void Play( bool on, int index, int accent )
 	{
 		if ( !Toggle ) SincePress = 0;
+		if ( on ) startAt = Time.Now + StartDelay;
 		var samples = on || OffSamples.Length == 0 ? OnSamples : OffSamples;
 		var position = WorldTransform.PointToWorld( Center );
 		if ( (uint)index < samples.Length )
@@ -86,7 +107,12 @@ public sealed class MountedInteraction : Component, Component.IPressable
 	{
 		if ( PowerLever.IsValid() )
 		{
-			var target = Running ? 1f : 0f;
+			if ( pendingPower && Time.Now >= powerAt )
+			{
+				pendingPower = false;
+				Running = !Running;
+			}
+			var target = Running != pendingPower ? 1f : 0f;
 			var previous = leverTravel ?? target;
 			if ( leverTravel != target )
 			{
@@ -99,7 +125,12 @@ public sealed class MountedInteraction : Component, Component.IPressable
 		}
 		if ( Glow.IsValid() ) Glow.Enabled = ActiveEffect;
 		if ( Screen.IsValid() ) Screen.Attributes.Set( "UnityFixtureEmission", Running ? 1f : 0f );
-		if ( !Running || Loops.Length == 0 )
+		if ( Running && finishAt > 0 && Time.Now >= finishAt )
+		{
+			Running = false;
+			finishAt = 0;
+		}
+		if ( !Running || Loops.Length == 0 || Time.Now < startAt )
 		{
 			if ( started ) Stop();
 			return;
@@ -108,7 +139,7 @@ public sealed class MountedInteraction : Component, Component.IPressable
 		var position = AudioAnchor.IsValid() ? AudioAnchor.WorldPosition : WorldTransform.PointToWorld( LoopCenter );
 		if ( !sound.IsValid() || !sound.IsPlaying )
 		{
-			if ( Time.Now < retryAt || Application.IsHeadless ) return;
+			if ( Time.Now < retryAt || Application.IsHeadless || (started && PlayTimes.Length > 0) ) return;
 			retryAt = Time.Now + 1;
 			started = true;
 			sound = MountedAudio.Play( Loops[Math.Clamp( Variant, 0, Loops.Length - 1 )], position, volume, LoopPitch, 1, LoopDistance );

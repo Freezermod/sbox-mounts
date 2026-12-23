@@ -258,6 +258,12 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 			reflections.Intensities = intensities.ToArray();
 		}
 
+		static void BindRefraction( GameObject obj, Model model )
+		{
+			if ( model.Materials.Any( m => m.Shader.ToString().Contains( "phasmophobia_refraction", StringComparison.OrdinalIgnoreCase ) ) )
+				obj.AddComponent<MountedRefraction>();
+		}
+
 		void PlaceProps()
 		{
 			if ( props is null ) return;
@@ -277,6 +283,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 				// Loose equipment can be authored just above its resting surface.
 				prop.StartAsleep = !scene.IsPickupEquipment( id );
 				prop.Model = model;
+				BindRefraction( instance, model );
 				instance.Enabled = true;
 				placedProps.Add( id, instance );
 			}
@@ -485,9 +492,17 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 					!TryPlaceAnimatedFixture( renderer, reference, world ) && !TryPlaceMovingPart( renderer, reference, world ) && !TryPlaceWater( renderer, reference, world ) && !TryPlaceLeverRenderer( renderer, reference, world ) &&
 					!TryPlaceFixtureRenderer( renderer, reference, world ) )
 				{
-					var fixedVisual = !renderer.CastsShadows && DoorOwner( renderer.Object ) == 0;
+					var grass = renderer.Materials.Length == 1 && Surfaces.IsGrassCard( RendererMaterial( renderer, 0 ) );
+					var fixedVisual = (!renderer.CastsShadows || grass) && DoorOwner( renderer.Object ) == 0;
 					PlaceRenderer( renderer, reference, world, fixedVisual ? Cell( nonCastingCells, world ) : null );
 				}
+			}
+
+			foreach ( var (line, points, width, scale) in scene.Ribbons )
+			{
+				var (world, active) = scene.World( line.Object );
+				if ( !active || objects.Role( line.Object ) != ObjectRole.World ) continue;
+				Cell( line.CastsShadows ? cells : nonCastingCells, world ).AddRibbon( RendererMaterial( line, 0 ), points, width, scale );
 			}
 
 			BuildWeatherModels();
@@ -498,6 +513,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 				var owner = SwitchOwner( skin.Renderer.Object );
 				if ( !switches.TryGetValue( owner, out var control ) )
 				{
+					PlaceStrands( skin );
 					PlaceSkin( skin );
 					continue;
 				}
@@ -1121,6 +1137,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 			{
 				var renderer = obj.AddComponent<ModelRenderer>();
 				renderer.Model = model;
+				BindRefraction( obj, model );
 				renderer.RenderType = shadows;
 				if ( shadows != ModelRenderer.ShadowRenderType.Off ) BindShadowPlanes( renderer, geometry, model.Bounds );
 				if ( geometry.HasWind && weather.IsValid() ) weather.Vegetation.Add( renderer );

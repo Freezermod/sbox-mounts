@@ -13,6 +13,9 @@ internal sealed record PhasmophobiaEffect( string Action, Asset[] On, Asset[] Of
 {
 	public bool Sequential { get; init; }
 	public Asset[] Accent { get; init; } = [];
+	public float StartDelay { get; init; }
+	public float StopDelay { get; init; }
+	public bool FinitePlayback { get; init; }
 	public long Animator { get; init; }
 	public long LoopSource { get; init; }
 	public long ShakeObject { get; init; }
@@ -149,7 +152,17 @@ internal sealed record PhasmophobiaEffect( string Action, Asset[] On, Asset[] Of
 			long loopSource = 0;
 			// Only accept references whose file and class match. The newer
 			// behaviour keeps player and ghost effects in separate actions.
-			foreach ( var (start, end, kind) in PlayerActionRanges( input ) )
+			float startDelay = 0, stopDelay = 0;
+			var actions = PlayerActionRanges( input ).ToArray();
+			foreach ( var (start, end, kind) in actions )
+			{
+				if ( kind != "InteractEffects2/ToggleDelayAction" || end - start < 8 ) continue;
+				var onTime = BinaryPrimitives.ReadSingleLittleEndian( data.AsSpan( start ) );
+				var offTime = BinaryPrimitives.ReadSingleLittleEndian( data.AsSpan( start + 4 ) );
+				if ( onTime is >= 0 and < 60 && offTime is >= 0 and < 60 )
+					(startDelay, stopDelay) = (onTime, offTime);
+			}
+			foreach ( var (start, end, kind) in actions )
 			for ( var i = start; i <= end - 12; i += 4 )
 			{
 				var file = BinaryPrimitives.ReadInt32LittleEndian( data.AsSpan( i ) );
@@ -266,6 +279,12 @@ internal sealed record PhasmophobiaEffect( string Action, Asset[] On, Asset[] Of
 			// occupy the direct array, while player keystrokes use the event bank.
 			result[id] = new( action, bank.Length > 0 ? bank : on.ToArray(), off.ToArray(), loops.ToArray(), visuals.ToArray(), breaker )
 			{
+				StartDelay = startDelay,
+				StopDelay = stopDelay,
+				// Some actions use LoopSound as a transport for a single clip.
+				// A lone non-looping source returns to idle when playback ends.
+				FinitePlayback = actions.Length == 1 && actions[0].Kind == "InteractEffects2/LoopSound" &&
+					loops.Count > 0 && scene.AudioSources.TryGetValue( loopSource, out var audio ) && !audio.Loop,
 				Animator = animator,
 				Sequential = ordered,
 				Accent = accent.ToArray(),

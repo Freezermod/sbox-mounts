@@ -41,6 +41,7 @@ internal enum UnityClass
 	Animator = 95,
 	RenderSettings = 104,
 	Light = 108,
+	LineRenderer = 120,
 	MonoBehaviour = 114,
 	MonoScript = 115,
 	SphereCollider = 135,

@@ -49,7 +49,7 @@ internal sealed partial class UnitySurfaces
 		// Unassigned renderers combine both masks. Warping their coordinates can
 		// introduce seams across otherwise uniform surfaces.
 		var options = probeOptions;
-		if ( options.y < 0 ) options.y = (layers & (firstLayer | secondLayer)) != 0 ? 1 : 0;
+		if ( options.y < 0 ) options.y = (layers & (firstLayer | secondLayer)) != 0 ? 1 : -1;
 		return options;
 	}
 

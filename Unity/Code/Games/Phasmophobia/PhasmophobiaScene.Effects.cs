@@ -21,7 +21,7 @@ public sealed partial class PhasmophobiaMount
 		foreach ( var input in controls[index].Values )
 		{
 			foreach ( var clip in input.On.Concat( input.Off ).Concat( input.Accent ) ) RegisterSound( context, clip, false );
-			foreach ( var loop in input.Loops ) RegisterSound( context, loop, true );
+			foreach ( var loop in input.Loops ) RegisterSound( context, loop, !input.FinitePlayback );
 		}
 	}
 }
@@ -90,7 +90,11 @@ internal sealed partial class PhasmophobiaScene
 				}
 				control.OnSamples = input.On.Select( x => Path( x, false ) ).ToArray();
 				control.OffSamples = input.Off.Select( x => Path( x, false ) ).ToArray();
-				control.Loops = input.Loops.Select( x => Path( x, true ) ).ToArray();
+				control.StartDelay = input.StartDelay;
+				control.StopDelay = input.StopDelay;
+				control.Loops = input.Loops.Select( x => Path( x, !input.FinitePlayback ) ).ToArray();
+				if ( input.FinitePlayback )
+					control.PlayTimes = input.Loops.Select( x => UnityAudio.ReadClip( x ).Duration / Math.Max( 0.01f, Math.Abs( control.LoopPitch ) ) ).ToArray();
 				if ( input.Action == "Blind" ) (control.OnSamples, control.OffSamples) = (control.OffSamples, control.OnSamples);
 				control.Toggle = scene.Sinks.ContainsKey( id ) || input.Action is "Turn" or "Tilt" or "Laptop" or "Vise" || input.Breaker || input.Off.Length > 0 || input.Loops.Length > 0;
 				if ( input.Action is "Whistle" or "Steam" ) control.Toggle = false;

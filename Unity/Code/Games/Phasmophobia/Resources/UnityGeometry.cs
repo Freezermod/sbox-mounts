@@ -60,6 +60,28 @@ internal sealed class UnityGeometry
 	string roundSurface;
 	string terrainSurface;
 
+	public void AddRibbon( Material material, NVector3[] points, float width, NVector2 scale )
+	{
+		if ( !surfaces.TryGetValue( material, out var surface ) ) surfaces.Add( material, surface = new( material ) );
+		var distance = 0f;
+		for ( var i = 0; i < points.Length; i++ )
+		{
+			if ( i > 0 ) distance += NVector3.Distance( points[i], points[i - 1] );
+			var tangent = UnityCoordinates.Direction( points[Math.Min( i + 1, points.Length - 1 )] - points[Math.Max( i - 1, 0 )] ).Normal;
+			var normal = Vector3.Cross( tangent, Math.Abs( tangent.z ) < 0.99f ? Vector3.Up : Vector3.Left ).Normal;
+			var across = Vector3.Cross( normal, tangent );
+			var start = surface.Vertices.Count;
+			for ( var side = 0; side < 2; side++ )
+				surface.Vertices.Add( new MapVertex
+				{
+					Position = UnityCoordinates.Position( points[i] ) + across * ((side - 0.5f) * width * UnityCoordinates.UnitsPerMeter),
+					Normal = normal, Tangent = new Vector4( tangent, 1 ), Color = Color.White,
+					TextureUv = new( distance * scale.X, side * scale.Y, 0, 0 )
+				} );
+			if ( i > 0 ) surface.Indices.AddRange( [start - 2, start, start + 1, start - 2, start + 1, start - 1] );
+		}
+	}
+
 	public void AddVolume( Material material, Vector3 center, Vector3 half )
 	{
 		var surface = new Surface( material );

@@ -162,6 +162,7 @@ internal sealed partial class PhasmophobiaScene
 				var join = player.Loop && !clip.EndsAtStart();
 				player.Duration = join ? clip.Duration * (clip.Intervals + 1) / clip.Intervals : clip.Duration;
 				player.CloseDuration = closing?.Duration ?? 0;
+				if ( pulse ) control.PulseDuration = Math.Max( control.PulseDuration, player.Duration );
 				var rig = new Rig( player, clip, bindings, reverse is null ? null : new Rig( player, closing, reverse ) );
 				foreach ( var animated in bindings.Keys ) rigs[animated] = rig;
 				animation.Enabled = true;

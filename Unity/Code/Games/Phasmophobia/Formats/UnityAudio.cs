@@ -6,7 +6,7 @@ namespace UnityMount.Formats;
 
 internal static class UnityAudio
 {
-	internal readonly record struct Clip( string Name, int Channels, int Rate, StreamingData Stream );
+	internal readonly record struct Clip( string Name, int Channels, int Rate, float Duration, StreamingData Stream );
 	internal readonly record struct AttenuationKey( float Time, float Value, float InSlope, float OutSlope );
 	internal readonly record struct Source( long Object, ObjectRef Clip, float Volume, float Pitch, float Blend, float MinDistance,
 		float MaxDistance, int Rolloff, AttenuationKey[] Attenuation, bool Autoplay, bool Loop, ObjectRef Mixer );
@@ -89,13 +89,15 @@ internal static class UnityAudio
 		reader.Skip( 4 ); // Load type
 		var channels = reader.ReadInt32();
 		var rate = reader.ReadInt32();
-		reader.Skip( 20 ); // Format, duration and loading flags
+		reader.Skip( 4 ); // Bits per sample
+		var duration = reader.ReadSingle();
+		reader.Skip( 12 ); // Loading flags
 		var path = reader.Text();
 		var offset = reader.ReadInt64();
 		var size = reader.ReadInt64();
 		if ( size <= 0 || size > int.MaxValue || offset < 0 || string.IsNullOrEmpty( path ) )
 			throw new InvalidDataException( "Invalid AudioClip resource range." );
-		return new( name, channels, rate, new( offset, (int)size, path ) );
+		return new( name, channels, rate, duration, new( offset, (int)size, path ) );
 	}
 
 	internal static Source? ReadSource( UnityReader reader, ObjectEntry entry, float? animatedVolume = null )

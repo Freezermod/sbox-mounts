@@ -231,7 +231,7 @@ float3 ProbeSamplePoint( float3 cell, uint mask )
 	return floor( cell ) + moment / max( total, 0.0001 );
 }
 
-float3 ProbeIrradiance( float3 position, float3 normal )
+float3 ProbeIrradiance( float3 position, float3 normal, float3 geometric )
 {
 	if ( g_flUnityProbeScale <= 0 ) return 0;
 	// Unity 6 normal and view bias keep the lookup on the visible side of the wall.
@@ -262,6 +262,10 @@ float3 ProbeIrradiance( float3 position, float3 normal )
 		if ( mask == 0 ) return 0;
 		cell = ProbeSamplePoint( cell, mask );
 	}
+	// Unlayered ceilings can span an indoor and an outdoor probe row.
+	// Sample the row below the surface instead of blending through the roof.
+	if ( g_vUnityProbeOptions.y < 0 )
+		cell.y = lerp( cell.y, floor( cell.y ), smoothstep( 0.85, 0.99, -geometric.z ) );
 	float3 uvw = (float3( tile ) + cell + 0.5) / float3( width, height, depth );
 	float3 irradiance = g_tUnityProbes.SampleLevel( g_sClamp, uvw, 0 ).rgb;
 	if ( g_vUnityProbeOptions.x > 0 )
@@ -311,7 +315,7 @@ float4 ShadeUnityLit( PixelInput i, Material m, float3 specularMap )
 	CalculateIndirectLighting( terms, input );
 	terms.vDiffuse = unityDiffuseLight;
 	terms.vSpecular = unitySpecularLight * f0 * g_flUnityHighlights;
-	terms.vIndirectDiffuse += ProbeIrradiance( m.WorldPosition, m.Normal );
+	terms.vIndirectDiffuse += ProbeIrradiance( m.WorldPosition, m.Normal, m.GeometricNormal );
 	terms.vIndirectDiffuse *= CalculateDiffuseAmbientOcclusion( input, terms );
 	terms.vIndirectSpecular *= CalculateSpecularAmbientOcclusion( input, terms );
 	float3 radiance = diffuse * (terms.vDiffuse + terms.vIndirectDiffuse) +

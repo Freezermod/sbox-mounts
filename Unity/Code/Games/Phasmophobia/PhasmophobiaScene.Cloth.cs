@@ -19,6 +19,64 @@ internal sealed partial class PhasmophobiaScene
 		readonly Dictionary<long, ClothDoor> clothOwners = [];
 		readonly HashSet<long> clothGrabObjects = [];
 
+		void PlaceStrands( UnityScene.Skin skin )
+		{
+			var renderer = skin.Renderer;
+			if ( skin.Bones.Length != 0 || !scene.Cloth.ContainsKey( renderer.Object ) ||
+				objects.Role( renderer.Object ) != ObjectRole.World ||
+				Content.Resolve( scene.File, skin.Mesh, UnityClass.Mesh ) is not { } asset ||
+				ReadMesh( asset ) is not { Parts.Length: 1 } mesh ) return;
+
+			// Disjoint width intervals identify independent strips even where
+			// UV seams split their vertex indices. Ignore continuous sheets.
+			var points = mesh.Positions;
+			var triangles = mesh.Triangles( mesh.Parts[0] );
+			var spans = new List<(float Min, float Max, int Index)>();
+			for ( var i = 0; i + 2 < triangles.Length; i += 3 )
+			{
+				var a = points[triangles[i]].Z;
+				var b = points[triangles[i + 1]].Z;
+				var c = points[triangles[i + 2]].Z;
+				spans.Add( (Math.Min( a, Math.Min( b, c ) ), Math.Max( a, Math.Max( b, c ) ), i) );
+			}
+			var strips = new List<List<int>>();
+			var edge = float.NegativeInfinity;
+			foreach ( var span in spans.OrderBy( x => x.Min ) )
+			{
+				if ( span.Min > edge + 0.0001f ) strips.Add( [] );
+				edge = Math.Max( edge, span.Max );
+				for ( var i = 0; i < 3; i++ ) strips[^1].Add( triangles[span.Index + i] );
+			}
+			if ( strips.Count is < 3 or > 128 ) return;
+			var bounds = strips.Select( indices => (Min: indices.Select( i => points[i] ).Aggregate( NVector3.Min ),
+				Max: indices.Select( i => points[i] ).Aggregate( NVector3.Max )) ).ToArray();
+			if ( bounds.Any( b => b.Max.Y - b.Min.Y < 10 * Math.Max( b.Max.Z - b.Min.Z, b.Max.X - b.Min.X ) ) ) return;
+
+			var world = scene.World( renderer.Object ).Matrix;
+			if ( !NMatrix.Decompose( world, out var scale, out var rotation, out _ ) ) return;
+			var top = bounds.Max( b => b.Max.Y );
+			var group = new GameObject( root, false, scene.Nodes[renderer.Object].Name )
+			{
+				LocalPosition = UnityCoordinates.Position( NVector3.Transform( new NVector3( 0, top, 0 ), world ) ),
+				LocalRotation = UnityCoordinates.Orientation( rotation )
+			};
+			var strands = new GameObject[strips.Count];
+			var material = RendererMaterial( renderer, 0 );
+			for ( var i = 0; i < strips.Count; i++ )
+			{
+				var pivot = (bounds[i].Min + bounds[i].Max) * 0.5f;
+				pivot.Y = top;
+				var geometry = new UnityGeometry();
+				geometry.AddVisual( mesh, strips[i].ToArray(), material, NMatrix.CreateTranslation( -pivot ) * NMatrix.CreateScale( scale ), renderer.LightmapUv );
+				pivot.Y = 0;
+				strands[i] = new GameObject( group, true, "Strand" ) { LocalPosition = UnityCoordinates.Position( pivot * scale ) };
+				Attach( strands[i], geometry, $"cloth_{renderer.Id}_{i}", false );
+			}
+			group.AddComponent<MountedStrandCurtain>().Strands = strands;
+			group.Enabled = true;
+		}
+
+
 		void PrepareClothDoor( UnityScene.Behaviour behaviour )
 		{
 			// The derived ClothDoor fields follow the base Door's interaction data.

@@ -60,3 +60,15 @@ public sealed class MountedReflections : Component, Component.ExecuteInEditor
 		}
 	}
 }
+
+// Runtime-created models can lose the shader's framebuffer request when
+// the renderer is rebuilt, including when a movable prop wakes up.
+public sealed class MountedRefraction : Component
+{
+	protected override void OnUpdate()
+	{
+		var draw = GetComponent<ModelRenderer>()?.SceneObject;
+		if ( draw.IsValid() && !draw.Flags.WantsFrameBufferCopy )
+			draw.Flags.WantsFrameBufferCopy = true;
+	}
+}

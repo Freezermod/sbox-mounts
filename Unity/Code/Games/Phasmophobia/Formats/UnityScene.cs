@@ -1,3 +1,4 @@
+using NVector2 = System.Numerics.Vector2;
 using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
@@ -31,6 +32,7 @@ internal sealed class UnityScene
 		public UnityReader Open() => new( new MemoryStream( Data, writable: false ) );
 	}
 	public readonly record struct Probe( long Id, long Object, NVector3 Size, NVector3 Offset, float Intensity, float Blend, bool BoxProjection, int Priority, ObjectRef Cube );
+	public List<(Renderer Renderer, NVector3[] Points, float Width, NVector2 Scale)> Ribbons { get; } = [];
 	public List<Probe> Probes { get; } = [];
 	public Dictionary<long, float> SlideLimits { get; } = [];
 	public readonly record struct Hinge( NVector3 Anchor, NVector3 Axis, float MinimumAngle, float MaximumAngle );
@@ -224,6 +226,26 @@ internal sealed class UnityScene
 					break;
 				case UnityClass.MeshFilter:
 					filters[reader.Reference().Id] = reader.Reference();
+					break;
+				case UnityClass.LineRenderer:
+					var line = ReadRenderer( id, reader );
+					reader.Skip( 44 ); // Batch root, probes and sorting
+					var count = reader.Count( 12 );
+					// Static open world-space strips with a constant width curve.
+					if ( !line.Enabled || line.Materials.Length == 0 || count < 2 ||
+						entry.Offset + entry.Size - reader.BaseStream.Position != 12L * count + 251 ) break;
+					var points = new NVector3[count];
+					for ( var i = 0; i < count; i++ ) points[i] = reader.Vector3();
+					var width = reader.ReadSingle();
+					if ( reader.ReadInt32() != 1 ) break;
+					reader.Skip( 4 ); // Key time
+					width *= reader.ReadSingle();
+					reader.Skip( 208 ); // Tangents, gradient, corner and cap settings
+					if ( reader.ReadInt32() != 1 ) break; // Tile per metre
+					var tiling = reader.Vector2();
+					reader.Skip( 12 );
+					if ( reader.ReadBoolean() && !reader.ReadBoolean() && width > 0 && float.IsFinite( width ) )
+						Ribbons.Add( (line, points, width, tiling) );
 					break;
 				case UnityClass.MeshRenderer:
 					renderers.Add( ReadRenderer( id, reader ) );
@@ -710,13 +732,11 @@ internal sealed class UnityScene
 			tail.Skip( input.Data.Length - 64 );
 			var shake = TransformOwner( tail.Reference() );
 			var lever = TransformOwner( tail.Reference() );
-			var off = tail.Vector3();
+			// Both cabinet and exposed blade switches serialize the powered pose first.
 			var on = tail.Vector3();
+			var off = tail.Vector3();
 			if ( !float.IsFinite( off.LengthSquared() + on.LengthSquared() ) || off == on ||
 				(lever != input.Object && Parent( lever ) != input.Object) ) lever = 0;
-			// On the knife switch the behaviour is mounted on the moving
-			// blade itself. The first pose seats it in the fixed contacts.
-			if ( lever != 0 && lever == input.Object ) (off, on) = (on, off);
 			if ( shake != input.Object && Parent( shake ) != input.Object && Parent( Parent( shake ) ) != input.Object ) shake = 0;
 			return new( panels, direct, fixtures, sources, lever, off, on, loop, start, stop, shake );
 		}
