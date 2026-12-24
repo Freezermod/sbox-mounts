@@ -90,9 +90,11 @@ abstract partial class GameMount
 			if ( entity.GetValue<bool>( "disableshadows" ) ) renderer.RenderType = ModelRenderer.ShadowRenderType.Off;
 		}
 		if ( !solid ) return;
+		var trigger = type == "func_button" && (flags & 16384) != 0;
 		if ( useBounds )
 		{
 			var box = go.AddComponent<BoxCollider>();
+			box.IsTrigger = trigger;
 			box.Center = model.Bounds.Center;
 			box.Scale = model.Bounds.Size;
 			box.Static = go.IsStatic;
@@ -100,6 +102,7 @@ abstract partial class GameMount
 		else if ( model.Physics is not null )
 		{
 			var collider = go.AddComponent<ModelCollider>();
+			collider.IsTrigger = trigger;
 			collider.Static = go.IsStatic;
 			collider.Model = model;
 		}
@@ -131,6 +134,8 @@ abstract partial class GameMount
 		var sequence = entity.GetString( "startinganim" );
 		if ( string.IsNullOrWhiteSpace( sequence ) ) sequence = entity.GetString( "defaultanim" );
 		if ( string.IsNullOrWhiteSpace( sequence ) ) sequence = entity.GetString( "idleanim" );
+		// Some door meshes are authored open. Their reference pose lines the leaf up with its collision.
+		if ( string.IsNullOrWhiteSpace( sequence ) && entity.TypeName == "prop_door_rotating" ) sequence = "ref";
 		if ( string.IsNullOrWhiteSpace( sequence ) ) return null;
 		var path = $"{model.ResourcePath}/{sequence}.ag";
 		return GetByPath( path ) is not null && Graph.Load( path ) is { IsError: false } graph ? graph : null;

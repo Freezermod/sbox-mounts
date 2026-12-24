@@ -1,4 +1,5 @@
 using Sandbox;
+using Sandbox.Animation;
 using Sandbox.Mapping;
 using Sandbox.Mounting;
 using System;
@@ -29,7 +30,7 @@ sealed partial class MapObjects( GameObject playerClip )
 
 	public void AddOutputs( MapLoader.ObjectEntry entity, object[] connections )
 	{
-		if ( entity.TypeName is not ("func_button" or "func_door_rotating" or "trigger_once" or "logic_relay" or "logic_timer" or "logic_case" or "path_track") ) return;
+		if ( entity.TypeName is not ("func_button" or "func_door_rotating" or "prop_dynamic" or "trigger_once" or "logic_relay" or "logic_timer" or "logic_case" or "path_track") ) return;
 		foreach ( var connection in connections.OfType<KV>() )
 		{
 			if ( connection.GetValueOrDefault( "m_targetName" ) is not string target ) continue;
@@ -72,6 +73,12 @@ sealed partial class MapObjects( GameObject playerClip )
 			if ( entity.TypeName is "phys_hinge" or "phys_ballsocket" or "phys_keepupright" && !entity.GetValue<bool>( "startdisabled" ) )
 				ConnectJoint( world, entity );
 
+		foreach ( var button in buttons )
+		{
+			button.OnPressed = CreateActions( button.GameObject.Name );
+			if ( !button.AutoReset ) ConnectButtonAnimation( button );
+		}
+
 		// MapInstance spawns top-level objects and restores them from the host snapshot.
 		// Move the whole hierarchy together, leaving the static map local to each peer.
 		foreach ( var go in networked )
@@ -85,9 +92,44 @@ sealed partial class MapObjects( GameObject playerClip )
 		foreach ( var (door, slave) in doors )
 			if ( named.TryGetValue( slave, out var go ) && go != door.GameObject )
 				door.LinkedDoor = go.GetComponent<Door>();
+	}
 
-		foreach ( var button in buttons )
-			button.OnPressed = CreateActions( button.GameObject.Name );
+	// Two interlocked relays alternate on successive presses. The button already
+	// replicates that state, so only the transition clips need to be bound here.
+	void ConnectButtonAnimation( Button button )
+	{
+		var name = button.GameObject.Name;
+		var relays = outputs.Where( x => x.Source.TargetName == name &&
+			x.Event == "OnPressed" && x.Input == "Trigger" && x.Delay == 0 ).Select( x => x.Target ).ToArray();
+		if ( relays.Length != 2 ) return;
+		var transitions = outputs.Where( x => x.Source.TypeName == "logic_relay" && relays.Contains( x.Source.TargetName ) &&
+			x.Event == "OnTrigger" && x.Input == "SetAnimationNotLooping" && x.Delay == 0 ).ToArray();
+		if ( transitions.Length != 2 || transitions[0].Target != transitions[1].Target ) return;
+		var on = transitions.FirstOrDefault( x => !x.Source.GetValue<bool>( "startdisabled" ) );
+		var off = transitions.FirstOrDefault( x => x.Source.GetValue<bool>( "startdisabled" ) );
+		if ( on.Event is null || off.Event is null ) return;
+		Output Enable( Output from, Output to ) => outputs.Find( x => x.Source.TargetName == from.Source.TargetName &&
+			x.Event == "OnTrigger" && x.Input == "Enable" && x.Target == to.Source.TargetName );
+		var enable = Enable( on, off );
+		if ( enable.Event is null || Enable( off, on ).Event is null ) return;
+
+		if ( !named.TryGetValue( on.Target, out var target ) || target == button.GameObject ) return;
+		var model = target.GetComponent<Prop>()?.Model ?? target.GetComponent<SkinnedModelRenderer>()?.Model;
+		if ( model is not { BoneCount: > 0 } ) return;
+		var path = model.ResourcePath;
+		if ( Graph.Load( $"{path}/{on.Parameter}.once.ag" ) is not { IsError: false } press ||
+			Graph.Load( $"{path}/{off.Parameter}.once.ag" ) is not { IsError: false } release ) return;
+		var animation = target.AddComponent<ButtonAnimation>();
+		animation.Button = button;
+		animation.On = press;
+		animation.Off = release;
+		if ( button.Move ) return;
+		button.AnimationTime = enable.Delay;
+
+		// A non-solid use volume that dies with the prop can share its lifetime.
+		if ( button.GetComponent<Collider>() is { IsTrigger: true } && !target.IsDescendant( button.GameObject ) &&
+			outputs.Exists( x => x.Source.TargetName == on.Target && x.Event == "OnBreak" && x.Input == "Kill" && x.Target == name && x.Delay == 0 ) )
+			button.GameObject.SetParent( target, keepWorldPosition: true );
 	}
 
 	// A door and its latch can each prevent the other from moving until fully closed.

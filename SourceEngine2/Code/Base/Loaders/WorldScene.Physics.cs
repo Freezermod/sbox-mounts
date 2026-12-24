@@ -49,23 +49,23 @@ sealed partial class WorldScene
 		return false;
 	}
 
-	PhysicsGroupDescription ReadPhysics()
+	PhysicsGroupDescription ReadPhysics( GameObject root )
 	{
 		var path = $"{folder}/world_physics";
 		var surfaces = new List<Surface>();
 		var bodies = new List<PhysicsBodyBuilder>();
 		var clips = new List<PhysicsBodyBuilder>();
 		if ( local.ReadDependency( path + ".vphys" ) is { } bytes )
-			AddGroup( CompiledResource.Read( bytes ).ReadData(), surfaces, bodies, clips );
+			AddGroup( root, CompiledResource.Read( bytes ).ReadData(), surfaces, bodies, clips );
 		else if ( local.ReadDependency( path + ".vmdl" ) is { } model )
 			foreach ( var group in CompiledModel.ReadPhysics( model, local ) )
-				AddGroup( group, surfaces, bodies, clips );
+				AddGroup( root, group, surfaces, bodies, clips );
 
 		playerClip = clips.Count > 0 ? PhysicsGroupDescription.Create( $"{ResourcePrefix}/playerclip.vphys", clips, surfaces ) : null;
 		return bodies.Count > 0 ? PhysicsGroupDescription.Create( $"{ResourcePrefix}/world_physics.vphys", bodies, surfaces ) : null;
 	}
 
-	void AddGroup( KV data, List<Surface> surfaces, List<PhysicsBodyBuilder> bodies, List<PhysicsBodyBuilder> clips )
+	void AddGroup( GameObject root, KV data, List<Surface> surfaces, List<PhysicsBodyBuilder> bodies, List<PhysicsBodyBuilder> clips )
 	{
 		var attributes = data.GetValueOrDefault( "m_collisionAttributes" ) as object[];
 		var hashes = data.GetValueOrDefault( "m_surfacePropertyHashes" ) as object[] ?? [];
@@ -79,6 +79,12 @@ sealed partial class WorldScene
 			var index = Convert.ToInt32( shape.GetValueOrDefault( "m_nCollisionAttributeIndex" ) );
 			if ( attributes?.ElementAtOrDefault( index ) is not KV attr ||
 				attr.GetValueOrDefault( "m_InteractAsStrings" ) is not object[] { Length: > 0 } layers ) return true;
+			if ( layers.Contains( "ladder" ) )
+			{
+				if ( shape.GetValueOrDefault( "m_Mesh" ) is KV mesh ) CreateLadders( root, mesh );
+				if ( shape.GetValueOrDefault( "m_Compound" ) is KV compound )
+					foreach ( var part in Objects( compound.GetValueOrDefault( "m_Meshes" ) ) ) CreateLadders( root, part );
+			}
 			if ( layers.OfType<string>().Any( x => x.ToLowerInvariant() is "solid" or "contents_solid" or "window" or "passbullets" ) ) return true;
 			clip = layers.OfType<string>().Contains( "playerclip", StringComparer.OrdinalIgnoreCase );
 			return clip;
@@ -120,6 +126,38 @@ sealed partial class WorldScene
 						AddShape( Body( Convert.ToInt32( slots?.ElementAtOrDefault( index++ ) ), clip ), kind.Shape, shape, hashes.Length, offset );
 				}
 			}
+		}
+	}
+
+	// A single collision mesh can contain every ladder in the map. Both triangles
+	// of each upright rectangle span the same bounds, even on angled walls.
+	static void CreateLadders( GameObject root, KV mesh )
+	{
+		if ( mesh.GetValueOrDefault( "m_Triangles" ) is not byte[] data ) return;
+		var vertices = CompiledModel.CollisionVertices( mesh );
+		int stride = mesh.GetValueOrDefault( "identifyEdges" ) is true ? 16 : 12;
+		var panels = new HashSet<BBox>();
+		for ( int i = 0; i + stride <= data.Length; i += stride )
+		{
+			var ia = BitConverter.ToUInt32( data, i );
+			var ib = BitConverter.ToUInt32( data, i + 4 );
+			var ic = BitConverter.ToUInt32( data, i + 8 );
+			if ( ia >= vertices.Length || ib >= vertices.Length || ic >= vertices.Length ) continue;
+			var a = vertices[ia];
+			var b = vertices[ib];
+			var c = vertices[ic];
+			var normal = Vector3.Cross( b - a, c - a ).WithZ( 0 );
+			if ( normal.IsNearlyZero() ) continue;
+			var bounds = BBox.FromPoints( [a, b, c] );
+			if ( !panels.Add( bounds ) ) continue;
+
+			var ladder = new GameObject( root, false, "Ladder" ) { IsStatic = true, LocalPosition = bounds.Center, LocalRotation = Rotation.LookAt( normal ) };
+			ladder.Tags.Add( "ladder" );
+			var box = ladder.AddComponent<BoxCollider>();
+			box.Static = true;
+			box.IsTrigger = true;
+			box.Scale = new Vector3( 8, bounds.Size.WithZ( 0 ).Length, bounds.Size.z );
+			ladder.Enabled = true;
 		}
 	}
 

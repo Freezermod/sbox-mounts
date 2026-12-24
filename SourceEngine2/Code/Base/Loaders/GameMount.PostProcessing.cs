@@ -41,8 +41,10 @@ abstract partial class GameMount
 			return value > 0 ? value : MathF.Pow( 2, entity.GetValue<float>( log ) );
 		}
 
-		tone.MinimumExposure = Exposure( "minexposure", "minlogexposure" );
-		tone.MaximumExposure = Exposure( "maxexposure", "maxlogexposure" );
+		var min = Exposure( "minexposure", "minlogexposure" );
+		var max = Exposure( "maxexposure", "maxlogexposure" );
+		tone.MinimumExposure = MathF.Min( min, max );
+		tone.MaximumExposure = MathF.Max( min, max );
 		tone.ExposureCompensation = entity.GetValue<float>( "exposurecompensation" );
 		tone.Rate = entity.GetValue( "exposurespeedup", 1f );
 	}

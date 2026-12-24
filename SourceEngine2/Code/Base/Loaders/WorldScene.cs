@@ -46,7 +46,7 @@ sealed partial class WorldScene : SceneLoader<GameMount>
 		geometry.Tags.Add( "world" );
 		var starts = new List<MapLoader.ObjectEntry>();
 
-		physics = ReadPhysics();
+		physics = ReadPhysics( root );
 		GameObject clip = null;
 		if ( playerClip is not null )
 		{

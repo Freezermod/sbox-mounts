@@ -13,9 +13,12 @@ sealed partial class ModelLoader
 
 		if ( data["break_list"] is JsonArray pieces )
 		{
+			// A fixed shattered pane is a replacement for the window, not a loose shard.
+			var window = (string)data["prop_data"]?["base"] == "Glass.Window";
 			for ( int i = pieces.Count - 1; i >= 0; i-- )
 			{
 				if ( pieces[i] is not JsonObject piece ||
+					(window && (bool?)piece["force_motion_disabled"] == true) ||
 					content.FindDependency( (string)piece["model"], ResourceType.Model ) is not { } model )
 				{
 					pieces.RemoveAt( i );

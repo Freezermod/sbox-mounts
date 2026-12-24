@@ -51,20 +51,22 @@ sealed partial class ModelLoader( Content content, string file ) : ResourceLoade
 		var graph = name.EndsWith( ".ag", StringComparison.OrdinalIgnoreCase );
 		if ( !graph && !name.EndsWith( ".anim", StringComparison.OrdinalIgnoreCase ) ) return null;
 		var clip = graph ? name[..^3] : name[..^5];
+		var once = graph && clip.EndsWith( ".once", StringComparison.OrdinalIgnoreCase );
+		if ( once ) clip = clip[..^5];
 		if ( Animations?.HasClip( clip ) != true ) return null;
 		type = graph ? ResourceType.AnimationGraph : ResourceType.AnimationClip;
-		return graph ? new GraphLoader( clip ) : new ClipLoader( clip );
+		return graph ? new GraphLoader( clip, !once ) : new ClipLoader( clip );
 	}
 }
 
 // A named graph lets scenes serialize and share playback of an embedded sequence.
-file sealed class GraphLoader( string name ) : ResourceLoader
+file sealed class GraphLoader( string name, bool looping ) : ResourceLoader
 {
 	protected override object Load()
 	{
 		if ( Clip.Load( $"{Parent.Path}/{name}.anim" ) is not { IsError: false, Skeleton: { } skeleton } clip ) return null;
 		var builder = Graph.Builder.WithSkeleton( skeleton );
-		return builder.Create( builder.Clip( clip ), Path );
+		return builder.Create( builder.Clip( clip, new() { Looping = looping } ), Path );
 	}
 }
 

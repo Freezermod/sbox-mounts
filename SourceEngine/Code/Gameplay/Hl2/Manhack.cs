@@ -64,29 +64,39 @@ public sealed class Manhack : Component, INpcPart
 
 	protected override void OnUpdate()
 	{
-		if ( Networking.IsHost && Npc.IsValid() )
+		var npc = Npc;
+		if ( Networking.IsHost && npc.IsValid() )
 		{
-			var packed = Npc.PhysicsCarrier?.GetComponent<Sandbox.Npcs.BaseNpc>() is not null;
+			var packed = npc.PhysicsCarrier?.GetComponent<Sandbox.Npcs.BaseNpc>() is not null;
 			if ( Packed && !packed ) Emit( "NPC_Manhack.Unpack" );
 			Packed = packed;
 		}
 
-		var running = Npc is { Health: > 0 } && !Packed;
+		var alive = npc.IsValid() && npc.Health > 0;
+		var running = alive && !Packed;
 		if ( running && _nextWaterCheck )
 		{
 			_underwater = SourceWaterMap.IsUnderwater( Scene, WorldPosition );
 			_nextWaterCheck = 0.1f;
 		}
 		if ( !Application.IsDedicatedServer ) UpdateEngine( running );
-		if ( Npc.IsValid() && Npc.Renderer.IsValid() )
+		if ( npc.IsValid() && npc.Renderer.IsValid() )
 		{
 			// CNPC_Manhack::SpinBlades shows the blur once its flying engine is up to speed.
-			Npc.Renderer.SetBodyGroup( "Blade", 0 );
-			Npc.Renderer.SetBodyGroup( "BladeBlur", running ? 1 : 0 );
+			npc.Renderer.SetBodyGroup( "Blade", 0 );
+			npc.Renderer.SetBodyGroup( "BladeBlur", running ? 1 : 0 );
+		}
+
+		// The ragdoll keeps the original GameObject, so each client must stop its own trail.
+		if ( !alive )
+		{
+			MountedEffects.StopEmission( _smoke );
+			_smoke = null;
+			return;
 		}
 
 		// CNPC_Manhack::OnTakeDamage_Alive's smoke trail below half health.
-		if ( !_smoke.IsValid() && Npc is { Health: > 0 } npc && npc.Health <= npc.MaxHealth * 0.5f )
+		if ( !_smoke.IsValid() && npc.Health <= npc.MaxHealth * 0.5f )
 			_smoke = SmokeTrail.DamageSmoke( GameObject, Vector3.Zero, Mount );
 
 		if ( IsProxy )
