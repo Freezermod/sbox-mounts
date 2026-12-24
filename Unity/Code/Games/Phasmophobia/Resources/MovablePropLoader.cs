@@ -22,7 +22,7 @@ internal sealed class MovablePropLoader( PhasmophobiaProps.Model source, UnitySu
 				for ( var i = 0; i < mesh.Parts.Length; i++ )
 				{
 					var material = piece.Materials.Length > 0 ? piece.Materials[Math.Min( i, piece.Materials.Length - 1 )] : null;
-					geometry.AddVisual( mesh, mesh.Parts[i], surfaces.Material( material, renderingLayers: piece.RenderingLayers ), piece.Transform, default );
+					geometry.AddVisual( mesh, mesh.Parts[i], surfaces.Material( material, renderingLayers: piece.RenderingLayers, receiver: piece.Receiver ), piece.Transform, default );
 				}
 			}
 

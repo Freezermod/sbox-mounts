@@ -169,6 +169,15 @@ internal sealed class UnityGeometry
 	public void AddVisual( UnityMesh mesh, ReadOnlySpan<int> indices, Material material, NMatrix transform, NVector4 lightmapUv, NVector2 offset = default, bool batched = false, float groundProjection = 0 )
 	{
 		if ( indices.Length == 0 || !NMatrix.Invert( transform, out var inverse ) ) return;
+		// Inverse-transpose scales valid normals down on large instances.
+		// A magnitude cutoff here can discard only some vertices of a
+		// smooth surface as quantized normals straddle the threshold.
+		static Vector3 Unit( Vector3 v, Vector3 fallback )
+		{
+			var length = v.Length;
+			return length > 0 && float.IsFinite( length ) ? v / length : fallback;
+		}
+
 		var normalMatrix = NMatrix.Transpose( inverse );
 		var mirrored = transform.GetDeterminant() < 0;
 		if ( !surfaces.TryGetValue( material, out var surface ) ) surfaces.Add( material, surface = new( material ) );
@@ -194,6 +203,8 @@ internal sealed class UnityGeometry
 		var height = wind ? Math.Max( top - bottom, 0.001f ) : 1;
 		var flexibility = wind ? Math.Min( 1, 0.4f * MathF.Sqrt( height ) ) : 0;
 		var uvs = mesh.TextureUvs( (int)material.GetVector4( "g_flUnityUvSet" ).x );
+		// A mesh without UV1 uses its primary unwrap for the baked atlas.
+		var bakedUvs = mesh.TextureUvs( 1 );
 		var remap = new Dictionary<int, int>();
 		foreach ( var index in indices )
 		{
@@ -204,7 +215,7 @@ internal sealed class UnityGeometry
 				var tangent = mesh.Tangents[index];
 				var tangentDirection = UnityCoordinates.Direction( NVector3.TransformNormal( new( tangent.X, tangent.Y, tangent.Z ), transform ) );
 				var uv = uvs[index] + offset;
-				var baked = mesh.LightmapUvs[index];
+				var baked = bakedUvs[index];
 				var paint = mesh.Paint?[index] ?? NVector4.Zero;
 				var position = NVector3.Transform( mesh.Positions[index], transform );
 				if ( groundProjection > 0 ) uv = new( position.X * groundProjection, position.Z * groundProjection );
@@ -216,8 +227,8 @@ internal sealed class UnityGeometry
 				surface.Vertices.Add( new MapVertex
 				{
 					Position = UnityCoordinates.Position( position ),
-					Normal = normal.LengthSquared > 0.0001f ? normal.Normal : Vector3.Up,
-					Tangent = new( tangentDirection.LengthSquared > 0.0001f ? tangentDirection.Normal : Vector3.Forward,
+					Normal = Unit( normal, Vector3.Up ),
+					Tangent = new( Unit( tangentDirection, Vector3.Forward ),
 						(tangent.W < 0 ? 1 : -1) * (mirrored ? -1 : 1) ),
 					TextureUv = new( uv.X, uv.Y, 0, 0 ),
 					LightmapUv = new( baked.X * lightmapUv.X + lightmapUv.Z, baked.Y * lightmapUv.Y + lightmapUv.W, 0, 0 ),
@@ -256,7 +267,9 @@ internal sealed class UnityGeometry
 			{
 				Position = Position( x, z ),
 				Normal = normal,
-				Tangent = new( UnityCoordinates.Direction( NVector3.UnitX ), -1 ),
+				// UVs increase along Unity +X and +Z. After the handedness
+				// change, cross(normal, tangent) points along increasing V.
+				Tangent = new( UnityCoordinates.Direction( new( 1, -slopeX, 0 ) ).Normal, 1 ),
 				TextureUv = new( x * terrain.Scale.X, z * terrain.Scale.Z, 0, 0 ),
 				LightmapUv = new( x / (float)(terrain.Resolution - 1), z / (float)(terrain.Resolution - 1), 0, 0 ),
 				Color = Color32.White

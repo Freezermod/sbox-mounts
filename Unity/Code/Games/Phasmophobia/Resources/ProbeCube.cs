@@ -55,8 +55,9 @@ internal static class ProbeCube
 
 	// Reflection captures use BC3 RGBM. The RGB channels alone contain
 	// normalized chroma, often near white even in an unlit room.
-	internal static void Decode( ReadOnlySpan<byte> block, int pixel, bool rgbm, Span<byte> output, float multiplier = 1 )
+	static void Decode( ReadOnlySpan<byte> block, int pixel, bool rgbm, Span<byte> output )
 	{
+		var multiplier = 1f;
 		if ( rgbm && block.Length == 16 )
 		{
 			int a = block[0], b = block[1];

@@ -13,9 +13,11 @@ public sealed class MountedDoorAudio : Component
 	[Property] public Vector3 PanelCenter { get; set; }
 	[Property] public string[] OpenSamples { get; set; } = [];
 	[Property] public string[] CloseSamples { get; set; } = [];
+	[Property] public MountedEmitter Emitter { get; set; }
 	[Property] public float CloseVolume { get; set; } = 0.4f;
 	[Property] public MountedMovementSound MovementSound { get; set; }
 
+	SoundHandle transient;
 	Door.DoorState previous;
 	Vector3 lastPosition;
 	Rotation lastRotation;
@@ -34,11 +36,13 @@ public sealed class MountedDoorAudio : Component
 		if ( Door.State != previous )
 		{
 			if ( Door.State == Door.DoorState.Opening )
-				MountedAudio.PlayVariant( OpenSamples, position, 0.4f, 550 );
+				transient = MountedEmitter.PlayVariant( this, Emitter, OpenSamples, position, 0.4f, 550 );
 			if ( Door.State == Door.DoorState.Closed && previous == Door.DoorState.Closing )
-				MountedAudio.PlayVariant( CloseSamples, position, CloseVolume, 550 );
+				transient = MountedEmitter.PlayVariant( this, Emitter, CloseSamples, position, CloseVolume, 550 );
 			previous = Door.State;
 		}
+		if ( transient.IsValid() && transient.IsPlaying )
+			transient.Position = WorldTransform.PointToWorld( Emitter?.Center ?? PanelCenter );
 		if ( !MovementSound.IsValid() ) return;
 		var delta = Math.Max( Time.Delta, 0.001f );
 		var speed = Door.Mode == Door.DoorMode.Sliding
@@ -62,6 +66,7 @@ public sealed class MountedLight : Component
 
 public sealed class MountedCallBell : Component, Component.IPressable
 {
+	[Property] public MountedEmitter Emitter { get; set; }
 	[Property] public string[] Samples { get; set; } = [];
 	[Property] public GameObject Button { get; set; }
 	[Property] public Vector3 Rest { get; set; }
@@ -94,12 +99,13 @@ public sealed class MountedCallBell : Component, Component.IPressable
 	{
 		stroke = 0;
 		ring?.Stop();
-		ring = MountedAudio.PlayVariant( Samples, WorldPosition, 0.6f, 500 );
+		ring = MountedEmitter.PlayVariant( this, Emitter, Samples, WorldPosition, 0.6f, 500 );
 	}
 }
 
 public sealed class MountedFlush : Component, Component.IPressable
 {
+	[Property] public MountedEmitter Emitter { get; set; }
 	[Property] public string[] Samples { get; set; } = [];
 	float nextFlush;
 
@@ -124,13 +130,14 @@ public sealed class MountedFlush : Component, Component.IPressable
 	void PlayFlush()
 	{
 		var center = GetComponent<BoxCollider>()?.Center ?? Vector3.Zero;
-		MountedAudio.PlayVariant( Samples, WorldTransform.PointToWorld( center ), 0.55f, 400 );
+		MountedEmitter.PlayVariant( this, Emitter, Samples, WorldTransform.PointToWorld( center ), 0.55f, 400 );
 	}
 }
 
 public sealed class MountedLightSwitch : Component, Component.IPressable
 {
 	[Property] public MountedLight[] Lights { get; set; } = [];
+	[Property] public MountedEmitter Emitter { get; set; }
 	[Property] public bool IsRemote { get; set; }
 	[Property] public string[] ToggleSamples { get; set; } = [];
 	[Property] public string[] OnSamples { get; set; } = [];
@@ -174,7 +181,7 @@ public sealed class MountedLightSwitch : Component, Component.IPressable
 	void PlaySwitchSound( bool enabled )
 	{
 		var samples = enabled ? OnSamples : OffSamples;
-		MountedAudio.PlayVariant( samples.Length > 0 ? samples : ToggleSamples, WorldPosition, 0.6f, 350 );
+		MountedEmitter.PlayVariant( this, Emitter, samples.Length > 0 ? samples : ToggleSamples, WorldPosition, 0.6f, 350 );
 	}
 }
 

@@ -34,6 +34,7 @@ public sealed class MountedClothDoor : Component, Component.IPressable
 	[Property] public MountedClothPanel[] Panels { get; set; } = [];
 	[Property] public string[] OpenSamples { get; set; } = [];
 	[Property] public string[] CloseSamples { get; set; } = [];
+	[Property] public MountedEmitter Emitter { get; set; }
 	[Property] public float CloseVolume { get; set; } = 0.4f;
 	[Property] public MountedMovementSound MovementSound { get; set; }
 	[Sync] public Vector3 GrabOffset { get; private set; }
@@ -185,7 +186,7 @@ public sealed class MountedClothDoor : Component, Component.IPressable
 		if ( ClosedPanel.IsValid() ) ClosedPanel.Enabled = closed;
 		var soundPosition = WorldTransform.PointToWorld( GrabPoint + pose );
 		if ( wasClosed is { } previous && previous != closed )
-			MountedAudio.PlayVariant( closed ? CloseSamples : OpenSamples, soundPosition, closed ? CloseVolume : 0.4f, 450 );
+			MountedEmitter.PlayVariant( this, Emitter, closed ? CloseSamples : OpenSamples, soundPosition, closed ? CloseVolume : 0.4f, 450 );
 		wasClosed = closed;
 		if ( MovementSound.IsValid() )
 			MovementSound.UpdateSound( ((oldPose - pose).Length / Math.Max( Time.Delta, 0.001f ) - 3) / 85, soundPosition );

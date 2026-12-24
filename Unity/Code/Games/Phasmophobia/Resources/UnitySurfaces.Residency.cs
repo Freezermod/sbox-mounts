@@ -108,6 +108,26 @@ internal sealed partial class UnitySurfaces
 		}
 	}
 
+	// A camera turn can put the same surface either side of a mip threshold.
+	// Reuse an existing upload briefly, only after all current requests have
+	// been budgeted. Never queue a new upload for a retained texture.
+	internal void RetainCloseups( ref int budget )
+	{
+		foreach ( var (map, texture) in detail )
+		{
+			if ( budget <= 0 ) break;
+			if ( Time.Now >= map.DetailUntil ) continue;
+			var size = Math.Max( texture.Width, texture.Height );
+			var requested = closeups.GetValueOrDefault( map );
+			if ( requested >= size ) continue;
+			var cost = map.Mips.ByteCount( size );
+			if ( requested > 0 ) cost -= map.Mips.ByteCount( requested );
+			if ( cost > budget ) continue;
+			budget -= (int)cost;
+			closeups[map] = size;
+		}
+	}
+
 	internal void ApplyCloseups( MountedTextureQuality component )
 	{
 		if ( owner != component ) return;

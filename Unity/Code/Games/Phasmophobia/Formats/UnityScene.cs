@@ -15,7 +15,8 @@ internal sealed class UnityScene
 {
 	public readonly record struct Node( string Name, int Layer, bool Active, string Tag );
 	public readonly record struct Placement( long Parent, Matrix4x4 Local, NQuaternion Rotation );
-	public readonly record struct Renderer( long Id, long Object, bool Enabled, bool CastsShadows, bool ShadowsOnly, ObjectRef[] Materials, int FirstPart, int PartCount, int Lightmap, NVector4 LightmapUv, uint? RenderingLayers );
+	public readonly record struct Receiver( bool NoReflections, bool NoShadows );
+	public readonly record struct Renderer( long Id, long Object, bool Enabled, bool CastsShadows, bool ShadowsOnly, ObjectRef[] Materials, int FirstPart, int PartCount, int Lightmap, NVector4 LightmapUv, uint? RenderingLayers, Receiver Receiver = default );
 	public readonly record struct Sink( ObjectRef Plane, ObjectRef Target, ObjectRef Renderer );
 	public readonly record struct ParticleRenderer( Renderer Renderer, int Mode, ObjectRef Mesh );
 	public readonly record struct Skin( Renderer Renderer, ObjectRef Mesh, ObjectRef RootBone, ObjectRef[] Bones );
@@ -25,6 +26,7 @@ internal sealed class UnityScene
 	public readonly record struct Light( long Object, bool Enabled, int Kind, NVector4 Color, float Intensity, float Range, float Outer, float Inner, int ShadowMode, float ShadowStrength, float ShadowNear, ObjectRef Cookie )
 	{
 		public bool BakedOnly { get; init; }
+		public bool HasBakedOutput { get; init; }
 		public bool Shadows => ShadowMode != 0 && ShadowStrength > 0;
 	}
 	public readonly record struct Behaviour( long Object, string Type, byte[] Data )
@@ -52,6 +54,7 @@ internal sealed class UnityScene
 	readonly List<Collider> colliders = [];
 	public Dictionary<long, Collider> BoxColliders { get; } = [];
 	public List<UnityAudio.ReverbZone> ReverbZones { get; } = [];
+	public HashSet<long> RandomSoundStarts { get; } = [];
 	public Dictionary<long, UnityAudio.Source> AudioSources { get; } = [];
 	readonly List<Renderer> renderers = [];
 	readonly List<Skin> skinned = [];
@@ -70,6 +73,7 @@ internal sealed class UnityScene
 	public Dictionary<long, Body> Rigidbodies { get; } = [];
 	public Dictionary<long, long> RigidBodyOwners { get; } = [];
 	public Dictionary<long, ObjectRef> Terrains { get; } = [];
+	public HashSet<long> TerrainFoliage { get; } = [];
 	public HashSet<long> TerrainColliders { get; } = [];
 	public Environment Lighting { get; private set; }
 	public UnityFog.RenderSettings DistanceFog { get; private set; }
@@ -87,6 +91,7 @@ internal sealed class UnityScene
 	public IEnumerable<Collider> LayoutColliders => colliders.Where( x => World( x.Object ).Active || VariantOwner( x.Object ) != 0 );
 	public IEnumerable<Collider> Colliders => colliders.Where( x => World( x.Object ).Active );
 
+	public Dictionary<long, long> ControlSources { get; } = [];
 	public Dictionary<long, UnityAudio.Switch> NeonClicks { get; } = [];
 	public Dictionary<long, ObjectRef[]> FlushControls { get; } = [];
 	public Dictionary<long, ObjectRef[]> CallBells { get; } = [];
@@ -367,6 +372,13 @@ internal sealed class UnityScene
 						PropDrops[obj] = drops;
 						break;
 					}
+					if ( enabled && script == "RandomSoundStart" )
+					{
+						reader.SkipBlob();
+						if ( entry.Offset + entry.Size - reader.BaseStream.Position == 12 &&
+							reader.Reference() is { File: 0 } target ) RandomSoundStarts.Add( target.Id );
+						break;
+					}
 					if ( enabled && script == "Footstep" && FootstepClips.Length == 0 )
 					{
 						reader.SkipBlob();
@@ -382,8 +394,8 @@ internal sealed class UnityScene
 					}
 					if ( !enabled || script is not ("ItemSpawner" or "PCSocket" or "TierSocket" or "FixedEventTrigger" or "VolumetricLightBeamHD" or "DOTweenRotate" or "DOTweenAnimation" or "Candlebra" or "HingeDoor" or "SlideDoor" or "Drawer" or "InteractEffects" or "Toilet" or "FuseBox" or "GarageDoorAnimator" or
 						"ClothDoor" or "LightSwitch" or "LightSource" or "Noise" or "InteractEffects2" or "HouseAmbientSoundController" or
-						"RandomAudioClip" or "InteractEffectsAudioController" or "PlayOneshotAudioByTime" or "EnvironmentEffects" or
-						"VolumetricFog" or "FogVoid" or "FogPointLight" or "AzureSkyRenderController" or "AzureEnvironmentController" or "AzureWeatherController" or "AzureTimeController" or "AudioGroupOverride" or "LevelRoom" or "RandomWeather" or "WeatherObject" or "FogManager" or "AzureEffectsController") ) break;
+						"PlayOnEnableOnDisable" or "CollisionNoiseOverride" or "RandomAudioClip" or "InteractEffectsAudioController" or "PlayOneshotAudioByTime" or "EnvironmentEffects" or
+						"VolumetricFog" or "FogVoid" or "FogPointLight" or "AzureSkyRenderController" or "AzureEnvironmentController" or "AzureWeatherController" or "AzureTimeController" or "ChangeMixer" or "AudioGroupOverride" or "LevelRoom" or "RandomWeather" or "WeatherObject" or "FogManager" or "AzureEffectsController") ) break;
 					reader.SkipBlob(); // Component name
 					var size = checked((int)(entry.Offset + entry.Size - reader.BaseStream.Position));
 					behaviours[id] = new( obj, script, reader.Bytes( size ) );
@@ -421,6 +433,8 @@ internal sealed class UnityScene
 					var terrain = reader.Reference();
 					reader.Skip( 44 ); // Tree, detail, heightmap LOD and shadow settings
 					if ( visible && reader.ReadBoolean() ) Terrains[ground] = terrain;
+					reader.Skip( 1 ); // DrawInstanced
+					if ( visible && reader.ReadBoolean() ) TerrainFoliage.Add( ground );
 					break;
 				case UnityClass.TerrainCollider:
 					var groundCollider = reader.Reference().Id;
@@ -502,19 +516,24 @@ internal sealed class UnityScene
 			var owner = behaviour.Object;
 			if ( behaviour.Type == "LightSwitch" || (Nodes.TryGetValue( owner, out var control ) && control.Name == "Garage Door Remote") ) fixedControls.Add( owner );
 			if ( behaviour.Type != "InteractEffects2" || !Nodes.TryGetValue( owner, out var node ) ) continue;
-			if ( UnityAudio.ReadNeonClicks( node.Name, behaviour ) is { } clicks ) NeonClicks[owner] = clicks;
-			if ( UnityAudio.ReadFlush( node.Name, behaviour ) is { Length: > 0 } flush )
-			{
-				FlushControls[owner] = flush;
-				fixedControls.Add( owner );
-			}
-			if ( !node.Name.StartsWith( "CallBell", StringComparison.Ordinal ) || behaviour.Data.Length != 260 ) continue;
+			var neon = node.Name.StartsWith( "Neon_Sign DIN", StringComparison.Ordinal );
+			var bell = node.Name.StartsWith( "CallBell", StringComparison.Ordinal );
+			var flush = node.Name.StartsWith( "Flush interaction", StringComparison.OrdinalIgnoreCase ) ||
+				node.Name.StartsWith( "Toilet Flush", StringComparison.OrdinalIgnoreCase ) ||
+				node.Name.StartsWith( "Urinal Flush", StringComparison.OrdinalIgnoreCase );
+			if ( !neon && !bell && !flush ) continue;
 
-			using var effects = UnityAudio.Payload( behaviour.Data );
-			effects.Skip( 176 ); // CallBell effect settings and Noise reference
-			if ( effects.ReadInt32() != 3 ) continue;
-			CallBells[owner] = [effects.Reference(), effects.Reference(), effects.Reference()];
-			fixedControls.Add( owner );
+			foreach ( var (start, end, kind) in UnityAudio.PlayerActionRanges( behaviour ) )
+			{
+				if ( kind != "InteractEffects2/ToggleSound" || UnityAudio.ReadBanks( behaviour, start, end ) is not { } banks ||
+					banks.On.Length == 0 ) continue;
+				ControlSources[owner] = UnityAudio.NoiseSource( this, banks.Target );
+				if ( neon ) NeonClicks[owner] = new( [], banks.On, banks.Off );
+				else if ( bell ) CallBells[owner] = banks.On;
+				else FlushControls[owner] = banks.On;
+				fixedControls.Add( owner );
+				break;
+			}
 		}
 	}
 
@@ -587,9 +606,11 @@ internal sealed class UnityScene
 		var owner = reader.Reference().Id;
 		var enabled = reader.ReadBoolean();
 		var shadowMode = reader.ReadByte();
-		reader.Skip( 4 ); // Receive shadows, dynamic occlusion, static shadow caster and motion vectors
+		var receiveShadows = reader.ReadBoolean();
+		reader.Skip( 3 ); // Dynamic occlusion, static shadow caster and motion vectors
 		var useProbes = reader.ReadByte() != 0;
-		reader.Skip( 6 ); // Reflection probe and ray tracing flags
+		var reflections = reader.ReadByte() != 0;
+		reader.Skip( 5 ); // Ray tracing flags
 		reader.Align();
 		var layers = reader.ReadUInt32();
 		reader.Skip( 4 ); // Renderer priority
@@ -599,7 +620,7 @@ internal sealed class UnityScene
 		reader.Skip( 16 ); // Realtime lightmap UV transform
 		var materials = new ObjectRef[reader.Count( 12 )];
 		for ( var i = 0; i < materials.Length; i++ ) materials[i] = reader.Reference();
-		return new( id, owner, enabled, shadowMode != 0, shadowMode == 3, materials, reader.ReadUInt16(), reader.ReadUInt16(), lightmap, uv, useProbes ? layers : null );
+		return new( id, owner, enabled, shadowMode != 0, shadowMode == 3, materials, reader.ReadUInt16(), reader.ReadUInt16(), lightmap, uv, useProbes ? layers : null, new( !reflections, !receiveShadows ) );
 	}
 
 	static Collider? ReadCollider( UnityReader reader, UnityClass kind )
@@ -705,7 +726,7 @@ internal sealed class UnityScene
 	}
 
 	public readonly record struct FuseBox( ObjectRef[] Panels, ObjectRef[] Lights, ObjectRef[] Renderers,
-		ObjectRef[] Sources, long Lever, NVector3 Off, NVector3 On, ObjectRef LoopSource, ObjectRef OnClip, ObjectRef OffClip, long ShakeObject );
+		ObjectRef[] Sources, long Lever, NVector3 Off, NVector3 On, ObjectRef LoopSource, ObjectRef OnClip, ObjectRef OffClip, long ShakeObject, ObjectRef Noise );
 
 	public FuseBox? ReadFuseBox( Behaviour input )
 	{
@@ -722,7 +743,8 @@ internal sealed class UnityScene
 			var sources = reader.References();
 			reader.SkipArray( 12 ); // Rotating objects
 			var loop = reader.Reference();
-			reader.Skip( 24 ); // Noise and its transform
+			var noise = reader.Reference();
+			reader.Skip( 12 ); // Noise transform
 			var start = reader.Reference();
 			var stop = reader.Reference();
 
@@ -738,7 +760,7 @@ internal sealed class UnityScene
 			if ( !float.IsFinite( off.LengthSquared() + on.LengthSquared() ) || off == on ||
 				(lever != input.Object && Parent( lever ) != input.Object) ) lever = 0;
 			if ( shake != input.Object && Parent( shake ) != input.Object && Parent( Parent( shake ) ) != input.Object ) shake = 0;
-			return new( panels, direct, fixtures, sources, lever, off, on, loop, start, stop, shake );
+			return new( panels, direct, fixtures, sources, lever, off, on, loop, start, stop, shake, noise );
 		}
 		catch ( Exception error ) when ( error is IOException or InvalidDataException )
 		{
@@ -772,12 +794,17 @@ internal sealed class UnityScene
 		// Unity 6 Light.m_Lightmapping follows the baking output, flare,
 		// render mode, culling mask and rendering layer mask.
 		var bakedOnly = false;
+		var hasBakedOutput = false;
 		if ( entry.Size == 272 )
 		{
-			reader.Skip( kind == 0 ? 48 : 128 );
+			reader.Skip( kind == 0 ? 12 : 92 );
+			var bakeType = reader.ReadInt32(); // BakingOutput.lightmapBakeMode.lightmapBakeType
+			reader.Skip( 4 );
+			hasBakedOutput = reader.ReadBoolean() && bakeType == 2;
+			reader.Skip( 27 );
 			bakedOnly = reader.ReadInt32() == 2;
 		}
-		return new( owner, enabled, kind, color, intensity, range, outer, inner, shadows, strength, near, cookie ) { BakedOnly = bakedOnly };
+		return new( owner, enabled, kind, color, intensity, range, outer, inner, shadows, strength, near, cookie ) { BakedOnly = bakedOnly, HasBakedOutput = hasBakedOutput };
 	}
 
 	void ReadLods( UnityReader reader )

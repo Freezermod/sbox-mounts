@@ -11,6 +11,7 @@ public sealed class MountedAudioZone
 	[Property] public Vector3 HalfSize { get; set; }
 	[Property] public Rotation Rotation { get; set; }
 	[Property] public int Snapshot { get; set; }
+	[Property] public float Duration { get; set; }
 	[Property] public bool Priority { get; set; }
 
 	public Vector3 OffsetToBox( Vector3 listener )
@@ -53,7 +54,7 @@ public sealed class MountedAudioBus
 // Separate child mixers affect only handles routed here by this mount.
 public sealed class MountedAmbience : Component
 {
-	[ConVar( "phasmophobia_room_audio", Help = "Use the map's listener zones, mixer levels and low-pass filters for environmental loops." )]
+	[ConVar( "phasmophobia_room_audio", Help = "Use the map's listener zones, mixer levels and low-pass filters for environmental loops and supported interactions." )]
 	public static bool RoomAudio { get; set; } = true;
 
 	[ConVar( "phasmophobia_room_reverb", Min = 0, Max = 3, Help = "Reverb send for mounted spatial sounds inside Unity reverb zones." )]
@@ -75,6 +76,8 @@ public sealed class MountedAmbience : Component
 	}
 
 	[Property] public List<MountedAudioZone> Zones { get; set; } = [];
+	[Property] public List<MountedAudioZone> Transitions { get; set; } = [];
+	float fadeRemaining;
 	[Property] public List<MountedAudioBus> Buses { get; set; } = [];
 	[Property] public int Outside { get; set; }
 	[Property] public string[] Snapshots { get; set; }
@@ -99,7 +102,24 @@ public sealed class MountedAmbience : Component
 	{
 		if ( Application.IsHeadless || !Scene.Camera.IsValid() ) return;
 		var listener = WorldTransform.PointToLocal( Scene.Camera.WorldPosition );
-		Current = ListenerSnapshot( listener );
+		// ChangeMixer triggers act on the listener only. They must never
+		// reassign a wall switch or other stationary source to another bus.
+		MountedAudioZone transition = null;
+		foreach ( var zone in Transitions )
+		{
+			if ( !zone.Contains( listener ) ) continue;
+			transition = zone;
+			break;
+		}
+		var next = transition?.Snapshot ?? ListenerSnapshot( listener );
+		if ( transition is null && next == Outside && Current >= 0 && Current != Outside &&
+			EnclosedByFloor( listener, Current ) )
+			next = Current;
+		if ( next != Current )
+		{
+			fadeRemaining = transition?.Duration ?? -1;
+			Current = next;
+		}
 		var amount = 1 - MathF.Exp( -Time.Delta * 6 );
 		var wet = 0f;
 		if ( RoomAudio && float.IsFinite( ReverbScale ) )
@@ -110,8 +130,44 @@ public sealed class MountedAmbience : Component
 		}
 		ReverbLevel += (wet - ReverbLevel) * amount;
 		if ( spatial is not null ) spatial.Reverb = ReverbLevel;
+		if ( fadeRemaining >= 0 )
+		{
+			amount = fadeRemaining <= Time.Delta ? 1 : Time.Delta / fadeRemaining;
+			fadeRemaining = fadeRemaining <= Time.Delta ? -1 : fadeRemaining - Time.Delta;
+		}
 		foreach ( var bus in Buses )
 			if ( bus.Output is not null ) UpdateBus( bus, amount );
+	}
+
+	// A gap between room boxes is not an exterior transition. Retain the
+	// last mix only where the same floor surrounds the listener. Compare
+	// bearings relative to the first box so rotated seams work as well.
+	bool EnclosedByFloor( Vector3 listener, int snapshot )
+	{
+		var hasTransition = false;
+		foreach ( var trigger in Transitions )
+			if ( trigger.Snapshot == snapshot ) { hasTransition = true; break; }
+		if ( !hasTransition ) return false;
+		foreach ( var zone in Zones )
+			if ( zone.Priority && zone.Contains( listener ) ) return false;
+		Vector3 first = default;
+		float low = 0, high = 0;
+		foreach ( var zone in Zones )
+		{
+			if ( zone.Priority || zone.Snapshot != snapshot ) continue;
+			var d = zone.OffsetToBox( listener );
+			if ( Math.Abs( d.z ) > 0.001f ) continue;
+			if ( first == default )
+			{
+				first = d;
+				continue;
+			}
+			var angle = MathF.Atan2( first.x * d.y - first.y * d.x, first.x * d.x + first.y * d.y );
+			low = Math.Min( low, angle );
+			high = Math.Max( high, angle );
+			if ( high - low > MathF.PI ) return true;
+		}
+		return false;
 	}
 
 	internal int ListenerSnapshot( Vector3 listener )

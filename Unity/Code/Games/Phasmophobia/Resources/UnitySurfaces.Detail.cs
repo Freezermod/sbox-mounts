@@ -38,6 +38,7 @@ internal sealed partial class UnitySurfaces
 		public readonly TextureSource Source = source;
 		public readonly Unity.TextureMipSource Mips = mips;
 		public readonly string Name = name;
+		public float DetailUntil;
 		public readonly List<(Material Material, string Slot)> Bindings = [];
 	}
 
@@ -63,6 +64,8 @@ internal sealed partial class UnitySurfaces
 			{
 				if ( Math.Max( floor.Width, floor.Height ) >= size ) continue;
 				closeups[map] = size;
+				if ( !detail.TryGetValue( map, out var current ) || size >= Math.Max( current.Width, current.Height ) )
+					map.DetailUntil = Time.Now + 4;
 			}
 			else result.Add( (texture, size) );
 			budget -= (int)map.Mips.ByteCount( limit );

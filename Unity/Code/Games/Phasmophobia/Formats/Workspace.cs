@@ -24,12 +24,15 @@ internal sealed class Workspace
 	readonly Dictionary<string, string> files;
 	readonly ConcurrentDictionary<string, Lazy<SerializedFile>> serialized = new( StringComparer.OrdinalIgnoreCase );
 	readonly Lazy<Dictionary<Asset, string>> shaderNames;
+	readonly Lazy<float> shadowTexel;
+	public float ShadowTexel => shadowTexel.Value;
 	readonly ConcurrentDictionary<Asset, string> scriptNames = new();
 
 	public Workspace( IEnumerable<string> files, Func<string, Stream> open )
 	{
 		this.open = open;
 		shaderNames = new( ReadShaderNames );
+		shadowTexel = new( ReadShadowTexel );
 		this.files = files.ToDictionary( FileName, name => name, StringComparer.OrdinalIgnoreCase );
 	}
 
@@ -128,6 +131,35 @@ internal sealed class Workspace
 		if ( player < 0 || player >= matrixCount ) return uint.MaxValue;
 		reader.Skip( player * 4 );
 		return reader.ReadUInt32();
+	}
+
+	// URP v12 asset layout in Unity 6000.0. The atlas size provides a lower
+	// bound on the angular footprint. Runtime packing and overrides are unknown.
+	float ReadShadowTexel()
+	{
+		if ( GetFile( "globalgamemanagers.assets" ) is not { } file ) return 0;
+		using var reader = file.Open();
+		float texel = 0;
+		foreach ( var entry in file.Objects.Values )
+		{
+			if ( entry.Class != UnityClass.MonoBehaviour || entry.Size < 32 ) continue;
+			reader.At( entry );
+			reader.Skip( 16 );
+			if ( ScriptName( file, reader.Reference() ) != "UniversalRenderPipelineAsset" ) continue;
+			if ( texel != 0 ) return 0; // Ambiguous quality selection
+			reader.SkipBlob();
+			if ( reader.ReadInt32() != 12 ) return 0;
+			reader.Skip( 20 ); // Previous version, renderer type and renderer reference
+			reader.SkipArray( 12 ); // Renderer data list
+			if ( entry.Offset + entry.Size - reader.BaseStream.Position < 200 ) return 0;
+			reader.Skip( 112 ); // Renderer, quality, probes, main light and additional light limits
+			if ( reader.ReadInt32() != 1 ) return 0; // Additional light shadows
+			var resolution = reader.ReadInt32();
+			reader.Skip( 76 ); // Tiers, probes, cascades, bias and soft shadow settings
+			if ( reader.ReadInt32() != 3 || resolution <= 0 || !System.Numerics.BitOperations.IsPow2( resolution ) ) return 0;
+			texel = 1f / resolution;
+		}
+		return texel;
 	}
 
 	public string ScriptName( SerializedFile origin, ObjectRef reference )

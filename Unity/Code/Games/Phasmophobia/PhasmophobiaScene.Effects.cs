@@ -3,6 +3,7 @@ using Sandbox.Mounting;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.IO;
 using UnityMount.Formats;
 using UnityMount.Resources;
 using NMatrix = System.Numerics.Matrix4x4;
@@ -20,7 +21,10 @@ public sealed partial class PhasmophobiaMount
 		controls[index] = PhasmophobiaEffect.Read( Content, scene );
 		foreach ( var input in controls[index].Values )
 		{
-			foreach ( var clip in input.On.Concat( input.Off ).Concat( input.Accent ) ) RegisterSound( context, clip, false );
+			foreach ( var clip in input.On.Concat( input.Off ).Concat( input.Accent ).Concat( input.AccentOff ) ) RegisterSound( context, clip, false );
+			foreach ( var clip in input.Completion?.Clips ?? [] ) RegisterSound( context, clip, false );
+			foreach ( var clip in input.Amplified?.Clips ?? [] ) RegisterSound( context, clip, false );
+			foreach ( var clip in input.Processed?.Clips ?? [] ) RegisterSound( context, clip, false );
 			foreach ( var loop in input.Loops ) RegisterSound( context, loop, !input.FinitePlayback );
 		}
 	}
@@ -42,7 +46,7 @@ internal sealed partial class PhasmophobiaScene
 			string Path( Asset clip, bool loop ) => $"mount://{host.Host.Ident}/{AudioLoader.ResourcePath( clip, loop )}.vsnd";
 			foreach ( var (id, input) in effects )
 			{
-				if ( scene.Nodes[id].Name == "Garage Door EDG" || switches.ContainsKey( id ) || soundControls.Contains( id ) || DoorOwner( id ) != 0 ) continue;
+				if ( input.Tracker != 0 || switches.ContainsKey( id ) || soundControls.Contains( id ) || DoorOwner( id ) != 0 ) continue;
 				var world = scene.World( id ).Matrix;
 				var movable = placedProps.TryGetValue( objects.MovableOwner( id ), out var obj );
 				var center = Vector3.Zero;
@@ -60,7 +64,8 @@ internal sealed partial class PhasmophobiaScene
 					var boxes = shapes[id].Where( x => x.Kind == UnityClass.BoxCollider ).ToArray();
 					foreach ( var shape in boxes.DefaultIfEmpty() )
 					{
-						var box = AddControlCollider( obj, id, [shape] );
+						// The minimum control depth can push a breaker through its closed cabinet door.
+						var box = AddControlCollider( obj, id, [shape], exact: input.Breaker );
 						if ( boxes.Length == 0 && input.Action == "Swing" )
 						{
 							box.Center = Vector3.Up * (scene.Nodes[id].Name == "Hanging Plant" ? -24 : 18);
@@ -77,30 +82,50 @@ internal sealed partial class PhasmophobiaScene
 				control.AimTarget = aimTarget;
 				control.Action = input.Action;
 				control.Sequential = input.Sequential;
-				control.AccentSamples = input.Accent.Select( x => Path( x, false ) ).ToArray();
-				control.LoopCenter = center;
-				if ( input.Loops.Length > 0 && scene.AudioSources.TryGetValue( input.LoopSource, out var sourceAudio ) )
+				if ( input.Completion is { } completion )
 				{
-					var origin = UnityCoordinates.Position( scene.World( sourceAudio.Object ).Matrix.Translation );
-					control.LoopCenter = obj.WorldTransform.PointToLocal( root.WorldTransform.PointToWorld( origin ) );
-					control.LoopPitch = sourceAudio.Pitch;
-					control.LoopDistance = Math.Max( 1, sourceAudio.MaxDistance * UnityCoordinates.UnitsPerMeter );
-					if ( SourceCurve( sourceAudio ) is { } curve )
-					{
-						control.LoopCurve = curve;
-						control.UseLoopCurve = true;
-					}
+					control.CompletionSamples = completion.Clips.Select( x => Path( x, false ) ).ToArray();
+					control.CompletionEmitter = Emitter( obj, completion.Source );
 				}
+				control.AccentSamples = input.Accent.Select( x => Path( x, false ) ).ToArray();
+				control.AccentOff = input.AccentOff.Select( x => Path( x, false ) ).ToArray();
+				control.ExplicitBanks = input.ExplicitBanks;
+				control.SampleEmitter = Emitter( obj, input.SampleSource, input.SampleVolume );
+				if ( input.Amplified is { } amp )
+				{
+					control.AmpSamples = amp.Clips.Select( x => Path( x, false ) ).ToArray();
+					control.AmpEmitter = Emitter( obj, amp.Source, amp.Volume );
+				}
+				if ( input.Processed is { } pedal )
+				{
+					control.PedalSamples = pedal.Clips.Select( x => Path( x, false ) ).ToArray();
+					control.PedalEmitter = Emitter( obj, pedal.Source, pedal.Volume );
+				}
+				control.AccentEmitter = Emitter( obj, input.AccentSource );
+				control.LoopEmitter = Emitter( obj, input.LoopSource );
+				// Some faucets serialize only a stop bank and a water emitter.
+				// With no click target, use that same outlet as a spatial fallback.
+				if ( input.ExplicitBanks && input.SampleSource == 0 && input.On.Length == 0 && input.Off.Length > 0 )
+					control.SampleEmitter = control.LoopEmitter;
 				control.OnSamples = input.On.Select( x => Path( x, false ) ).ToArray();
 				control.OffSamples = input.Off.Select( x => Path( x, false ) ).ToArray();
 				control.StartDelay = input.StartDelay;
 				control.StopDelay = input.StopDelay;
 				control.Loops = input.Loops.Select( x => Path( x, !input.FinitePlayback ) ).ToArray();
-				if ( input.FinitePlayback )
-					control.PlayTimes = input.Loops.Select( x => UnityAudio.ReadClip( x ).Duration / Math.Max( 0.01f, Math.Abs( control.LoopPitch ) ) ).ToArray();
+				if ( input.Duration > 0 ) control.PlayTimes = input.Loops.Select( _ => input.Duration ).ToArray();
+				else if ( input.FinitePlayback )
+					control.PlayTimes = input.Loops.Select( x => UnityAudio.ReadClip( x ).Duration / Math.Max( 0.01f, Math.Abs( control.LoopEmitter?.Pitch ?? 1 ) ) ).ToArray();
 				if ( input.Action == "Blind" ) (control.OnSamples, control.OffSamples) = (control.OffSamples, control.OnSamples);
 				control.Toggle = scene.Sinks.ContainsKey( id ) || input.Action is "Turn" or "Tilt" or "Laptop" or "Vise" || input.Breaker || input.Off.Length > 0 || input.Loops.Length > 0;
-				if ( input.Action is "Whistle" or "Steam" ) control.Toggle = false;
+				// Momentary controls can still alternate sound banks on successive presses.
+				var momentary = input.Action is "Dial" or "Play" or "Honk" ||
+					(input.Action == "Use" && (input.Animator == 0 || input.TriggerAnimation) && input.Visuals.Length == 0);
+				if ( input.Action is "Whistle" or "Steam" || (input.ExplicitBanks && input.Loops.Length == 0 && momentary) )
+					control.Toggle = false;
+				// A small root collider can mark just the pivot. Route solid
+				// child shapes to their static control, even when it animates.
+				control.CompoundTarget = !movable && (input.Action == "Play" || input.AmplifierTarget != 0 ||
+					(input.ExplicitBanks && input.Action == "Use" && input.Visuals.Length == 0));
 				controls[id] = control;
 				if ( input.ShakeObject != 0 ) generatorEngines[input.ShakeObject] = control;
 				if ( movable && props.BellButtons.TryGetValue( id, out var button ) && ReadMesh( button.Mesh ) is { } mesh )
@@ -109,7 +134,7 @@ internal sealed partial class PhasmophobiaScene
 					for ( var slot = 0; slot < mesh.Parts.Length; slot++ )
 					{
 						var material = button.Materials.Length == 0 ? null : button.Materials[Math.Min( slot, button.Materials.Length - 1 )];
-						geometry.AddVisual( mesh, mesh.Parts[slot], Surfaces.Material( material, renderingLayers: button.RenderingLayers ), button.Transform, default );
+						geometry.AddVisual( mesh, mesh.Parts[slot], Surfaces.Material( material, renderingLayers: button.RenderingLayers, receiver: button.Receiver ), button.Transform, default );
 					}
 					if ( geometry.HasGeometry )
 					{
@@ -159,35 +184,104 @@ internal sealed partial class PhasmophobiaScene
 				if ( input.Breaker ) ConnectBreaker( id, control );
 				obj.Enabled = true;
 			}
+			foreach ( var (id, control) in controls )
+			{
+				var input = effects[id];
+				if ( controls.TryGetValue( input.AmplifierTarget, out var instrument ) )
+				{
+					control.Toggle = true;
+					instrument.Amplifier = control;
+					// An instrument controller can own a source physically inside a
+					// separate amplifier. Attach it to the nearest of the two props.
+					void BindOutput( MountedEmitter emitter )
+					{
+						if ( emitter is null ) return;
+						var position = instrument.WorldTransform.PointToWorld( emitter.Center );
+						if ( position.Distance( control.WorldPosition ) >= position.Distance( instrument.WorldPosition ) ) return;
+						emitter.Anchor = control;
+						emitter.Center = control.WorldTransform.PointToLocal( position );
+					}
+					BindOutput( instrument.AmpEmitter );
+					BindOutput( instrument.PedalEmitter );
+					instrument.Supply = breakers.Keys.Select( key => controls.GetValueOrDefault( key ) ).FirstOrDefault( x => x.IsValid() );
+				}
+				if ( controls.TryGetValue( input.PedalTarget, out instrument ) )
+				{
+					control.Toggle = true;
+					instrument.Pedal = control;
+				}
+			}
 			ConnectGarage( effects );
+		}
+
+		// The controller uses the same clip forwards and backwards. Only
+		// bind the shared motion when it contains all of the panel paths.
+		Rig GarageMotion( long animator, long[] panels )
+		{
+			if ( !scene.Animators.TryGetValue( animator, out var reference ) ||
+				Content.Resolve( scene.File, reference, UnityClass.AnimatorController ) is not { } controller ) return null;
+			try
+			{
+				using var reader = controller.Open();
+				var entry = controller.Entry;
+				if ( entry.Size < 68 ) return null;
+				reader.BaseStream.Position = entry.Offset + entry.Size - 68;
+				if ( reader.ReadInt32() != 4 ) return null;
+				var forward = reader.Reference();
+				if ( reader.Reference() != forward ||
+					Content.Resolve( controller.File, forward, UnityClass.AnimationClip ) is not { } asset ) return null;
+				var clip = UnityTransformAnimation.Read( asset );
+				var bindings = panels.ToDictionary( id => id, id =>
+					clip.Bindings.Where( b => b.Path == PathHash( scene.Nodes[id].Name ) ).ToArray() );
+				if ( clip.Duration <= 0 || clip.Intervals < 1 ||
+					bindings.Values.Any( tracks => !tracks.Any( t => t.Property == 1 ) || !tracks.Any( t => t.Property == 2 ) ) ) return null;
+				return new( null, clip, bindings );
+			}
+			catch ( Exception e ) when ( e is IOException or InvalidDataException )
+			{
+				Log.Warning( $"Could not load garage travel: {e.Message}" );
+				return null;
+			}
 		}
 
 		void ConnectGarage( Dictionary<long, PhasmophobiaEffect> effects )
 		{
-			var remote = controls.FirstOrDefault( x => scene.Nodes[x.Key].Name == "Garage Door Remote" ).Value;
-			if ( remote is null ) return;
-			foreach ( var input in scene.Behaviours.Values )
+			foreach ( var (key, remote) in controls )
 			{
-				if ( input.Type != "GarageDoorAnimator" || !effects.TryGetValue( input.Object, out var clips ) ) continue;
-				var panels = scene.Nodes.Where( pair => pair.Value.Name is "Panel_01" or "Panel_02" or "Panel_03" or "Panel_04" )
-					.Where( pair => scene.Parent( scene.Parent( scene.Parent( pair.Key ) ) ) == input.Object ).ToArray();
-				if ( panels.Length != 4 ) continue;
+				if ( !effects.TryGetValue( effects[key].GarageTarget, out var clips ) || clips.Tracker == 0 ) continue;
+				// The position tracker identifies the moving edge. Each panel is
+				// a direct animation target with its own solid child collider.
+				var edge = scene.Parent( clips.Tracker );
+				var panels = scene.LayoutColliders.Where( c => !c.Trigger ).Select( c => scene.Parent( c.Object ) )
+					.Where( id => id != 0 && scene.Parent( id ) == clips.Animator ).Distinct().ToArray();
+				if ( !panels.Contains( edge ) || GarageMotion( clips.Animator, panels ) is not { } motion ) continue;
 				remote.Toggle = true;
 				remote.Action = "Garage";
-				var height = UnityCoordinates.Position( scene.World( input.Object ).Matrix.Translation ).z + 2.08f * UnityCoordinates.UnitsPerMeter;
-				foreach ( var (id, node) in panels )
+				remote.MotionDuration = motion.Clip.Duration;
+				foreach ( var id in panels )
 				{
+					var node = scene.Nodes[id];
 					var matrix = scene.World( id ).Matrix;
 					var obj = new GameObject( root, false, node.Name ) { LocalPosition = UnityCoordinates.Position( matrix.Translation ) };
 					var panel = obj.AddComponent<MountedGaragePanel>();
 					panel.Remote = remote;
-					panel.Rest = obj.LocalPosition;
-					panel.Travel = 2.12f * UnityCoordinates.UnitsPerMeter;
-					panel.Clearance = height - panel.Rest.z;
-					panel.Inward = UnityCoordinates.Direction( NVector3.Transform( -NVector3.UnitZ, scene.WorldRotation( id ) ) );
-					if ( node.Name == "Panel_04" )
+					var clip = motion.Clip;
+					panel.Positions = new Vector3[clip.Intervals + 1];
+					panel.Rotations = new Rotation[clip.Intervals + 1];
+					var inverse = UnityCoordinates.Orientation( scene.WorldRotation( id ) ).Inverse;
+					for ( var frame = 0; frame <= clip.Intervals; frame++ )
+					{
+						var pose = FixturePose( motion, id, clip.Duration * frame / clip.Intervals );
+						NMatrix.Decompose( pose, out _, out var rotation, out var position );
+						panel.Positions[frame] = UnityCoordinates.Position( position );
+						panel.Rotations[frame] = UnityCoordinates.Orientation( rotation ) * inverse;
+					}
+					if ( id == edge )
 					{
 						string Path( Asset clip ) => $"mount://{host.Host.Ident}/{AudioLoader.ResourcePath( clip, false )}.vsnd";
+						panel.Emitter = Emitter( obj, clips.SampleSource );
+						if ( panel.Emitter is { } emitter )
+							emitter.Center = UnityCoordinates.Position( scene.World( clips.Tracker ).Matrix.Translation - matrix.Translation );
 						panel.Move = clips.On.Select( Path ).ToArray();
 						panel.Close = clips.Off.Select( Path ).ToArray();
 					}

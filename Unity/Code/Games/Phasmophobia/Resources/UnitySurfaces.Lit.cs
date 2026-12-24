@@ -13,6 +13,7 @@ internal sealed partial class UnitySurfaces
 	readonly Dictionary<Asset, Unity.ShaderProperties> declarations = [];
 
 	Texture probeTexture;
+	internal bool HasProbes => probeTexture is { IsError: false };
 	Vector4 probeGrid;
 	float probeScale = MountedPostProcessing.Limit( PhasmophobiaMount.ProbeLighting );
 	Vector4 probeOptions;
@@ -149,6 +150,20 @@ internal sealed partial class UnitySurfaces
 
 		material.SetFeature( "F_UNITY_LIT", 1 );
 		BindSurface( material, asset, input );
+		// These graphs shade both sides with the mesh normal. Neither
+		// fragment program consumes SV_IsFrontFace.
+		if ( family is "Shader Graphs/Lit - Opaque with Clipping" or "Shader Graphs/Lit - Transparency" )
+			material.Set( "g_flUnityKeepNormals", 1f );
+		if ( family == simple || input.Keywords.Contains( "_ENVIRONMENTREFLECTIONS_OFF" ) )
+			material.Set( "g_flUnityReflections", 0f );
+		if ( input.Keywords.Contains( "_RECEIVE_SHADOWS_OFF" ) || input.Floats.GetValueOrDefault( "_ReceiveShadows", 1 ) == 0 )
+			material.Set( "g_flUnityReceiveShadows", 0f );
+
+		// Without alpha clipping the graph's ShadowCaster pass writes solid depth
+		// even though the colour pass blends. s&box skips translucent casters.
+		if ( material.GetFeature( "F_TRANSLUCENT" ) != 0 && material.GetFeature( "F_ALPHA_TEST" ) == 0 &&
+			input.Floats.GetValueOrDefault( "_CastShadows" ) == 1 && !saved.DisabledPasses.Contains( "ShadowCaster" ) )
+			transparentCasters.Add( material );
 		if ( family == twoSided ) material.SetFeature( "F_DOUBLE_SIDED", 1 );
 		if ( family == specular ) material.Set( "g_flUnitySpecularScale", input.Floats.GetValueOrDefault( "_Specular", 1 ) );
 		if ( layers is { } mask )
@@ -189,6 +204,12 @@ internal sealed partial class UnitySurfaces
 		{
 			var map = input.Textures.GetValueOrDefault( pipeline ? "_OcclusionMap" : uvSets ? "_Occlusion_Map" : "_AO_Map" );
 			var strength = input.Floats.GetValueOrDefault( pipeline ? "_OcclusionStrength" : uvSets ? "_AO_Intensity" : "_AO_Multiplier", 1 );
+			if ( family == "Shader Graphs/Lit - Transparency" )
+			{
+				// The graph uses a multiplier even without an assigned map.
+				material.Set( "g_flUnityAoMultiplier", Math.Max( 0, strength ) );
+				strength = 1;
+			}
 			if ( strength > 0 && content.Resolve( asset.File, map.Texture, UnityClass.Texture2D ) is { } image &&
 				Texture( image ).Texture is { IsError: false } texture )
 			{

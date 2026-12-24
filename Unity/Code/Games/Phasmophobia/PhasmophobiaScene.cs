@@ -15,7 +15,7 @@ using NVector4 = System.Numerics.Vector4;
 
 namespace UnityMount.Phasmophobia;
 
-internal sealed partial class PhasmophobiaScene( int level, string title ) : SceneLoader<PhasmophobiaMount>
+internal sealed partial class PhasmophobiaScene( int level, string title, Asset? photo ) : SceneLoader<PhasmophobiaMount>
 {
 	readonly List<Model> models = [];
 	UnitySurfaces surfaces;
@@ -24,14 +24,38 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 	PhasmophobiaMount.SkyAssets Sky => Host.SkyFor( level );
 	Dictionary<long, PhasmophobiaEffect> Effects => Host.Controls( level );
 	string FootstepSurface( string material ) => Host.FootstepSurface( level, material );
+	string CollisionSurface( long obj, string material ) => Host.CollisionSurface( level, obj, material );
 	string ResourcePrefix => $"phasmophobia/{Name}";
 
 	public override string Title => title;
+
+	Texture thumbnail;
+	protected override Texture GetThumbnail()
+	{
+		if ( photo is not { } asset ) return null;
+		if ( thumbnail.IsValid() ) return thumbnail;
+		try
+		{
+			if ( TextureAsset.Read( asset ) is not { } image ) return null;
+			var pixels = UnityMapPhotos.Pixels( image, out var width, out var height );
+			if ( pixels is null ) return null;
+			return thumbnail = Texture.Create( width, height, ImageFormat.RGBA8888 )
+				.WithName( $"{ResourcePrefix}/thumbnail" ).WithStaticUsage().WithData( pixels ).Finish();
+		}
+		catch ( Exception error ) when ( error is IOException or InvalidDataException )
+		{
+			Log.Warning( $"Could not load map photo for {title}. {error.Message}" );
+			return null;
+		}
+	}
 
 	protected override void BuildScene()
 	{
 		var source = Host.Content.GetFile( $"level{level}" );
 		var scene = new UnityScene( Host.Content, source );
+		foreach ( var effect in Effects.Values )
+			if ( effect.Completion is { Activated: { } activated } bank )
+				scene.AudioSources[bank.Source] = activated;
 		var root = new GameObject( true, Title );
 		var quality = root.AddComponent<MountedTextureQuality>();
 		quality.ScenePath = Path;
@@ -106,6 +130,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 		readonly Dictionary<(int X, int Y, int Z), UnityGeometry> cells = [];
 		readonly Dictionary<string, Dictionary<(int X, int Y, int Z), UnityGeometry>> collisionCells = [];
 		readonly Dictionary<(int X, int Y, int Z), UnityGeometry> nonCastingCells = [];
+		readonly Dictionary<(int X, int Y, int Z), UnityGeometry> directionalCells = [];
 		readonly Dictionary<(int X, int Y, int Z), UnityGeometry> shadowCells = [];
 		readonly Dictionary<long, (GameObject Object, MountedDoorAudio Control, UnityGeometry Geometry, NMatrix Inverse)> doors = [];
 		readonly Dictionary<long, long> doorOwners = [];
@@ -151,6 +176,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 		{
 			collisionMask = Content.PlayerCollisionMask();
 			Surfaces.SelectDetail( scene, objects );
+			BuildMixer();
 			PrepareInteractions();
 			PrepareBreakers();
 			PlaceProps();
@@ -178,6 +204,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 			BuildTerrain();
 			BuildSpawnPoints();
 			BuildAudio();
+			if ( !Application.IsHeadless ) root.AddComponent<MountedFootsteps>();
 			BuildVisualEffects();
 			AttachFixtureAnimations();
 			BuildProbes();
@@ -189,6 +216,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 			foreach ( var (surface, group) in collisionCells )
 				AttachCells( group.Values, "World collision", $"collision_{surface}" );
 			AttachCells( nonCastingCells.Values, "Non-casting geometry", "non_casting", ModelRenderer.ShadowRenderType.Off );
+			AttachCells( directionalCells.Values, "Directional blockers", "directional_blockers", ModelRenderer.ShadowRenderType.ShadowsOnly, true );
 			AttachCells( shadowCells.Values, "Light blockers", "light_blockers", ModelRenderer.ShadowRenderType.ShadowsOnly );
 			foreach ( var (id, door) in doors )
 			{
@@ -218,10 +246,11 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 			var probes = new List<EnvmapProbe>();
 			var intensities = new List<float>();
 			var links = new List<MountedProbeLink>();
+			var skies = scene.Behaviours.Values.Where( b => b.Type == "AzureSkyRenderController" ).Select( b => b.Object ).ToHashSet();
 			foreach ( var input in scene.Probes )
 			{
 				var (matrix, active) = scene.World( input.Object );
-				if ( !active || input.Size.LengthSquared() > 500 * 500 || Content.Resolve( scene.File, input.Cube, UnityClass.Cubemap ) is not { } cube ) continue;
+				if ( !active || Content.Resolve( scene.File, input.Cube, UnityClass.Cubemap ) is not { } cube ) continue;
 				var texture = Texture.Load( $"mount://{host.Host.Ident}/{SkyTextureLoader.ResourcePath( cube )}.vtex" );
 				if ( !texture.IsValid() || texture.IsError ) continue;
 				var obj = new GameObject( root, false, scene.Nodes[input.Object].Name )
@@ -231,12 +260,15 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 				var probe = obj.AddComponent<EnvmapProbe>();
 				probe.Mode = EnvmapProbe.EnvmapProbeMode.CustomTexture;
 				probe.Texture = texture;
+				// Weather rigs include a scene-wide sky capture. Break priority
+				// ties in favour of the smaller, local room volumes.
+				var sky = skies.Contains( scene.Parent( input.Object ) );
 				probe.Projection = input.BoxProjection ? SceneCubemap.ProjectionMode.Box : SceneCubemap.ProjectionMode.Sphere;
 				var center = UnityCoordinates.Position( input.Offset );
 				var half = UnityCoordinates.Size( input.Size ) * 0.5f;
 				probe.Bounds = new BBox( center - half, center + half );
 				probe.Feathering = input.Blend * UnityCoordinates.UnitsPerMeter;
-				probe.Priority = input.Priority;
+				probe.Priority = sky ? Math.Min( input.Priority, -1 ) : input.Priority;
 				probe.TintColor = Color.White * (MountedPostProcessing.Limit( MountedReflections.Strength ) * input.Intensity);
 				foreach ( var entry in switches.Values )
 				for ( var i = 0; i < entry.Probes.Length; i++ )
@@ -290,7 +322,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 		}
 
 		void AttachCells( IEnumerable<UnityGeometry> source, string title, string prefix,
-			ModelRenderer.ShadowRenderType shadows = ModelRenderer.ShadowRenderType.On )
+			ModelRenderer.ShadowRenderType shadows = ModelRenderer.ShadowRenderType.On, bool directional = false )
 		{
 			var index = 0;
 			foreach ( var cell in source )
@@ -299,6 +331,12 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 				var geometry = new GameObject( root, false, title ) { IsStatic = true };
 				if ( shadows != ModelRenderer.ShadowRenderType.ShadowsOnly ) geometry.Tags.Add( "world" );
 				Attach( geometry, cell, $"{prefix}_{index++}", true, shadows );
+				if ( directional && geometry.GetComponent<ModelRenderer>( true ) is { } renderer )
+				{
+					var planes = geometry.GetComponent<MountedShadowPlanes>( true ) ?? geometry.AddComponent<MountedShadowPlanes>();
+					planes.Renderer = renderer;
+					planes.DirectionalOnly = true;
+				}
 				geometry.Enabled = true;
 			}
 		}
@@ -374,7 +412,8 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 			control.OpenSamples = AudioPaths( audio.Open );
 			control.CloseSamples = AudioPaths( audio.Close );
 			control.CloseVolume = audio.CloseVolume;
-			control.MovementSound = DoorMovementSound( obj, audio.LoopSource );
+			control.Emitter = Emitter( obj, UnityAudio.NoiseSource( scene, audio.Noise ) );
+			control.MovementSound = DoorMovementSound( obj, audio.LoopSource, control.Emitter );
 			return control;
 		}
 
@@ -487,7 +526,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 				// Many authored shadow casters are ordinary room children, including
 				// the Sunny Meadows entrance and the diner ceiling blockers.
 				else if ( renderer.ShadowsOnly && role is ObjectRole.World or ObjectRole.LightBlocker )
-					PlaceRenderer( renderer, reference, world, Cell( shadowCells, world ) );
+					PlaceRenderer( renderer, reference, world, Cell( role == ObjectRole.LightBlocker ? directionalCells : shadowCells, world ) );
 				else if ( role == ObjectRole.World && !renderer.ShadowsOnly && !placedProps.ContainsKey( objects.MovableOwner( renderer.Object ) ) &&
 					!TryPlaceAnimatedFixture( renderer, reference, world ) && !TryPlaceMovingPart( renderer, reference, world ) && !TryPlaceWater( renderer, reference, world ) && !TryPlaceLeverRenderer( renderer, reference, world ) &&
 					!TryPlaceFixtureRenderer( renderer, reference, world ) )
@@ -608,6 +647,9 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 				var indices = mesh.Triangles( mesh.Parts[first + i] );
 				var projection = Surfaces.GroundProjection( material, mesh, indices );
 				destination.AddVisual( mesh, indices, material, transform, renderer.LightmapUv, offset, batched, projection );
+				// Static world submeshes only. Never leave a fixed shadow behind a moving object.
+				if ( geometry is null && renderer.CastsShadows && DoorOwner( renderer.Object ) == 0 && Surfaces.NeedsSolidCaster( material ) )
+					Cell( shadowCells, world ).AddVisual( mesh, indices, Surfaces.Material( null ), transform, default, batched: batched );
 				if ( !renderer.ShadowsOnly && Surfaces.HasStreamedMaps( material ) ) host.placements.Add( (position, material) );
 			}
 		}
@@ -619,7 +661,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 			var baked = renderer.Lightmap < scene.Lightmaps.Length
 				? Content.Resolve( scene.File, scene.Lightmaps[renderer.Lightmap], UnityClass.Texture2D )
 				: null;
-			return Surfaces.Material( material, baked, renderer.RenderingLayers );
+			return Surfaces.Material( material, baked, renderer.RenderingLayers, renderer.Receiver );
 		}
 
 		long SwitchOwner( long obj )
@@ -661,12 +703,13 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 			foreach ( var (id, control) in controls )
 			{
 				var owner = control.Action == "Honk" ? scene.Parent( id ) : id;
-				if ( owner == 0 || (control.Action != "Honk" && !meshOwners.Contains( id )) ) continue;
+				if ( owner == 0 || (control.Action != "Honk" && !control.CompoundTarget && !meshOwners.Contains( id )) ) continue;
 				var pose = NMatrix.CreateFromQuaternion( scene.WorldRotation( id ) ) *
 					NMatrix.CreateTranslation( scene.World( id ).Matrix.Translation );
 				if ( NMatrix.Invert( pose, out var inverse ) ) hitTargets[owner] = (control, new(), inverse);
 			}
 
+			var playerBlockers = new UnityGeometry();
 			foreach ( var shape in scene.LayoutColliders )
 			{
 				if ( shape.Trigger || clothGrabObjects.Contains( shape.Object ) || objects.IsTruckExitBlocker( shape.Object ) ||
@@ -689,6 +732,11 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 					destination = layout;
 					transform = world;
 				}
+				else if ( node.Name is "PlayerBlocker" or "Player Blocker" )
+				{
+					destination = playerBlockers;
+					transform = world;
+				}
 				else if ( AnimatedBone( shape.Object, interactiveOnly: true ) is { } bone )
 				{
 					destination = bone.Geometry;
@@ -699,7 +747,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 					var owner = shape.Object;
 					while ( owner != 0 && !hitTargets.ContainsKey( owner ) ) owner = scene.Parent( owner );
 					if ( owner != 0 && DoorOwner( shape.Object ) == 0 &&
-						(owner == shape.Object || hitTargets[owner].Control.Action == "Honk") )
+						(owner == shape.Object || hitTargets[owner].Control.Action == "Honk" || hitTargets[owner].Control.CompoundTarget) )
 					{
 						var target = hitTargets[owner];
 						destination = target.Geometry;
@@ -707,7 +755,7 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 					}
 					else destination = Destination( shape.Object, world, out transform, material );
 				}
-				var surface = host.FootstepSurface( material );
+				var surface = host.CollisionSurface( shape.Object, material );
 				switch ( shape.Kind )
 				{
 					case UnityClass.BoxCollider:
@@ -722,6 +770,13 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 						destination.AddRoundCollision( shape, transform, surface );
 						break;
 				}
+			}
+			if ( playerBlockers.HasGeometry )
+			{
+				var obj = new GameObject( root, false, "Player blockers" );
+				Attach( obj, playerBlockers, "player_blockers", true );
+				obj.AddComponent<MountedPlayerBlocker>();
+				obj.Enabled = true;
 			}
 			foreach ( var (id, target) in hitTargets )
 				if ( target.Geometry.HasGeometry ) Attach( target.Control.GameObject, target.Geometry, $"interaction_{id}", true );
@@ -756,12 +811,59 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 						Attach( obj, patch, $"terrain_{id}_{x}_{z}", true );
 						obj.Enabled = true;
 					}
+					if ( scene.TerrainFoliage.Contains( id ) ) BuildFoliage( terrain, transform.Translation, id );
 				}
 				catch ( Exception error ) when ( error is IOException or InvalidDataException or ArgumentOutOfRangeException )
 				{
 					Log.Warning( $"Could not import terrain {asset.File.Name}:{asset.Id}. {error.Message}" );
 				}
 			}
+		}
+
+		void BuildFoliage( UnityTerrain terrain, NVector3 origin, long id )
+		{
+			var edge = terrain.Resolution - 1;
+			var size = terrain.Scale * new NVector3( edge, 1, edge );
+			var placements = new Dictionary<Asset, List<NMatrix>>();
+			foreach ( var tree in terrain.Trees )
+			{
+				if ( (uint)tree.Prototype >= terrain.Prototypes.Length || terrain.Prototypes[tree.Prototype] is not { } prefab ||
+					!(tree.Width > 0 && tree.Height > 0) || !float.IsFinite( tree.Width + tree.Height + tree.Rotation + tree.Position.LengthSquared() ) ) continue;
+				if ( !placements.TryGetValue( prefab, out var instances ) ) placements.Add( prefab, instances = [] );
+				instances.Add( NMatrix.CreateScale( tree.Width, tree.Height, tree.Width ) *
+					NMatrix.CreateRotationY( tree.Rotation ) * NMatrix.CreateTranslation( origin + tree.Position * size ) );
+			}
+
+			var foliage = new Dictionary<(int, int, int), UnityGeometry>();
+			foreach ( var file in placements.Keys.Select( key => key.File ).Distinct() )
+			{
+				var prefabs = new UnityScene( Content, file );
+				foreach ( var (renderer, reference) in prefabs.Renderers() )
+				{
+					var owner = renderer.Object;
+					while ( owner != 0 && !placements.ContainsKey( new( file, owner ) ) ) owner = prefabs.Parent( owner );
+					if ( owner == 0 || Content.Resolve( file, reference, UnityClass.Mesh ) is not { } asset ||
+						ReadMesh( asset ) is not { } mesh ) continue;
+					// TreeInstance replaces the root pose, preserving prefab scale and child transforms.
+					var rootPose = prefabs.World( owner ).Matrix;
+					if ( !NMatrix.Invert( rootPose, out var inverse ) || !NMatrix.Decompose( rootPose, out var scale, out _, out _ ) ) continue;
+					var local = prefabs.World( renderer.Object ).Matrix * inverse * NMatrix.CreateScale( scale );
+					for ( var i = 0; i < mesh.Parts.Length && renderer.Materials.Length > 0; i++ )
+					{
+						var source = Content.Resolve( file, renderer.Materials[Math.Min( i, renderer.Materials.Length - 1 )], UnityClass.Material );
+						var material = Surfaces.Material( source, renderingLayers: renderer.RenderingLayers, receiver: renderer.Receiver );
+						var indices = mesh.Triangles( mesh.Parts[i] );
+						var streamed = Surfaces.HasStreamedMaps( material );
+						foreach ( var world in placements[new( file, owner )] )
+						{
+							var destination = Cell( renderer.CastsShadows ? foliage : nonCastingCells, world );
+							destination.AddVisual( mesh, indices, material, local * world, renderer.LightmapUv );
+							if ( streamed ) host.placements.Add( (UnityCoordinates.Position( world.Translation ), material) );
+						}
+					}
+				}
+			}
+			AttachCells( foliage.Values, "Terrain vegetation", $"foliage_{id}" );
 		}
 
 		void BuildLights()
@@ -775,9 +877,11 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 			usesMoonlight = useMoon;
 			BuildEnvironment( moon, useMoon, tint );
 
-			// A lit material and a disabled local light are paired on fixtures
-			// whose illumination Unity normally bakes. Respect explicit power links.
-			var localOwners = scene.Lights.Values.Where( x => !x.Enabled && x.Kind is 0 or 2 )
+			// Preserve fallback lighting when the scene lacks baked textures or probe data.
+			var hasBake = Surfaces.HasProbes && scene.Lightmaps.Any( map => Content.Resolve( scene.File, map, UnityClass.Texture2D ) is not null );
+			// Emissive fixtures also supply local fill for movable objects
+			// that cannot sample the static lightmap. Respect explicit power links.
+			var localOwners = scene.Lights.Values.Where( x => (!x.Enabled || x.BakedOnly) && x.Kind is 0 or 2 )
 				.SelectMany( x => new[] { x.Object, scene.Parent( x.Object ) } ).ToHashSet();
 			var glowing = new HashSet<long>();
 			foreach ( var (renderer, _) in scene.Renderers() )
@@ -804,6 +908,8 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 				var mask = weather.IsValid() && input.Kind is 0 or 2
 					? scene.WeatherEvents.Hierarchy( input.Object ) : UnityWeatherEvents.All;
 				var weatherLight = mask != 0 && mask != UnityWeatherEvents.All;
+				// Replaying a baked fixture adds its direct contribution twice.
+				if ( hasBake && !controlled && !independent && !weatherLight && input.Kind is 0 or 2 && input.BakedOnly && input.HasBakedOutput ) continue;
 				if ( weatherLight ) active = true;
 				if ( objects.Role( input.Object ) != ObjectRole.World || (useMoon && input.Kind == 1) || (!controlled && (!active || (!input.Enabled && !independent))) ) continue;
 				// Some switches drive an emission mask through a zero-output
@@ -837,15 +943,15 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 				foreach ( var tween in rotations[input.Object] ) MountedWeatherRotation.Bind( lamp, scene, tween );
 				// Keep the authored shadow flag as the camera moves. The renderer
 				// budgets and caches local maps based on their size in each view.
-				// The proxy for an inactive, baked-only emissive fixture supplies
+				// The proxy for a baked-only emissive fixture supplies
 				// diffuse spill. Realtime shadows here imprint moving grass on it.
-				var bakedProxy = independent && !input.Enabled && input.BakedOnly;
+				var bakedProxy = independent && input.BakedOnly && (!input.Enabled || input.HasBakedOutput);
 				light.Shadows = input.Shadows && !bakedProxy;
 				if ( light.Shadows ) RegisterShadowPlane( light, input );
-				// A zero hardness selects the default kernel width. Positive values
-				// below one widen it for fixtures authored with soft shadows.
+				// Borealis uploads 1 + 4 * ShadowHardness. Zero selects the
+				// unsharpened kernel used by our soft shadow filter.
 				if ( light.Shadows && input.Kind != 1 )
-					light.ShadowHardness = input.ShadowMode == 1 ? 1f : 0.45f;
+					light.ShadowHardness = input.ShadowMode == 1 ? 1f : 0f;
 				// Unity serializes inspector colours in sRGB. SceneLight consumes linear RGB.
 				light.LightColor = LightTint( input.Color );
 				// Native attenuation saturates at roughly 100 units. Move the
@@ -856,14 +962,16 @@ internal sealed partial class PhasmophobiaScene( int level, string title ) : Sce
 				if ( light is PointLight point ) point.Attenuation = scale;
 				light.Intensity = input.Intensity * (input.Kind == 1 ? 1 : scale);
 				// Unity blends shadow visibility with full light. Split the energy
-				// only for partially shadowed point lights. Both follow the same switch.
-				if ( light is PointLight pointSource && light.Shadows && input.ShadowStrength < 0.999f )
+				// for partial local shadows. Both lights follow the same switch.
+				if ( input.Kind != 1 && light.Shadows && input.ShadowStrength < 1 )
 				{
-					var fill = Point( new GameObject( lamp, true, "Shadow fill" ), radius );
+					var child = new GameObject( lamp, true, "Shadow fill" );
+					Light fill = input.Kind == 0 ? Spot( child, input, radius ) : Point( child, radius );
 					fill.Shadows = false;
 					fill.FogMode = Light.FogInfluence.Disabled;
 					fill.LightColor = light.LightColor;
-					fill.Attenuation = pointSource.Attenuation;
+					if ( fill is PointLight fillPoint ) fillPoint.Attenuation = scale;
+					if ( fill is SpotLight fillSpot ) fillSpot.Attenuation = scale;
 					fill.Enabled = light.Enabled;
 					var blend = lamp.AddComponent<MountedShadowBlend>();
 					blend.Source = light;

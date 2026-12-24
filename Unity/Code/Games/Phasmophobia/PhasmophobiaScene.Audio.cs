@@ -123,17 +123,33 @@ internal sealed partial class PhasmophobiaScene
 			}
 		}
 
-		MountedMovementSound DoorMovementSound( GameObject obj, ObjectRef reference )
+		MountedMovementSound DoorMovementSound( GameObject obj, ObjectRef reference, MountedEmitter paired )
 		{
 			if ( reference.File != 0 || !scene.AudioSources.TryGetValue( reference.Id, out var input ) ||
 				AudioPath( input.Clip, true ) is not { } sample ) return null;
 			var movement = obj.AddComponent<MountedMovementSound>();
 			movement.Sample = sample;
+			movement.Ambience = ambience;
+			movement.Channel = SourceChannel( input );
+			if ( movement.Channel < 0 && paired is not null ) movement.Channel = paired.Channel;
 			movement.Volume = input.Volume;
 			movement.Pitch = input.Pitch;
 			movement.Distance = Math.Max( 1, input.MaxDistance * UnityCoordinates.UnitsPerMeter );
 			movement.MinimumDistance = Math.Clamp( input.MinDistance * UnityCoordinates.UnitsPerMeter, 0, movement.Distance );
-			movement.Blend = input.Blend;
+			// Bare loop sources can still have Unity's 2D, 500m defaults.
+			// Inherit the paired door emitter for those movement clips.
+			if ( SpatialBlend( input ) == 0 && paired is not null )
+			{
+				movement.Distance = paired.Distance;
+				movement.MinimumDistance = paired.Minimum;
+				movement.Blend = paired.Blend;
+				movement.Channel = paired.Channel;
+				movement.Ambience = paired.Ambience;
+				movement.UseCurve = true;
+				movement.Falloff = paired.Falloff;
+				return movement;
+			}
+			movement.Blend = SpatialBlend( input );
 			if ( SourceCurve( input ) is { } curve )
 			{
 				movement.Falloff = curve;
@@ -167,6 +183,28 @@ internal sealed partial class PhasmophobiaScene
 		readonly Dictionary<ObjectRef, int> channels = [];
 		MountedAmbience ambience;
 
+		readonly Dictionary<int, int> floorChannels = [];
+		Dictionary<long, int> roomSnapshots;
+
+		// Prefabs often keep the same default indoor bus on every storey.
+		// Resolve it once at the source, independently of listener movement.
+		int SourceChannel( UnityAudio.Source input )
+		{
+			if ( !channels.TryGetValue( input.Mixer, out var channel ) ) return -1;
+			if ( !floorChannels.ContainsValue( channel ) ) return channel;
+			var origin = UnityCoordinates.Position( scene.World( input.Object ).Matrix.Translation );
+			var snapshot = ambience.ListenerSnapshot( origin );
+			// Wall switches can sit in a gap outside all walkable volumes.
+			// Fall back to their LevelRoom, preserving explicit overrides.
+			if ( snapshot == ambience.Outside && !ambience.Zones.Any( zone => zone.Priority && zone.Contains( origin ) ) )
+			{
+				for ( var id = input.Object; id != 0; id = scene.Parent( id ) )
+					if ( roomSnapshots.TryGetValue( id, out var room ) )
+						return floorChannels.GetValueOrDefault( room, channel );
+			}
+			return floorChannels.GetValueOrDefault( snapshot, channel );
+		}
+
 		void BuildMixer()
 		{
 			if ( Application.IsHeadless ) return;
@@ -174,6 +212,7 @@ internal sealed partial class PhasmophobiaScene
 			{
 				if ( UnityMixer.Read( Content, scene ) is not { } mixer ) return;
 				ambience = root.AddComponent<MountedAmbience>();
+				roomSnapshots = mixer.Rooms;
 				ambience.Outside = mixer.Outside;
 				ambience.Snapshots = mixer.Snapshots;
 				foreach ( var zone in scene.ReverbZones )
@@ -191,23 +230,36 @@ internal sealed partial class PhasmophobiaScene
 						Send = zone.Send
 					} );
 				}
-				foreach ( var (box, snapshot, priority) in mixer.Zones )
+				void AddZone( UnityScene.Collider box, int snapshot, bool priority, float? duration )
 				{
 					var world = scene.World( box.Object ).Matrix;
-					if ( !System.Numerics.Matrix4x4.Decompose( world, out var scale, out _, out _ ) ) continue;
-					ambience.Zones.Add( new()
+					if ( !System.Numerics.Matrix4x4.Decompose( world, out var scale, out _, out _ ) ) return;
+					(duration.HasValue ? ambience.Transitions : ambience.Zones).Add( new()
 					{
 						Center = UnityCoordinates.Position( NVector3.Transform( box.Center, world ) ),
 						HalfSize = UnityCoordinates.Size( box.Size * NVector3.Abs( scale ) ) * 0.5f,
 						Rotation = UnityCoordinates.Orientation( scene.WorldRotation( box.Object ) ),
 						Snapshot = snapshot,
-						Priority = priority
+						Priority = priority,
+						Duration = duration.GetValueOrDefault()
 					} );
 				}
+				foreach ( var (box, snapshot, priority) in mixer.Zones ) AddZone( box, snapshot, priority, null );
+				foreach ( var (box, snapshot, duration) in mixer.Transitions ) AddZone( box, snapshot, false, duration );
 				foreach ( var (reference, bus) in mixer.Channels )
 				{
 					channels[reference] = ambience.Buses.Count;
 					ambience.Buses.Add( new() { Name = bus.Name, Gain = bus.Gain, Cutoff = bus.Cutoff } );
+				}
+				foreach ( var (floor, bus) in mixer.Floors )
+				{
+					var index = ambience.Buses.FindIndex( x => x.Name == bus.Name );
+					if ( index < 0 )
+					{
+						index = ambience.Buses.Count;
+						ambience.Buses.Add( new() { Name = bus.Name, Gain = bus.Gain, Cutoff = bus.Cutoff } );
+					}
+					floorChannels[floor] = index;
 				}
 			}
 			catch ( Exception error ) when ( error is IOException or InvalidDataException )
@@ -223,9 +275,28 @@ internal sealed partial class PhasmophobiaScene
 			loop.Channel = channel;
 		}
 
+		MountedEmitter Emitter( GameObject owner, long id, float? volume = null )
+		{
+			if ( id == 0 || !scene.AudioSources.TryGetValue( id, out var source ) ||
+				source.MaxDistance <= 0 || InteractionCurve( source ) is not { } curve ) return null;
+			var origin = UnityCoordinates.Position( scene.World( source.Object ).Matrix.Translation );
+			var distance = source.MaxDistance * UnityCoordinates.UnitsPerMeter;
+			return new()
+			{
+				VolumeOverride = volume,
+				Center = owner.WorldTransform.PointToLocal( root.WorldTransform.PointToWorld( origin ) ),
+				Distance = distance,
+				Minimum = Math.Clamp( source.MinDistance * UnityCoordinates.UnitsPerMeter, 0, distance ),
+				Pitch = source.Pitch,
+				Blend = SpatialBlend( source ),
+				Falloff = curve,
+				Ambience = ambience,
+				Channel = SourceChannel( source )
+			};
+		}
+
 		void BuildAudio()
 		{
-			BuildMixer();
 			if ( weather.IsValid() )
 			{
 				foreach ( var (channel, source) in scene.WeatherEvents.Loops )
@@ -241,6 +312,9 @@ internal sealed partial class PhasmophobiaScene
 				}
 			}
 
+			var lightRain = UnityWeather.Mask( "rain" );
+			var heavyRain = UnityWeather.Mask( "heavy_rain" );
+			var bloodMoon = UnityWeather.Mask( "blood_moon" );
 			var interactionLoops = controls.Keys.Select( id => host.Effects[id].LoopSource ).ToHashSet();
 			foreach ( var (id, input) in scene.AudioSources )
 			{
@@ -255,8 +329,15 @@ internal sealed partial class PhasmophobiaScene
 				};
 				var ambient = obj.AddComponent<MountedAmbientLoop>();
 				ambient.Sample = sample;
+				ambient.RandomStart = scene.RandomSoundStarts.Contains( id );
 				Route( ambient, input );
 				ambient.WeatherControlled = mask != UnityWeatherEvents.All;
+				ambient.Logarithmic = input.Rolloff == 0 && input.MinDistance > 0;
+				// Roof loops select one rain intensity. Grafton also enables
+				// its heavy roof loop during the blood moon.
+				var rainMask = mask & ~bloodMoon;
+				ambient.SurfaceRain = input.Blend == 1 && input.MinDistance > 0 &&
+					(rainMask == lightRain || rainMask == heavyRain);
 				ambient.Power = fixture.Power;
 				ambient.Volume = controlled ? fixture.Volume : input.Volume;
 				ambient.Pitch = input.Pitch;
@@ -277,8 +358,6 @@ internal sealed partial class PhasmophobiaScene
 					ambient.Falloff = LinearFalloff( ambient.MinimumDistance / ambient.Distance );
 					ambient.UseCurve = true;
 				}
-				else if ( oceanElevation is { } seaLevel && scene.Nodes[input.Object].Name.StartsWith( "Ocean Loop", StringComparison.OrdinalIgnoreCase ) )
-					ConfigureSurf( obj, ambient, input.Volume, seaLevel );
 				else if ( SourceCurve( input ) is { } curve )
 				{
 					ambient.Falloff = curve;
@@ -304,6 +383,25 @@ internal sealed partial class PhasmophobiaScene
 					Log.Warning( $"Could not read a Phasmophobia ambient sound volume. {error.Message}" );
 				}
 			}
+		}
+
+		// A distance-dependent pan curve starting at zero is still a
+		// world emitter. Keep its spatial range even at close distances.
+		static float SpatialBlend( UnityAudio.Source source ) =>
+			(source.Pan ?? []).Where( k => float.IsFinite( k.Value ) ).Select( k => Math.Clamp( k.Value, 0, 1 ) )
+				.DefaultIfEmpty( source.Blend ).Max();
+
+		static Curve? InteractionCurve( UnityAudio.Source source )
+		{
+			if ( source.Rolloff != 0 || source.MinDistance <= 0 || source.MaxDistance <= source.MinDistance )
+				return SourceCurve( source );
+			// Approximate inverse distance with geometrically spaced keys.
+			var inner = source.MinDistance / source.MaxDistance;
+			var frames = new List<Curve.Frame>();
+			for ( var t = inner; t > 0 && t < 1; t *= 1.25f )
+				frames.Add( new Curve.Frame( t, inner / t ) { Mode = Curve.HandleMode.Linear } );
+			frames.Add( new Curve.Frame( 1, inner ) { Mode = Curve.HandleMode.Linear } );
+			return new Curve( frames.ToArray() );
 		}
 
 		static Curve? SourceCurve( UnityAudio.Source input )
@@ -338,6 +436,11 @@ internal sealed partial class PhasmophobiaScene
 			spot.EnvironmentSamples = AudioPaths( input.Clips.Where( clip => !StagedNoise( clip ) ) );
 			spot.MinimumInterval = input.MinInterval;
 			spot.MaximumInterval = input.MaxInterval;
+			if ( channels.TryGetValue( source.Mixer, out var channel ) )
+			{
+				spot.Ambience = ambience;
+				spot.Channel = channel;
+			}
 			spot.Volume = source.Volume;
 			spot.Pitch = source.Pitch;
 			spot.Blend = source.Blend;
@@ -349,21 +452,6 @@ internal sealed partial class PhasmophobiaScene
 				spot.UseCurve = true;
 			}
 			BindWeather( obj, scene.WeatherEvents.Hierarchy( owner ) );
-		}
-
-		static void ConfigureSurf( GameObject obj, MountedAmbientLoop ambient, float sourceVolume, float seaLevel )
-		{
-			// The Phasmophobia ocean emitters use a 20 m curve and very low gain.
-			// Match a shore ambience in s&box over the walkable cliffs and cove.
-			obj.LocalPosition = obj.LocalPosition.WithZ( Math.Max( obj.LocalPosition.z, seaLevel ) );
-			ambient.PreserveVolume = true;
-			ambient.Volume = Math.Min( 0.2f, sourceVolume * 8 );
-			ambient.Distance *= 7;
-			ambient.UseCurve = true;
-			ambient.Falloff = new Curve(
-				new Curve.Frame( 0.2f, 1 ) { Mode = Curve.HandleMode.Linear },
-				new Curve.Frame( 0.55f, 0.4f ) { Mode = Curve.HandleMode.Linear },
-				new Curve.Frame( 1, 0 ) { Mode = Curve.HandleMode.Linear } );
 		}
 
 		// HouseAmbientSoundController mixes wildlife with staged movement,

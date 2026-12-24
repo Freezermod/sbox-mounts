@@ -1,0 +1,13 @@
+#if S_UNITY_LIGHTMAP
+float g_flUnityLightmapUsage < Default( 0 ); >;
+
+// Unity encodes lightmap energy independently of the GPU block format.
+// The sRGB sampler linearizes RGB, leaving the RGBM multiplier in alpha.
+// Decode it after filtering, including across mip levels.
+float3 UnityLightmap( float4 sampleValue )
+{
+	if ( g_flUnityLightmapUsage == 2 ) return sampleValue.rgb * pow( 5 * saturate( sampleValue.a ), 2.2 );
+	if ( g_flUnityLightmapUsage == 1 ) return sampleValue.rgb * 4.59;
+	return sampleValue.rgb;
+}
+#endif

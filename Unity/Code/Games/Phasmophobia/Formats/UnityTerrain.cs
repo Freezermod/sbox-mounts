@@ -6,6 +6,9 @@ namespace UnityMount.Formats;
 
 internal sealed class UnityTerrain
 {
+	public readonly record struct Tree( NVector3 Position, float Width, float Height, float Rotation, int Prototype );
+	public Tree[] Trees { get; private init; }
+	public Asset?[] Prototypes { get; private init; }
 	readonly short[] heights;
 	readonly byte[] holes;
 	public NVector3 Scale { get; }
@@ -48,8 +51,22 @@ internal sealed class UnityTerrain
 		}
 		reader.SkipArray( 116 ); // Detail prototypes
 		reader.Skip( 40 ); // Patch layout and wind
-		reader.SkipArray( 36 ); // Tree instances
-		reader.SkipArray( 20 ); // Tree prototypes
+		var trees = new Tree[reader.Count( 36 )];
+		for ( var i = 0; i < trees.Length; i++ )
+		{
+			var position = reader.Vector3();
+			var width = reader.ReadSingle();
+			var height = reader.ReadSingle();
+			var rotation = reader.ReadSingle();
+			reader.Skip( 8 ); // Tree and lightmap colours for tree-specific shaders
+			trees[i] = new( position, width, height, rotation, reader.ReadInt32() );
+		}
+		var prototypes = new Asset?[reader.Count( 20 )];
+		for ( var i = 0; i < prototypes.Length; i++ )
+		{
+			prototypes[i] = content.Resolve( asset.File, reader.Reference(), UnityClass.GameObject );
+			reader.Skip( 8 ); // Bend factor and navigation layer
+		}
 		reader.SkipArray( 12 ); // Preloaded textures
 		reader.Skip( 36 ); // Default shaders
 		var heights = new short[reader.Count( 2 )];
@@ -68,7 +85,7 @@ internal sealed class UnityTerrain
 			(!holes.AsSpan().IsEmpty && (long)(resolution - 1) * (resolution - 1) != holes.Length) )
 			throw new InvalidDataException( $"Invalid terrain heightmap in {asset.File.Name}." );
 
-		return new( heights, holes, resolution, scale, layers, weights );
+		return new( heights, holes, resolution, scale, layers, weights ) { Trees = trees, Prototypes = prototypes };
 	}
 
 	// Sample the splat maps at the collision quad center. Each channel weights one layer.

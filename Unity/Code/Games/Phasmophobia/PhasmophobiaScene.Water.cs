@@ -16,7 +16,6 @@ internal sealed partial class PhasmophobiaScene
 	{
 		readonly Dictionary<Asset, bool> waterMaterials = [];
 		readonly HashSet<long> waterSurfaces = [];
-		float? oceanElevation;
 		readonly List<(BBox Box, Rotation Rotation)> waterPlanes = [];
 		readonly Dictionary<long, ModelRenderer> fountains = [];
 
@@ -93,7 +92,6 @@ internal sealed partial class PhasmophobiaScene
 			water.OverrideUnderwaterFogColor = true;
 			water.UnderwaterFogColor = deep;
 			waterObject.AddComponent<MountedWaterSurface>().Surface = plane.GetComponent<ModelRenderer>();
-			if ( ocean ) oceanElevation = waterObject.LocalPosition.z;
 			if ( ocean && scene.ViewDistance is > 0 and var viewDistance )
 			{
 				// A short camera far plane cuts the distant ocean off below the visible horizon.

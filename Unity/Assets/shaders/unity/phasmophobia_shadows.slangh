@@ -1,0 +1,72 @@
+// Keep the engine's light selection, depth bias and atlas allocation. Only the
+// mounted shaders use this visibility path. URP mixes filtered visibility
+// linearly, whereas the engine squares the local shadow result.
+#include "sbox/classes/light.slangh"
+
+float g_flUnityShadowTexel < Default( 0 ); >;
+float g_flUnityReceiveShadows < Default( 1 ); >;
+
+struct UnityLightShadow
+{
+	static float Sun( float3 position, float3 normal, float4 screen )
+	{
+		return LightShadow::Sun( position, normal, screen );
+	}
+
+	static float SoftCube( uint index, float3 position, float3 normal )
+	{
+		ProjectedShadowCubeStruct map = ProjectedCubeShadows[index];
+		float3 ray = map.LightPosition - position;
+		float texel = 2 * max( map.InvShadowMapRes, g_flUnityShadowTexel );
+		float depth = max( abs( ray.x ), max( abs( ray.y ), abs( ray.z ) ) );
+		position = ApplyShadowNormalOffset( position, normal, texel * depth, map.ShadowHardness );
+		ray = map.LightPosition - position;
+		int face = GetCubemapFace( ray );
+		float4 clipPos = mul( float4( position, 1 ), map.ShadowViewProjectionMatrices[face] );
+		float3 axis = face < 2 ? float3( 1, 0, 0 ) : face < 4 ? float3( 0, 1, 0 ) : float3( 0, 0, 1 );
+		// Rotate the grid so straight edges cross individual samples instead
+		// of entire rows when the native face is finer than the Unity atlas.
+		float2 basis = normalize( float2( 4, 1 ) ) * (texel * depth);
+		float3 dx = axis.zxy * basis.x + axis.yzx * basis.y;
+		float3 dy = axis.yzx * basis.x - axis.zxy * basis.y;
+		TextureCube cube = Bindless::GetTextureCube( map.ShadowMapTextureCubeIndex );
+
+		// Separable seven-texel tent (1,2,3,4,3,2,1). Pair neighbouring
+		// comparisons with hardware PCF, splitting the centre equally.
+		const float4 offset = float4( -7.0/3, -0.6, 0.6, 7.0/3 );
+		const float4 weight = float4( 3, 5, 5, 3 ) / 16;
+		float sum = 0;
+		[loop] for ( int y = 0; y < 4; ++y )
+		[unroll] for ( int x = 0; x < 4; ++x )
+		{
+			float3 sampleRay = ray + offset[x] * dx + offset[y] * dy;
+			sum += weight[x] * weight[y] * cube.SampleCmpLevelZero( ShadowDepthPCFSampler, sampleRay, clipPos.z / clipPos.w );
+		}
+		return sum;
+	}
+
+	static float Visibility( BinnedLight light, float3 position, float3 normal, float2 screen, float sun, bool local = true )
+	{
+		if ( g_flUnityReceiveShadows < 0.5 ) return 1;
+		if ( local && light.HasDynamicShadows() && light.ShadowMapIndex != 0xffffffff && UserShadowFilterQuality > 0 )
+		{
+			uint index = light.ShadowMapIndex;
+			if ( light.Type == LightType::LightTypePoint )
+			{
+				float hardness = ProjectedCubeShadows[index].ShadowHardness;
+				if ( hardness == 1 ) return SoftCube( index, position, normal );
+			}
+			if ( light.Type == LightType::LightTypeSpot )
+			{
+				float hardness = ProjectedShadows[index].ShadowHardness;
+				if ( hardness == 1 )
+					return sqrt( ProjectedShadow::GetVisibility( index, position, normal, screen ) );
+			}
+		}
+		return LightShadow::Visibility( light, position, normal, screen, sun, local );
+	}
+};
+
+#define LightShadow UnityLightShadow
+#include "sbox/pixel.slangh"
+#undef LightShadow

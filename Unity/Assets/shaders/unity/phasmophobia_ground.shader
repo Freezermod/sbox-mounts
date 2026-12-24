@@ -36,7 +36,8 @@ struct PixelInput
 #if PROGRAM == VFX_PROGRAM_PS
 StaticCombo( S_TERRAIN_CONTROL, F_TERRAIN_CONTROL, Sys( ALL ) );
 StaticCombo( S_UNITY_LIGHTMAP, F_UNITY_LIGHTMAP, Sys( ALL ) );
-#include "sbox/pixel.slangh"
+#include "phasmophobia_shadows.slangh"
+#include "phasmophobia_lightmap.slangh"
 
 SamplerState g_sGroundTile < Filter( ANISO ); AddressU( WRAP ); AddressV( WRAP ); >;
 SamplerState g_sGroundControl < Filter( MIN_MAG_MIP_LINEAR ); AddressU( CLAMP ); AddressV( CLAMP ); >;
@@ -137,7 +138,7 @@ float g_flGroundWorldUv < Default( 0 ); >;
 #endif
 
 #if S_UNITY_LIGHTMAP
-Texture2D g_tUnityLightmap < SrgbRead( false ); >;
+Texture2D g_tUnityLightmap < SrgbRead( true ); >;
 #endif
 
 struct GroundSample
@@ -240,7 +241,7 @@ void BlendLayer( inout GroundSample s, float weight, float2 uv, float4 uvTransfo
 	m.Roughness = s.Weight > 0 ? max( 0.08, s.Roughness * scale ) : 0.8;
 	m.Metalness = s.Metalness * scale;
 #if S_UNITY_LIGHTMAP
-	m.Emission = m.Albedo * g_tUnityLightmap.Sample( g_sGroundControl, i.vControlUv ).rgb;
+	m.Emission = m.Albedo * UnityLightmap( g_tUnityLightmap.Sample( g_sGroundControl, i.vControlUv ) );
 #endif
 	return ShadingModelStandard::Shade( i, m );
 }

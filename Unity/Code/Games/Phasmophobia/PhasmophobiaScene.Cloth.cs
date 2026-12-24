@@ -128,7 +128,8 @@ internal sealed partial class PhasmophobiaScene
 				flap.OpenSamples = AudioPaths( audio.Open );
 				flap.CloseSamples = AudioPaths( audio.Close );
 				flap.CloseVolume = audio.CloseVolume;
-				flap.MovementSound = DoorMovementSound( control, audio.LoopSource );
+				flap.Emitter = Emitter( control, UnityAudio.NoiseSource( scene, audio.Noise ) );
+				flap.MovementSound = DoorMovementSound( control, audio.LoopSource, flap.Emitter );
 				flap.Panels = panels.ToArray();
 				var bounds = GrabBounds( grab, inverse, panels );
 				flap.GrabPoint = bounds.Center;

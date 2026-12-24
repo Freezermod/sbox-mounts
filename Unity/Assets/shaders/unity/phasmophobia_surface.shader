@@ -40,6 +40,7 @@ float4 g_vUnityWind < Attribute( "UnityWind" ); Default4( 0, 0, 0, 0 ); >;
 float4 g_vUnityVegetation < Default4( 0, 0, 0, 0 ); >;
 #endif
 
+float g_flDirectionalBlocker < Attribute( "UnityDirectionalBlocker" ); Default( 0 ); >;
 float4 g_vShadowSource0 < Attribute( "UnityShadowSource0" ); Default4( 0, 0, 0, 0 ); >;
 float4 g_vShadowSource1 < Attribute( "UnityShadowSource1" ); Default4( 0, 0, 0, 0 ); >;
 float4 g_vShadowSource2 < Attribute( "UnityShadowSource2" ); Default4( 0, 0, 0, 0 ); >;
@@ -92,6 +93,10 @@ float ShadowNear( float4 source )
 				max( ShadowNear( g_vShadowSource10 ), ShadowNear( g_vShadowSource11 ) ) ) );
 		i.vShadowClip = i.vPositionPs.w - nearPlane;
 	}
+	// Directional shadow views are orthographic. Sky blockers must
+	// never occlude perspective spot or point-light shadow faces.
+	if ( g_flDirectionalBlocker > 0 && abs( i.vPositionPs.w - 1 ) > 0.0001 )
+		i.vShadowClip = -1;
 #endif
 	return FinalizeVertex( i );
 }
@@ -105,7 +110,8 @@ StaticCombo( S_UNITY_LIT, F_UNITY_LIT, Sys( ALL ) );
 #if S_UNITY_LIT
 #include "phasmophobia_lighting.slangh"
 #endif
-#include "sbox/pixel.slangh"
+#include "phasmophobia_shadows.slangh"
+#include "phasmophobia_lightmap.slangh"
 
 BoolAttribute( renderbackfaces, F_DOUBLE_SIDED != 0 );
 #if S_TRANSLUCENT
@@ -126,7 +132,7 @@ CreateInputTexture2D( Lightmap, Linear, 8, "None", "_light", "Material", Default
 Texture2D g_tColor < Channel( RGBA, Box( ColorMap ), Srgb ); OutputFormat( BC7 ); SrgbRead( true ); >;
 Texture2D g_tNormal < Channel( RGBA, Box( NormalMap ), Linear ); OutputFormat( BC7 ); SrgbRead( false ); >;
 Texture2D g_tUnityPbr < Channel( RGBA, Box( PbrMap ), Linear ); OutputFormat( BC7 ); SrgbRead( false ); >;
-Texture2D g_tUnityLightmap < Channel( RGBA, Box( Lightmap ), Linear ); OutputFormat( RGBA8888 ); SrgbRead( false ); >;
+Texture2D g_tUnityLightmap < Channel( RGBA, Box( Lightmap ), Linear ); OutputFormat( RGBA8888 ); SrgbRead( true ); >;
 Texture2D g_tUnityEmission < Channel( RGBA, Box( EmissionMap ), Srgb ); OutputFormat( BC7 ); SrgbRead( true ); >;
 CreateInputTexture2D( TintMask, Linear, 8, "None", "_tintmask", "Material", Default4( 0, 0, 0, 0 ) );
 Texture2D g_tUnityTintMask < Channel( RGBA, Box( TintMask ), Linear ); OutputFormat( BC7 ); SrgbRead( false ); >;
@@ -157,6 +163,10 @@ float4 g_vUnityShadeBulb < Attribute( "UnityShadeBulb" ); Default4( 0, 0, 0, 0 )
 float4 g_vUnityShadeBulbColor < Attribute( "UnityShadeBulbColor" ); Default4( 0, 0, 0, 0 ); >;
 float4 g_vUnityTint < Default4( 1, 1, 1, 1 ); >;
 float4 g_vUnityUv < Default4( 1, 1, 0, 0 ); >;
+float g_flUnityKeepNormals < Default( 0 ); >;
+float g_flUnityAoMultiplier < Default( -1 ); >;
+static float unityGraphOcclusion = 1;
+float g_flUnityReflections < Default( 1 ); >;
 float g_flUnitySSR < Default( 0 ); >;
 float g_flUnityWorldTile < Default( 0 ); >;
 float g_flGrassTransmission < Default( 0 ); >;
@@ -283,12 +293,47 @@ float3 ProbeIrradiance( float3 position, float3 normal, float3 geometric )
 	return irradiance * g_flUnityProbeScale;
 }
 
+// Unity 6000.0 ImageBasedLighting and URP GlobalIllumination. Unity's
+// prefiltered cubes use a six-step perceptual mip curve, independent of
+// texture resolution. Their blend distance lies inside the influence box.
+float3 UnityReflections( CombinerInput input, float roughness, float reflectivity )
+{
+	float3 reflected = reflect( -unityView, unityNormal );
+	float mip = 6 * roughness * (1.7 - 0.7 * roughness);
+	float remaining = 1;
+	float3 radiance = 0;
+	ClusterRange probes = Cluster::Query( ClusterItemType_EnvMap, Cluster::Index( input.vPositionSs ) );
+	ClusterForEach( probes )
+	{
+		const uint index = probes.Item;
+		float3 position = mul( float4( input.vPositionWs, 1 ), EnvMapWorldToLocal( index ) ).xyz;
+		float3 lower = EnvMapBoxMins( index );
+		float3 upper = EnvMapBoxMaxs( index );
+		float3 edge = min( position - lower, upper - position );
+		float distanceInside = min( edge.x, min( edge.y, edge.z ) );
+		if ( distanceInside < 0 ) continue;
+		float blend = EnvMapFeathering( index );
+		float weight = min( remaining, blend > 0 ? saturate( distanceInside / blend ) : 1 );
+		float3 direction = mul( float4( reflected, 0 ), EnvMapWorldToLocal( index ) ).xyz;
+		// Sphere marks Unity probes with box projection switched off.
+		if ( EnvMapProjection( index ) != (uint)EnvMapFlags::ProjectionSphere )
+			direction = CubeMapBoxProjection( direction, position, lower, upper );
+		radiance += weight * EnvMapColor( index ) * ClusterEnvMapTexture( index ).SampleLevel( g_sTrilinearWrap, direction, mip ).rgb;
+		remaining -= weight;
+		if ( remaining <= 0 ) break;
+	}
+	float grazing = saturate( 1 - roughness + reflectivity );
+	float fresnel = 1 - saturate( dot( unityView, unityNormal ) );
+	fresnel *= fresnel;
+	return radiance * lerp( input.vSpecularColor, grazing.xxx, fresnel * fresnel ) / (1 + unityAlphaSquared);
+}
+
 float4 ShadeUnityLit( PixelInput i, Material m, float3 specularMap )
 {
 	m.WorldPositionWithOffset = i.vPositionWithOffsetWs;
 	m.WorldPosition = i.vPositionWithOffsetWs + g_vHighPrecisionLightingOffsetWs.xyz;
 	m.ScreenPosition = i.vPositionSs;
-	if ( !i.face && S_UNITY_LIT != 2 ) m.GeometricNormal = -m.GeometricNormal;
+	if ( !i.face && g_flUnityKeepNormals < 0.5 && S_UNITY_LIT != 2 ) m.GeometricNormal = -m.GeometricNormal;
 	if ( DepthNormals::WantsDepthNormals() )
 		return DepthNormals::Output( m.Normal, m.Roughness, m.Opacity );
 
@@ -316,9 +361,23 @@ float4 ShadeUnityLit( PixelInput i, Material m, float3 specularMap )
 	LightingTerms_t terms = InitLightingTerms();
 	ComputeDirectLighting( terms, input );
 	CalculateIndirectLighting( terms, input );
+	if ( g_flUnityReflections < 0.5 ) terms.vIndirectSpecular = 0;
+	else if ( s_bScreenReflectionsDropped )
+	{
+		float reflectivity = g_flUnityPbrMode > 2.5 ? max( f0.r, max( f0.g, f0.b ) ) : lerp( 0.04, 1.0, m.Metalness );
+		terms.vIndirectSpecular = UnityReflections( input, saturate( m.Roughness ), reflectivity );
+	}
 	terms.vDiffuse = unityDiffuseLight;
 	terms.vSpecular = unitySpecularLight * f0 * g_flUnityHighlights;
 	terms.vIndirectDiffuse += ProbeIrradiance( m.WorldPosition, m.Normal, m.GeometricNormal );
+	// The transparency graph multiplies the indirect contribution by
+	// saturate(AO_Map.r * AO_Multiplier), including the default white map.
+	float graphAo = saturate( unityGraphOcclusion * g_flUnityAoMultiplier );
+	if ( g_flUnityAoMultiplier >= 0 )
+	{
+		terms.vIndirectDiffuse *= graphAo;
+		terms.vIndirectSpecular *= graphAo;
+	}
 	terms.vIndirectDiffuse *= CalculateDiffuseAmbientOcclusion( input, terms );
 	terms.vIndirectSpecular *= CalculateSpecularAmbientOcclusion( input, terms );
 	float3 radiance = diffuse * (terms.vDiffuse + terms.vIndirectDiffuse) +
@@ -484,7 +543,7 @@ float4 ShadeUnityLit( PixelInput i, Material m, float3 specularMap )
 #if S_RENDER_BACKFACES
 	// Shade(i,m) handles the geometric normal. The custom normal map
 	// path also needs its lighting normal oriented toward the visible side.
-	if ( !i.face && dot( m.Normal, i.vNormalWs ) > 0 ) m.Normal = -m.Normal;
+	if ( !i.face && g_flUnityKeepNormals < 0.5 && dot( m.Normal, i.vNormalWs ) > 0 ) m.Normal = -m.Normal;
 #endif
 	m.WorldTangentU = i.vTangentUWs;
 	m.WorldTangentV = i.vTangentVWs;
@@ -510,17 +569,20 @@ float4 ShadeUnityLit( PixelInput i, Material m, float3 specularMap )
 	}
 	if ( g_flUnityPbrMode > 4.5 ) specularMap = g_vUnitySpecular.rgb;
 	if ( g_flUnityBaseGloss > 0 ) m.Roughness = 1 - saturate( color.a * g_flUnityBaseGloss );
+	#if !S_UNITY_LIT
 	m.Roughness = max( 0.08, m.Roughness );
+#endif
 	if ( g_flUnityOcclusion > 0 )
 	{
 		float2 ao = g_tUnityOcclusion.SampleGrad( g_sWrap, uv, uvDx, uvDy ).rg;
-		m.AmbientOcclusion = lerp( 1.0, lerp( ao.r, ao.g, g_flUnityAoGreen ), g_flUnityOcclusion );
+		if ( g_flUnityAoMultiplier >= 0 ) unityGraphOcclusion = ao.r;
+		else m.AmbientOcclusion = lerp( 1.0, lerp( ao.r, ao.g, g_flUnityAoGreen ), g_flUnityOcclusion );
 	}
 #if S_TRANSLUCENT
 	m.Opacity = color.a;
 #endif
 #if S_UNITY_LIGHTMAP
-	m.Emission += color.rgb * g_tUnityLightmap.Sample( g_sClamp, i.vUnityLightmapUv ).rgb;
+	m.Emission += color.rgb * UnityLightmap( g_tUnityLightmap.Sample( g_sClamp, i.vUnityLightmapUv ) );
 #endif
 	float emission = g_flUnityFixtureEmission < 0 ? g_vUnityEmissionTint.a : g_flUnityFixtureEmission;
 	if ( emission > 0 && any( g_vUnityEmissionTint.rgb > 0 ) )

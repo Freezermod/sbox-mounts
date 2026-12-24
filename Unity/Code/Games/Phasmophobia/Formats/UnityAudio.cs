@@ -1,5 +1,7 @@
 using System;
 using System.IO;
+using System.Buffers.Binary;
+using System.Collections.Generic;
 using System.Linq;
 
 namespace UnityMount.Formats;
@@ -9,9 +11,9 @@ internal static class UnityAudio
 	internal readonly record struct Clip( string Name, int Channels, int Rate, float Duration, StreamingData Stream );
 	internal readonly record struct AttenuationKey( float Time, float Value, float InSlope, float OutSlope );
 	internal readonly record struct Source( long Object, ObjectRef Clip, float Volume, float Pitch, float Blend, float MinDistance,
-		float MaxDistance, int Rolloff, AttenuationKey[] Attenuation, bool Autoplay, bool Loop, ObjectRef Mixer );
+		float MaxDistance, int Rolloff, AttenuationKey[] Attenuation, bool Autoplay, bool Loop, ObjectRef Mixer, AttenuationKey[] Pan );
 	internal readonly record struct Switch( ObjectRef[] Toggle, ObjectRef[] On, ObjectRef[] Off );
-	internal readonly record struct Door( ObjectRef[] Close, ObjectRef[] Open, float CloseVolume, ObjectRef LoopSource );
+	internal readonly record struct Door( ObjectRef[] Close, ObjectRef[] Open, float CloseVolume, ObjectRef LoopSource, ObjectRef Noise = default );
 	internal readonly record struct Region( ObjectRef Box, ObjectRef[] Clips, bool RandomHeight, float MinInterval, float MaxInterval );
 
 	internal readonly record struct ReverbZone( long Object, float Inner, float Outer, float Send );
@@ -100,7 +102,7 @@ internal static class UnityAudio
 		return new( name, channels, rate, duration, new( offset, (int)size, path ) );
 	}
 
-	internal static Source? ReadSource( UnityReader reader, ObjectEntry entry, float? animatedVolume = null )
+	internal static Source? ReadSource( UnityReader reader, ObjectEntry entry, float? animatedVolume = null, bool activated = false )
 	{
 		var owner = reader.Reference().Id;
 		var enabled = reader.ReadBoolean();
@@ -116,7 +118,10 @@ internal static class UnityAudio
 		var loop = reader.ReadBoolean();
 		var muted = reader.ReadBoolean();
 		if ( animatedVolume.HasValue ) volume = animatedVolume.Value;
-		if ( (!enabled && !animatedVolume.HasValue) || muted || !float.IsFinite( volume ) || volume <= 0 ||
+		// An empty Noise emitter may start at zero and receive its one-shot
+		// level at invocation. It has no idle clip to start as ambience.
+		if ( (!enabled && !activated && !animatedVolume.HasValue) || muted || !float.IsFinite( volume ) ||
+			volume < 0 || (volume == 0 && (playOnAwake || clip.Id != 0)) ||
 			!float.IsFinite( pitch ) || pitch <= 0 ) return null;
 
 		reader.Align();
@@ -131,7 +136,7 @@ internal static class UnityAudio
 		var pan = ReadCurve( reader, end );
 		var blend = pan.Length == 0 ? 0 : pan[0].Value;
 		if ( !float.IsFinite( blend ) || !float.IsFinite( minimum ) || !float.IsFinite( maximum ) ) return null;
-		return new( owner, clip, volume, pitch, Math.Clamp( blend, 0, 1 ), minimum, maximum, rolloff, curve, playOnAwake, loop, mixer );
+		return new( owner, clip, volume, pitch, Math.Clamp( blend, 0, 1 ), minimum, maximum, rolloff, curve, playOnAwake, loop, mixer, pan );
 	}
 
 	static AttenuationKey[] ReadCurve( UnityReader reader, long end )
@@ -161,38 +166,63 @@ internal static class UnityAudio
 	internal static Switch ReadSwitch( UnityReader reader ) =>
 		new( reader.References(), reader.References(), reader.References() );
 
-	internal static ObjectRef[] ReadFlush( string name, UnityScene.Behaviour effect )
+	internal static IEnumerable<(int Start, int End, string Kind)> PlayerActionRanges( UnityScene.Behaviour effect )
 	{
-		// The house toilet and urinal variants reserve different space for
-		// their animation events before the first sound array.
-		var offset = effect.Data.Length switch
+		var data = effect.Data;
+		if ( effect.Type != "InteractEffects2" )
 		{
-			308 when name.StartsWith( "Flush interaction", StringComparison.OrdinalIgnoreCase ) => 176,
-			332 when name.StartsWith( "Toilet Flush", StringComparison.OrdinalIgnoreCase ) ||
-				name.StartsWith( "Urinal Flush", StringComparison.OrdinalIgnoreCase ) => 296,
-			444 when name.StartsWith( "Toilet Flush", StringComparison.OrdinalIgnoreCase ) => 304,
-			_ => -1
-		};
-		if ( offset < 0 ) return [];
-		using var reader = effect.Open();
-		reader.Skip( offset );
-		var count = reader.ReadInt32();
-		if ( count is < 1 or > 5 || offset + 4 + count * 12 > effect.Data.Length ) return [];
+			yield return (0, data.Length, "");
+			yield break;
+		}
 
-		var samples = new ObjectRef[count];
-		for ( var i = 0; i < count; i++ ) samples[i] = reader.Reference();
-		return samples;
+		using var reader = effect.Open();
+		var start = -1;
+		var kind = "";
+		var found = false;
+		for ( var offset = 64; offset <= data.Length - 44; offset += 4 )
+		{
+			// Each managed reference has a type, namespace and assembly before
+			// its inherited ghostAction, playerAction and fuseboxAction flags.
+			if ( !data.AsSpan( offset + 4 ).StartsWith( "InteractEffects2/"u8 ) ) continue;
+			var length = BinaryPrimitives.ReadInt32LittleEndian( data.AsSpan( offset ) );
+			if ( length < 18 || length > 96 || offset + (length + 3) / 4 * 4 + 40 > data.Length ) continue;
+			reader.BaseStream.Position = offset;
+			var action = reader.Text();
+			if ( reader.ReadInt32() != 0 || reader.ReadInt32() != 15 ||
+				!data.AsSpan( (int)reader.BaseStream.Position ).StartsWith( "Assembly-CSharp"u8 ) ) continue;
+			reader.Skip( 16 ); // Assembly name and alignment
+
+			if ( start >= 0 ) yield return (start, offset - 8, kind); // Next record's reference ID
+			reader.Skip( 4 ); // Ghost action
+			var player = reader.ReadInt32() == 1;
+			reader.Skip( 4 ); // Fuse box action
+			kind = action;
+			start = player ? (int)reader.BaseStream.Position : -1;
+			found = true;
+		}
+		if ( start >= 0 ) yield return (start, data.Length, kind);
+		else if ( !found ) yield return (0, data.Length, "");
 	}
 
-	internal static Switch? ReadNeonClicks( string name, UnityScene.Behaviour effect )
+	internal readonly record struct ActionBanks( ObjectRef Target, ObjectRef[] On, ObjectRef[] Off );
+
+	// Managed action records end in a flag. Activation callbacks put their
+	// Noise reference after the arrays instead. Reject unknown layouts intact.
+	internal static ActionBanks? ReadBanks( UnityScene.Behaviour input, int start, int end, bool loop = false )
 	{
-		if ( !name.StartsWith( "Neon_Sign DIN", StringComparison.Ordinal ) || effect.Data.Length != 260 ) return null;
-		using var reader = effect.Open();
-		reader.Skip( 176 );
-		if ( reader.ReadInt32() != 3 ) return null;
-		var on = new ObjectRef[] { reader.Reference(), reader.Reference(), reader.Reference() };
-		if ( reader.ReadInt32() != 3 ) return null;
-		return new( [], on, [reader.Reference(), reader.Reference(), reader.Reference()] );
+		var activation = input.Type == "PlayOnEnableOnDisable";
+		if ( end - start < (activation ? 36 : loop ? 20 : 24) ) return null;
+		using var reader = input.Open();
+		reader.Skip( start );
+		ObjectRef target = default;
+		if ( activation ) reader.Skip( 16 );
+		else target = reader.Reference();
+		var on = ReadClipArray( reader, end );
+		var off = loop ? [] : ReadClipArray( reader, end );
+		if ( on is null || off is null || end - reader.BaseStream.Position != (activation ? 12 : 4) ) return null;
+		if ( activation ) target = reader.Reference();
+		else if ( reader.ReadInt32() is not (0 or 1) ) return null;
+		return new( target, on, off );
 	}
 
 	internal static Door ReadDoor( UnityScene.Behaviour input )
@@ -214,10 +244,28 @@ internal static class UnityAudio
 		for ( var i = 0; i < 3; i++ ) reader.SkipArray( 12 );
 		var volume = reader.ReadSingle();
 		reader.Skip( 4 ); // Unlock volume
-		return new( close, open, float.IsFinite( volume ) ? Math.Clamp( volume, 0, 1 ) : 0.4f, reader.Reference() );
+		var movement = reader.Reference();
+		// Hinge, sliding and cloth panels have a separate emitter after
+		// the movement and joint settings for their transient sounds.
+		ObjectRef noise = default;
+		if ( data.Length - reader.BaseStream.Position >= 112 )
+		{
+			reader.Skip( 100 );
+			noise = reader.Reference();
+		}
+		return new( close, open, float.IsFinite( volume ) ? Math.Clamp( volume, 0, 1 ) : 0.4f, movement, noise );
 	}
 
 	internal readonly record struct AmbientSpot( Source Source, ObjectRef[] Clips, int MinInterval, int MaxInterval );
+
+	internal static long NoiseSource( UnityScene scene, ObjectRef target )
+	{
+		if ( target.File != 0 || !scene.Behaviours.TryGetValue( target.Id, out var noise ) ||
+			noise.Type != "Noise" || noise.Data.Length < 12 ) return 0;
+		using var settings = noise.Open();
+		var audio = settings.Reference();
+		return audio.File == 0 && scene.AudioSources.ContainsKey( audio.Id ) ? audio.Id : 0;
+	}
 
 	internal static AmbientSpot? ReadSpot( UnityScene scene, byte[] data )
 	{

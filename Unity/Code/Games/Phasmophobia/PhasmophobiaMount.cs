@@ -78,7 +78,7 @@ public sealed partial class PhasmophobiaMount : BaseGameMount
 			.Concat( files.FindFile( $"{DataFolder}/Resources", "*", false ).Select( name => $"Resources/{name}" ) );
 		var sourceFiles = files;
 		var content = new Workspace( paths, name => sourceFiles.OpenRead( $"{DataFolder}/{name}" ) );
-		var maps = new List<(int Index, string Name, string Path)>();
+		var maps = new List<(int Index, string Name, string Path, string ScenePath)>();
 		try
 		{
 			var found = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
@@ -91,7 +91,7 @@ public sealed partial class PhasmophobiaMount : BaseGameMount
 					name == "Test_Level" || !found.Add( name ) )
 					continue;
 
-				maps.Add( (index, name, ResourceName( name )) );
+				maps.Add( (index, name, ResourceName( name ), scenePath) );
 			}
 		}
 		catch ( Exception error ) when ( error is IOException or InvalidDataException )
@@ -121,9 +121,20 @@ public sealed partial class PhasmophobiaMount : BaseGameMount
 			DesktopProfile = null;
 			Log.Warning( $"Could not read desktop volume. {error.Message}" );
 		}
+		Dictionary<string, Asset> photos;
+		try
+		{
+			photos = UnityMapPhotos.Read( content, message => Log.Warning( message ) );
+		}
+		catch ( Exception error ) when ( error is IOException or InvalidDataException )
+		{
+			Log.Warning( $"Could not read map photos. {error.Message}" );
+			photos = [];
+		}
 		foreach ( var map in maps )
 		{
-			context.Add( ResourceType.Scene, $"maps/{map.Path}", new PhasmophobiaScene( map.Index, map.Name.Replace( '_', ' ' ) ) );
+			context.Add( ResourceType.Scene, $"maps/{map.Path}", new PhasmophobiaScene(
+				map.Index, map.Name.Replace( '_', ' ' ), photos.TryGetValue( map.ScenePath, out var photo ) ? photo : null ) );
 			RegisterProps( context, map.Index, map.Path );
 			RegisterSceneAssets( context, map.Index, map.Path );
 		}

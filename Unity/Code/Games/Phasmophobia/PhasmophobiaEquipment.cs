@@ -61,7 +61,7 @@ public sealed partial class PhasmophobiaMount
 				{
 					if ( Content.Resolve( scene.File, reference, UnityClass.Mesh ) is not { } mesh ) continue;
 					var materials = renderer.Materials.Select( m => Content.Resolve( scene.File, m, UnityClass.Material ) ).ToArray();
-					pieces.Add( new( mesh, materials, scene.World( renderer.Object ).Matrix * inverse, renderer.RenderingLayers ) );
+					pieces.Add( new( mesh, materials, scene.World( renderer.Object ).Matrix * inverse, renderer.RenderingLayers, renderer.Receiver ) );
 				}
 				if ( pieces.Count == 0 ) continue;
 

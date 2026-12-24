@@ -6,7 +6,7 @@ namespace UnityMount.Phasmophobia;
 
 public static class MountedAudio
 {
-	[ConVar( "phasmophobia_gain_db", Help = "Gain in dB for mounted Phasmophobia ambience and interactions except the Point Hope surf." )]
+	[ConVar( "phasmophobia_gain_db", Help = "Gain in dB for mounted Phasmophobia ambience and interactions." )]
 	public static float GainDb { get; set; } = 8;
 
 	// These banks have unusually low recorded peaks. Keep the same trim
@@ -21,12 +21,11 @@ public static class MountedAudio
 		{
 			"TAN_Water_Dripping_Loop" or "TAN_Fridge_Ambience_Loop" or
 			"Amb_Edgefield_Fauna_CricketsLP" or "Amb_Edgefield_Fauna_DistantBirdLP" => 3f,
-			"Crickets Night Time Sound FX" or "Nights Ambience Neighborhood" or "Camp woodwind ambience" or
+			"Nights Ambience Neighborhood" or
 			"TAN_Fan_Loop" or "TAN_Stove_Loop" or "TAN_Vacuum_On_Loop" or
 			"TAN_Train_Moving_Loop" or "TAN_Train_Bell" or "TAN_Train_Steam" => 2f,
 			_ when name.StartsWith( "Amb_Edgefield_Fauna_Magpie_", StringComparison.Ordinal ) => 3f,
-			_ when name.StartsWith( "Amb_Edgefield_Fauna_Jackdaw_", StringComparison.Ordinal ) ||
-				name.StartsWith( "SFX_Interactables_ElectricGuitar_MK2_ChordsUnplugged_", StringComparison.Ordinal ) => 2f,
+			_ when name.StartsWith( "Amb_Edgefield_Fauna_Jackdaw_", StringComparison.Ordinal ) => 2f,
 			_ => 1f
 		};
 		if ( gain > 1 ) trims.AddOrUpdate( file, new Trim( gain ) );
@@ -39,12 +38,12 @@ public static class MountedAudio
 		return file is not null && trims.TryGetValue( file, out var trim ) ? level * trim.Gain : level;
 	}
 
-	internal static SoundHandle Play( string sample, Vector3 position, float volume, float pitch, float blend, float distance, bool preserveVolume = false )
+	internal static SoundHandle Play( string sample, Vector3 position, float volume, float pitch, float blend, float distance )
 	{
 		if ( Application.IsHeadless || string.IsNullOrEmpty( sample ) || SoundFile.Load( sample ) is not { IsValid: true } file )
 			return null;
 
-		var sound = Sound.PlayFile( file, preserveVolume ? volume : MixVolume( volume, file ), pitch );
+		var sound = Sound.PlayFile( file, MixVolume( volume, file ), pitch );
 		if ( sound is null || !sound.IsValid() ) return null;
 		sound.Position = position;
 		sound.SpacialBlend = blend;
@@ -54,7 +53,9 @@ public static class MountedAudio
 		// Keep nearby interactions audible at arm's length. Sources with Unity
 		// distance settings replace this default immediately after creation.
 		sound.MinDistance = Math.Min( distance, 64 );
-		sound.OcclusionEnabled = blend >= 0.95f;
+		// Unity spatial blend controls panning and attenuation. The level
+		// mixer already handles separation between listener and source zones.
+		sound.OcclusionEnabled = false;
 		if ( blend > 0 && Game.ActiveScene is { } scene )
 		{
 			foreach ( var ambience in scene.GetAllComponents<MountedAmbience>() )
@@ -77,6 +78,41 @@ public static class MountedAudio
 	}
 }
 
+// Positions are local to the moving control, not the scene origin.
+// Switches, door transients and interaction actions share the same routing.
+public sealed class MountedEmitter
+{
+	[Property] public Vector3 Center { get; set; }
+	[Property] public float? VolumeOverride { get; set; }
+	[Property] public MountedInteraction Anchor { get; set; }
+	[Property] public float Minimum { get; set; }
+	[Property] public float Distance { get; set; }
+	[Property] public float Pitch { get; set; }
+	[Property] public float Blend { get; set; }
+	[Property] public Curve Falloff { get; set; }
+	[Property] public MountedAmbience Ambience { get; set; }
+	[Property] public int Channel { get; set; } = -1;
+
+	internal SoundHandle Play( Component owner, string path, float volume, Vector3? anchor = null )
+	{
+		var origin = anchor ?? (Anchor.IsValid() ? Anchor.WorldTransform : owner.WorldTransform).PointToWorld( Center );
+		var sound = MountedAudio.Play( path, origin, VolumeOverride ?? volume, Pitch, Blend, Distance );
+		if ( !sound.IsValid() ) return null;
+		sound.MinDistance = Minimum;
+		sound.Falloff = Falloff;
+		if ( Ambience.IsValid() && Ambience.Route( Channel ) is { } mixer ) sound.TargetMixer = mixer;
+
+		return sound;
+	}
+
+	internal static SoundHandle PlayVariant( Component owner, MountedEmitter emitter, string[] samples,
+		Vector3 fallback, float volume, float distance )
+	{
+		if ( emitter is null ) return MountedAudio.PlayVariant( samples, fallback, volume, distance );
+		return samples is { Length: > 0 } ? emitter.Play( owner, samples[Random.Shared.Next( samples.Length )], volume ) : null;
+	}
+}
+
 public sealed class MountedAmbientLoop : Component
 {
 	[Property] public MountedLight Power { get; set; }
@@ -94,7 +130,9 @@ public sealed class MountedAmbientLoop : Component
 	[Property] public float Blend { get; set; }
 	[Property] public float Distance { get; set; }
 	[Property] public float MinimumDistance { get; set; }
-	[Property] public bool PreserveVolume { get; set; }
+	[Property] public bool SurfaceRain { get; set; }
+	[Property] public bool Logarithmic { get; set; }
+	[Property] public bool RandomStart { get; set; }
 	[Property] public bool UseCurve { get; set; }
 	[Property] public Curve Falloff { get; set; }
 
@@ -123,18 +161,46 @@ public sealed class MountedAmbientLoop : Component
 			if ( playing is not null ) StopLoop();
 			return;
 		}
+		// s&box applies full distance attenuation even with partial spatial
+		// blend. Approximate Unity's dry portion without a second sound handle.
+		var mixed = (UseCurve || Logarithmic) && Blend is > 0 and < 1 && Distance > 0;
+		if ( mixed && Scene.Camera is { } listener )
+		{
+			var distance = Math.Min( Distance, listener.WorldPosition.Distance( WorldPosition ) );
+			var attenuation = UseCurve ? Falloff.Evaluate( distance / Distance )
+				: distance <= MinimumDistance ? 1 : MinimumDistance / distance;
+			level *= 1 - Blend + Blend * Math.Clamp( attenuation, 0, 1 );
+		}
 		if ( playing.IsValid() && playing.IsPlaying )
 		{
-			if ( !PreserveVolume ) playing.Volume = MountedAudio.MixVolume( level, playing.SoundFile );
+			if ( SurfaceRain && Time.Now >= nextRainCheck ) UpdateRainOcclusion();
+			playing.Volume = MountedAudio.MixVolume( level, playing.SoundFile );
 			return;
 		}
 		if ( Time.Now < retryAt || Application.IsHeadless ) return;
 		retryAt = Time.Now + 2;
-		playing = MountedAudio.Play( Sample, WorldPosition, level, Pitch, Blend, Distance, PreserveVolume );
+		playing = MountedAudio.Play( Sample, WorldPosition, level, Pitch, Blend, Distance );
 		if ( playing is null ) return;
+		if ( RandomStart && playing.SoundFile.Duration > 0 )
+			playing.Time = Random.Shared.NextSingle() * playing.SoundFile.Duration;
+		if ( mixed ) playing.DistanceAttenuation = false;
+		if ( SurfaceRain ) UpdateRainOcclusion();
 		if ( Ambience.IsValid() && Ambience.Route( Channel ) is { } mixer ) playing.TargetMixer = mixer;
 		playing.MinDistance = MinimumDistance;
-		if ( UseCurve ) playing.Falloff = Falloff;
+		if ( UseCurve && !mixed ) playing.Falloff = Falloff;
+	}
+
+	float nextRainCheck;
+
+	void UpdateRainOcclusion()
+	{
+		// Rain is emitted by the roof itself. Ignore only a nearby underside
+		// facing the listener, keeping walls and more distant ceilings.
+		nextRainCheck = Time.Now + 0.1f;
+		if ( Scene.Camera is not { } camera ) return;
+		var hit = Scene.Trace.Ray( camera.WorldPosition, WorldPosition ).Run();
+		var underside = hit.Hit && -hit.Normal.z > hit.Normal.WithZ( 0 ).Length;
+		playing.OcclusionEnabled = !underside || hit.EndPosition.Distance( WorldPosition ) > MinimumDistance;
 	}
 
 	protected override void OnDisabled() => StopLoop();
@@ -162,6 +228,8 @@ public sealed class MountedAmbientRegion : Component
 	[Property] public Curve Falloff { get; set; }
 	[Property] public Vector3 Size { get; set; }
 	[Property] public bool RandomHeight { get; set; }
+	[Property] public MountedAmbience Ambience { get; set; }
+	[Property] public int Channel { get; set; } = -1;
 	[Property] public float MinimumInterval { get; set; }
 	[Property] public float MaximumInterval { get; set; }
 
@@ -200,6 +268,7 @@ public sealed class MountedAmbientRegion : Component
 		if ( !playing.IsValid() ) return;
 		playing.MinDistance = MinimumDistance;
 		if ( UseCurve ) playing.Falloff = Falloff;
+		if ( Ambience.IsValid() && Ambience.Route( Channel ) is { } mixer ) playing.TargetMixer = mixer;
 	}
 
 	void Schedule()
@@ -207,7 +276,7 @@ public sealed class MountedAmbientRegion : Component
 		var interval = MinimumInterval + Random.Shared.NextSingle() * (MaximumInterval - MinimumInterval);
 		// Preserve each controller's relative cadence. Filtering staged
 		// clips should not cause wildlife to inherit all their time slots.
-		next = Time.Now + interval * (StagedAmbience ? 1 : 2);
+		next = Time.Now + interval;
 	}
 	static float SampleAxis( float listener, float half, float radius )
 	{
@@ -220,6 +289,8 @@ public sealed class MountedAmbientRegion : Component
 
 public sealed class MountedMovementSound : Component
 {
+	[Property] public MountedAmbience Ambience { get; set; }
+	[Property] public int Channel { get; set; } = -1;
 	[Property] public string Sample { get; set; }
 	[Property] public float Volume { get; set; }
 	[Property] public float Pitch { get; set; } = 1;
@@ -248,6 +319,7 @@ public sealed class MountedMovementSound : Component
 		{
 			playing = MountedAudio.Play( Sample, position, volume, pitch, Blend, Distance );
 			if ( playing is null ) return;
+			if ( Ambience.IsValid() && Ambience.Route( Channel ) is { } mixer ) playing.TargetMixer = mixer;
 			playing.MinDistance = MinimumDistance;
 			if ( UseCurve ) playing.Falloff = Falloff;
 		}

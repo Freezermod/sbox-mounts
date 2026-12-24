@@ -56,6 +56,8 @@ internal sealed partial class PhasmophobiaScene
 			surfaces?.RequestMips( material, size, requested, result, ref budget );
 			props?.RequestMips( material, size, requested, result, ref budget );
 		}
+		surfaces?.RetainCloseups( ref budget );
+		props?.RetainCloseups( ref budget );
 		// Only the active component holds the requested textures between frames.
 		requested.Clear();
 		nearby.Clear();

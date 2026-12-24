@@ -227,6 +227,11 @@ internal sealed partial class PhasmophobiaScene
 				var count = reader.Count( 4 );
 				entry.Weights = new float[count];
 				for ( var i = 0; i < count; i++ ) entry.Weights[i] = reader.ReadSingle();
+				// State, lever and pose fields precede the switch's Noise target.
+				using var settings = behaviour.Open();
+				settings.Skip( reader.BaseStream.Position + 72 );
+				var source = UnityAudio.NoiseSource( scene, settings.Reference() );
+				entry.Control.Emitter = Emitter( control, scene.ControlSources.GetValueOrDefault( behaviour.Object, source ) );
 				reader.Skip( 24 ); // State, motion sensor and fuse-box settings
 				var lever = scene.TransformOwner( reader.Reference() );
 				if ( lever == 0 || lever == behaviour.Object || SwitchOwner( lever ) != behaviour.Object ) return;
@@ -321,6 +326,7 @@ internal sealed partial class PhasmophobiaScene
 				};
 				var ring = bell.AddComponent<MountedCallBell>();
 				ring.Samples = samples;
+				ring.Emitter = Emitter( bell, scene.ControlSources.GetValueOrDefault( id ) );
 				callBells[id] = ring;
 				AddControlCollider( bell, id, interactionBoxes[id] );
 				soundControls.Add( id );
@@ -340,7 +346,9 @@ internal sealed partial class PhasmophobiaScene
 					LocalPosition = UnityCoordinates.Position( world.Translation ),
 					LocalRotation = UnityCoordinates.Orientation( scene.WorldRotation( id ) )
 				};
-				handle.AddComponent<MountedFlush>().Samples = samples;
+				var flush = handle.AddComponent<MountedFlush>();
+				flush.Samples = samples;
+				flush.Emitter = Emitter( handle, scene.ControlSources.GetValueOrDefault( id ) );
 				var collider = AddControlCollider( handle, id, boxes );
 				var parent = scene.Parent( id );
 				if ( scene.Nodes.TryGetValue( parent, out var toilet ) &&
@@ -387,13 +395,14 @@ internal sealed partial class PhasmophobiaScene
 			return true;
 		}
 
-		BoxCollider AddControlCollider( GameObject obj, long id, IEnumerable<UnityScene.Collider> boxes )
+		BoxCollider AddControlCollider( GameObject obj, long id, IEnumerable<UnityScene.Collider> boxes, bool exact = false )
 		{
 			var shape = boxes.FirstOrDefault( x => x.Size.LengthSquared() > 0 );
 			var box = obj.AddComponent<BoxCollider>();
 			NMatrix.Decompose( scene.World( id ).Matrix, out var scale, out _, out _ );
 			box.Center = UnityCoordinates.Position( shape.Center * scale );
-			box.Scale = Vector3.Max( UnityCoordinates.Size( shape.Size * NVector3.Abs( scale ) ), new Vector3( 3, 3, 5 ) );
+			var size = UnityCoordinates.Size( shape.Size * NVector3.Abs( scale ) );
+			box.Scale = exact && size.LengthSquared > 0 ? size : Vector3.Max( size, new Vector3( 3, 3, 5 ) );
 			box.Static = true;
 			return box;
 		}
@@ -595,7 +604,7 @@ public sealed class MountedLightPulse : Component
 public sealed class MountedShadowBlend : Component
 {
 	[Property] public Light Source { get; set; }
-	[Property] public PointLight Fill { get; set; }
+	[Property] public Light Fill { get; set; }
 	[Property] public float Ratio { get; set; }
 
 	protected override void OnUpdate()
@@ -611,6 +620,13 @@ public sealed class MountedShadowBlend : Component
 // and unrelated lights all retain the complete mesh.
 public sealed class MountedShadowPlanes : Component
 {
+	[Property] public bool DirectionalOnly { get; set; }
+
+	protected override void OnEnabled()
+	{
+		if ( DirectionalOnly && Renderer.IsValid() ) Renderer.Attributes.Set( "UnityDirectionalBlocker", 1f );
+	}
+
 	[Property] public ModelRenderer Renderer { get; set; }
 	[Property] public Light[] Sources { get; set; } = [];
 	[Property] public float[] Distances { get; set; } = [];

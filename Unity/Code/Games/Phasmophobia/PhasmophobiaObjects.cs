@@ -26,6 +26,7 @@ internal sealed class PhasmophobiaObjects( UnityScene scene )
 			return roles[obj] = ObjectRole.Hidden;
 		if ( node.Name is "Skybox Blockers" or "Directional Shadow Casters" ||
 			node.Name.StartsWith( "Skyblocker ", StringComparison.OrdinalIgnoreCase ) ||
+			node.Name.StartsWith( "Skyblockers ", StringComparison.OrdinalIgnoreCase ) ||
 			node.Name.StartsWith( "Skyblockers_", StringComparison.OrdinalIgnoreCase ) )
 			return roles[obj] = ObjectRole.LightBlocker;
 		return role;

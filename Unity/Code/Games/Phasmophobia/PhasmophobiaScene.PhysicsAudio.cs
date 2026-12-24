@@ -2,6 +2,7 @@ using Sandbox;
 using Sandbox.Mounting;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using UnityMount.Formats;
 using UnityMount.Resources;
 
@@ -34,11 +35,13 @@ public sealed partial class PhasmophobiaMount
 	];
 
 	readonly HashSet<int> mountedFootsteps = [];
+	readonly Dictionary<(int Level, long Object), string> impactOverrides = [];
 	Asset[][] playerFootsteps;
 
 	void ResetPhysicsAudio()
 	{
 		mountedFootsteps.Clear();
+		impactOverrides.Clear();
 		playerFootsteps = null;
 	}
 
@@ -52,18 +55,49 @@ public sealed partial class PhasmophobiaMount
 		return material;
 	}
 
+	internal string CollisionSurface( int level, long obj, string material ) =>
+		impactOverrides.TryGetValue( (level, obj), out var path ) ? path : FootstepSurface( level, material );
+
 	void RegisterFootsteps( MountContext context, int level, UnityScene scene )
 	{
 		playerFootsteps ??= UnityAudio.ReadPlayerFootsteps( Content );
+		IEnumerable<Asset> Bank( int player, int map )
+		{
+			if ( (uint)player < playerFootsteps.Length && playerFootsteps[player].Length > 0 ) return playerFootsteps[player];
+			if ( (uint)map >= scene.FootstepClips.Length ) return [];
+			return scene.FootstepClips[map].Select( clip => Content.Resolve( scene.File, clip, UnityClass.AudioClip ) ).OfType<Asset>();
+		}
+
+		var banks = new Dictionary<string, (string Basis, string Walk, string Run)>();
 		foreach ( var (name, basis, playerBank, mapBank) in footstepBanks )
 		{
-			var clips = playerBank >= 0 && playerBank < playerFootsteps.Length && playerFootsteps[playerBank].Length > 0
-				? playerFootsteps[playerBank]
-				: mapBank >= 0 && mapBank < scene.FootstepClips.Length
-					? scene.FootstepClips[mapBank].Select( clip => Content.Resolve( scene.File, clip, UnityClass.AudioClip ) ).OfType<Asset>()
-					: [];
-			var sound = RegisterSurfaceSound( context, $"sounds/footsteps/level{level}/{name}", clips );
-			context.Add( ResourceType.GameResource, FootstepResource( level, name ), new PhysicsAudioSurface( basis, sound, null, true ) );
+			var path = $"sounds/footsteps/level{level}/{name}";
+			var walk = RegisterSurfaceSound( context, path, Bank( playerBank, mapBank ) );
+			// Stairs have a single map array. The other walking banks are
+			// immediately followed by their jogging or sprinting variants.
+			var run = playerBank < 0 ? null : RegisterSurfaceSound( context, $"{path}_run", Bank( playerBank + 1, mapBank + 1 ) );
+			banks[name] = (basis, walk, run);
+			context.Add( ResourceType.GameResource, FootstepResource( level, name ), new PhysicsAudioSurface( basis, walk, null, true, run ) );
+		}
+
+		PhasmophobiaSurfaces physics = null;
+		foreach ( var input in scene.Behaviours.Values.Where( b => b.Type == "CollisionNoiseOverride" ) )
+		{
+			using var reader = input.Open();
+			if ( UnityAudio.ReadClipArray( reader, input.Data.Length ) is not { Length: > 0 } clips ||
+				reader.BaseStream.Position != input.Data.Length ) continue;
+			if ( physics is null )
+			{
+				physics = new( Content, scene );
+				physics.IndexRenderers();
+			}
+			if ( !banks.TryGetValue( physics.ForFootsteps( input.Object ), out var bank ) ) continue;
+			var impact = RegisterSurfaceSound( context, $"sounds/impacts/level{level}/{input.Object}",
+				clips.Select( clip => Content.Resolve( scene.File, clip, UnityClass.AudioClip ) ).OfType<Asset>() );
+			if ( impact is null ) continue;
+			var path = FootstepResource( level, $"impact_{input.Object}" );
+			context.Add( ResourceType.GameResource, path, new PhysicsAudioSurface( bank.Basis, bank.Walk, impact, true, bank.Run ) );
+			impactOverrides[(level, input.Object)] = $"mount://{Ident}/{path}";
 		}
 		mountedFootsteps.Add( level );
 	}
@@ -81,7 +115,7 @@ public sealed partial class PhasmophobiaMount
 	string RegisterSurfaceSound( MountContext context, string path, IEnumerable<Asset> clips )
 	{
 		var samples = new List<string>();
-		foreach ( var clip in clips.Distinct() )
+		foreach ( var clip in clips )
 		{
 			RegisterSound( context, clip, false );
 			samples.Add( $"mount://{Ident}/{AudioLoader.ResourcePath( clip, false )}.vsnd" );
@@ -101,7 +135,7 @@ public sealed partial class PhasmophobiaMount
 		}
 	}
 
-	sealed class PhysicsAudioSurface( string basis, string footsteps, string impact, bool mapSurface ) : ResourceLoader
+	sealed class PhysicsAudioSurface( string basis, string footsteps, string impact, bool mapSurface, string running = null ) : ResourceLoader
 	{
 		protected override object Load()
 		{
@@ -127,7 +161,7 @@ public sealed partial class PhasmophobiaMount
 				sounds.FootLeft = sounds.FootRight = walking;
 			if ( impact is not null && GameResource.Load<SoundEvent>( impact ) is { } drop )
 				sounds.ImpactHard = sounds.ImpactSoft = drop;
-			return new Surface
+			Surface Create() => new()
 			{
 				BaseSurface = native.ResourcePath ?? $"surfaces/{basis}.surface",
 				Tags = native.Tags,
@@ -144,6 +178,45 @@ public sealed partial class PhasmophobiaMount
 				Splatter = native.Splatter,
 				SoundCollection = sounds
 			};
+			var surface = Create();
+			if ( running is not null && GameResource.Load<SoundEvent>( running ) is { } sprint )
+			{
+				sounds.FootLeft = sounds.FootRight = sprint;
+				MountedFootsteps.Register( surface, Create() );
+			}
+			return surface;
+		}
+	}
+}
+
+// The native controller chooses FootLeft or FootRight at animation time.
+// Select a private variant on that controller only. Never change the shared
+// collision surface or replace the game's volume, mixer or animation events.
+public sealed class MountedFootsteps : Component
+{
+	sealed record Pair( Surface Walk, Surface Run );
+	static readonly ConditionalWeakTable<Surface, Pair> variants = new();
+
+	internal static void Register( Surface walk, Surface run )
+	{
+		var pair = new Pair( walk, run );
+		variants.Add( walk, pair );
+		variants.Add( run, pair );
+	}
+
+	protected override void OnUpdate() => Select( true );
+	protected override void OnDisabled() => Select( false );
+
+	void Select( bool enabled )
+	{
+		if ( Application.IsHeadless || !Scene.IsValid() ) return;
+		foreach ( var player in Scene.GetAllComponents<PlayerController>() )
+		{
+			if ( player.GroundSurface is not { } surface || !variants.TryGetValue( surface, out var pair ) ) continue;
+			var running = enabled && player.RunSpeed > player.WalkSpeed &&
+				player.WishVelocity.WithZ( 0 ).Length > (player.WalkSpeed + player.RunSpeed) * 0.5f;
+			var selected = running ? pair.Run : pair.Walk;
+			if ( surface != selected ) player.GroundSurface = selected;
 		}
 	}
 }

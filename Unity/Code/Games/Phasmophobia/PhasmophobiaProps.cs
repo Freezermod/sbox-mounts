@@ -9,7 +9,7 @@ namespace UnityMount.Phasmophobia;
 
 internal sealed class PhasmophobiaProps
 {
-	public readonly record struct Piece( Asset Mesh, Asset?[] Materials, NMatrix Transform, uint? RenderingLayers );
+	public readonly record struct Piece( Asset Mesh, Asset?[] Materials, NMatrix Transform, uint? RenderingLayers, UnityScene.Receiver Receiver );
 	public readonly record struct Shape( UnityScene.Collider Collider, Asset? Mesh, NMatrix Transform );
 	public sealed record Model( string Path, string Surface, float Mass, Piece[] Pieces, Shape[] Shapes, Asset[] DropClips );
 
@@ -60,7 +60,7 @@ internal sealed class PhasmophobiaProps
 			var materials = renderer.Materials.Select( material => content.Resolve( scene.File, material, UnityClass.Material ) ).ToArray();
 			if ( scene.Nodes[owner].Name == "Bell" && scene.Nodes[renderer.Object].Name == "LOD0B" )
 				candidate.ButtonIndex = candidate.Pieces.Count;
-			candidate.Pieces.Add( new( mesh, materials, scene.World( renderer.Object ).Matrix * candidate.Inverse, renderer.RenderingLayers ) );
+			candidate.Pieces.Add( new( mesh, materials, scene.World( renderer.Object ).Matrix * candidate.Inverse, renderer.RenderingLayers, renderer.Receiver ) );
 		}
 		foreach ( var skin in scene.SkinnedRenderers() )
 			if ( candidates.TryGetValue( objects.MovableOwner( skin.Renderer.Object ), out var candidate ) )
@@ -137,7 +137,7 @@ internal sealed class PhasmophobiaProps
 		{
 			var a = model.Pieces[i];
 			var b = candidate.Pieces[i];
-			if ( a.Mesh != b.Mesh || a.RenderingLayers != b.RenderingLayers || !a.Materials.SequenceEqual( b.Materials ) || !SameTransform( a.Transform, b.Transform ) ) return false;
+			if ( a.Mesh != b.Mesh || a.RenderingLayers != b.RenderingLayers || a.Receiver != b.Receiver || !a.Materials.SequenceEqual( b.Materials ) || !SameTransform( a.Transform, b.Transform ) ) return false;
 		}
 		for ( var i = 0; i < model.Shapes.Length; i++ )
 		{
