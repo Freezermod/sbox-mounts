@@ -1,5 +1,6 @@
 using Sandbox;
 using System;
+using System.Collections.Generic;
 
 namespace UnityMount.Phasmophobia;
 
@@ -21,21 +22,32 @@ public sealed class MountedStrandCurtain : Component
 	}
 	Node[] nodes;
 	float remaining, accumulator;
-	Vector3 previousEye;
+	sealed class Contact
+	{
+		public PlayerController Player;
+		public Vector3 Top, Movement;
+		public float Radius, Span;
+		public bool Seen;
+	}
+	readonly List<Contact> contacts = [];
+	BBox bounds;
 
 	protected override void OnDisabled()
 	{
 		fabric?.Delete();
 		fabric = null;
+		contacts.Clear();
+		remaining = accumulator = 0;
 	}
 
 	protected override void OnUpdate()
 	{
-		if ( Panel is null || Application.IsHeadless || !Scene.Camera.IsValid() ) return;
+		if ( Panel is null || Application.IsHeadless ) return;
 		if ( fabric is null )
 		{
 			fabric = new( Panel, Scene.SceneWorld, false );
 			nodes = new Node[Links.Length];
+			bounds = BBox.FromPoints( Panel.Rest );
 			for ( var i = 0; i < nodes.Length; i++ )
 			{
 				var link = Links[i];
@@ -54,19 +66,19 @@ public sealed class MountedStrandCurtain : Component
 			fabric.SetVisible( true );
 		}
 
-		var eye = WorldTransform.PointToLocal( Scene.Camera.WorldPosition );
-		if ( Math.Abs( eye.y ) < 22 && Math.Abs( eye.x ) < 80 && eye.z < 0 && eye.z > -125 ) remaining = 5;
-		if ( remaining <= 0 ) { previousEye = eye; return; }
-		remaining -= Time.Delta;
 		const float step = 1f / 90;
 		accumulator += Math.Min( Time.Delta, 0.08f );
-		if ( previousEye.Distance( eye ) > 40 ) previousEye = eye;
-		var movement = (eye - previousEye) / Math.Max( 1, (int)(accumulator / step) );
-		while ( accumulator >= step )
+		var steps = (int)(accumulator / step);
+		if ( steps == 0 ) return;
+		accumulator -= steps * step;
+		UpdateContacts( steps );
+		if ( contacts.Count > 0 ) remaining = 5;
+		if ( remaining <= 0 ) return;
+		remaining -= steps * step;
+		for ( var frame = 0; frame < steps; frame++ )
 		{
-			previousEye += movement;
-			Step( previousEye, movement, step );
-			accumulator -= step;
+			foreach ( var contact in contacts ) contact.Top += contact.Movement;
+			Step( step );
 		}
 		for ( var i = 0; i < nodes.Length; i++ )
 		{
@@ -93,7 +105,40 @@ public sealed class MountedStrandCurtain : Component
 		fabric.Upload( WorldTransform );
 	}
 
-	void Step( Vector3 eye, Vector3 movement, float dt )
+	// Each client simulates the visual cloth against all controllers it sees,
+	// including network proxies. Spectator and third-person cameras have no mass.
+	void UpdateContacts( int steps )
+	{
+		foreach ( var contact in contacts ) contact.Seen = false;
+		foreach ( var player in Scene.GetAllComponents<PlayerController>() )
+		{
+			if ( !player.Active ) continue;
+			var feet = WorldTransform.PointToLocal( player.WorldPosition );
+			var head = WorldTransform.PointToLocal( player.WorldTransform.PointToWorld( Vector3.Up * player.CurrentHeight ) );
+			var radius = feet.Distance( WorldTransform.PointToLocal( player.WorldTransform.PointToWorld( Vector3.Forward * player.BodyRadius ) ) );
+			if ( radius <= 0 || feet.z > bounds.Maxs.z || head.z < bounds.Mins.z ||
+				Math.Abs( feet.x - bounds.Center.x ) > bounds.Size.x * 0.5f + 2 * radius ||
+				Math.Abs( feet.y - bounds.Center.y ) > bounds.Size.y * 0.5f + 2 * radius ) continue;
+
+			Contact body = null;
+			foreach ( var contact in contacts )
+				if ( contact.Player == player ) { body = contact; break; }
+			var top = head - Vector3.Up * (radius * 0.5f);
+			if ( body is null )
+			{
+				body = new() { Player = player, Top = top };
+				contacts.Add( body );
+			}
+			body.Seen = true;
+			body.Radius = radius;
+			body.Span = Math.Max( 0, head.z - feet.z - radius );
+			if ( top.Distance( body.Top ) > 3 * radius ) body.Top = top;
+			body.Movement = (top - body.Top) / steps;
+		}
+		contacts.RemoveAll( c => !c.Seen );
+	}
+
+	void Step( float dt )
 	{
 		var gravity = Panel.Gravity ? Vector3.Down * (9.81f * Resources.UnityCoordinates.UnitsPerMeter) : Vector3.Zero;
 		var retention = MathF.Exp( -(1 + 5 * Math.Clamp( Panel.Damping, 0, 1 )) * dt );
@@ -111,7 +156,7 @@ public sealed class MountedStrandCurtain : Component
 			n.Twist = Math.Clamp( n.Twist + n.Spin * dt, -80, 80 );
 		}
 
-		// Keep link lengths under gravity. The local player's capsule moves
+		// Keep link lengths under gravity. Player contacts move
 		// the cloth without applying a reciprocal impulse to the controller.
 		for ( var pass = 0; pass < 10; pass++ )
 		for ( var i = 0; i < nodes.Length; i++ )
@@ -127,19 +172,20 @@ public sealed class MountedStrandCurtain : Component
 				above.Position += delta;
 			}
 			n.Position -= delta;
-			// A single wide capsule held each strand straight from head to feet.
-			// Approximate the head, shoulders and lower body separately.
-			var offset = n.Position - eye;
-			var height = offset.z;
-			offset.z -= Math.Clamp( height, -54, 0 );
-			var radius = 8 + 6 * Math.Clamp( 1 - Math.Abs( height + 12 ) / 14, 0, 1 );
-			if ( offset.LengthSquared < radius * radius )
+			foreach ( var body in contacts )
 			{
-				var normal = offset.Normal;
+				// Narrow the collision profile above and below the shoulders.
+				var offset = n.Position - body.Top;
+				var height = offset.z;
+				offset.z -= Math.Clamp( height, -body.Span, 0 );
+				var shoulder = Math.Clamp( 1 - Math.Abs( height / body.Radius + 0.75f ), 0, 1 );
+				var radius = body.Radius * (0.5f + 0.375f * shoulder);
+				if ( offset.LengthSquared >= radius * radius ) continue;
+				var normal = offset.LengthSquared > 0.0001f ? offset.Normal : Vector3.Left;
 				n.Position += normal * (radius - offset.Length);
 				if ( pass == 0 )
 				{
-					var slide = movement - (n.Position - n.Previous);
+					var slide = body.Movement - (n.Position - n.Previous);
 					var roll = Vector3.Cross( normal, slide ).z;
 					n.Spin += Math.Clamp( roll * 25, -80, 80 );
 				}

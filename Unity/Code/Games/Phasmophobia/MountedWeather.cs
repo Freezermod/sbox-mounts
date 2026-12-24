@@ -26,6 +26,10 @@ public sealed class MountedWeather : Component, Component.ExecuteInEditor
 	[ConVar( "phasmophobia_weather_light", Help = "Directional weather light multiplier (0–6). Does not change sky or ambient exposure." )]
 	public static float LightScale { get; set; } = 1;
 
+	[ConVar( "phasmophobia_shadow_cascades", Help = "Sun and moon shadow cascades (1–3, default 2). Higher counts improve distant shadows at extra GPU cost. Limited by game settings." )]
+	public static int ShadowCascades { get; set; } = 2;
+	internal static int CascadeCount => Math.Clamp( ShadowCascades, 1, 3 );
+
 	[ConVar( "phasmophobia_window_rain", Help = "Show weather-controlled rain streaks on windows." )]
 	public static bool WindowRain { get; set; } = true;
 
@@ -131,6 +135,8 @@ public sealed class MountedWeather : Component, Component.ExecuteInEditor
 
 	protected override void OnUpdate()
 	{
+		if ( KeyLight.IsValid() && KeyLight.ShadowCascadeCount != CascadeCount )
+			KeyLight.ShadowCascadeCount = CascadeCount;
 		if ( captured && !appliedWind.Equals( WindScale ) ) UpdateWind();
 		if ( captured && WindowRain != appliedWindowRain ) UpdateTargets( true );
 		if ( Application.IsHeadless || !Sky.IsValid() || !Ambient.IsValid() || !KeyLight.IsValid() ||
